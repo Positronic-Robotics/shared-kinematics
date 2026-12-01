@@ -90,6 +90,20 @@ def test_an_unknown_link_or_a_bad_base_pose_is_refused():
         sk.load_arm(FR3_URDF, FR3, base_pose=np.full((4, 4), np.nan))
 
 
+@pytest.mark.parametrize(
+    'rotation',
+    [np.diag([2.0, 1.0, 1.0]), np.array([[1.0, 0.5, 0], [0, 1.0, 0], [0, 0, 1.0]]), np.diag([1.0, 1.0, -1.0])],
+    ids=['scaled', 'sheared', 'reflected'],
+)
+def test_a_pose_that_is_not_a_rigid_transform_is_refused(rotation):
+    pose = np.eye(4)
+    pose[:3, :3] = rotation
+    with pytest.raises(ValueError, match='rotation'):
+        sk.load_arm(FR3_URDF, FR3, base_pose=pose)
+    with pytest.raises(ValueError, match='rotation'):
+        sk.Link('l', -1, pose)
+
+
 def test_the_fr3_pairs_keep_the_parallel_test_of_32_and_an_attachment_pair_tests_by_angle():
     model = sk.load_arm(FR3_URDF, FR3, GRIPPER, [wrist_camera()])
     tests = {p.name: p.parallel for p in model.self_collision.pairs}
