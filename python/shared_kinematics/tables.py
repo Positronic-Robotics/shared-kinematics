@@ -43,7 +43,7 @@ class SelfCollisionTable(_Frozen):
     """
 
     source: str
-    clearance: float
+    clearance: Length
     capsules: list[SelfCapsule] | None = None
     pairs: list[tuple[str, str]] | None = None
     parallel_test: Literal['angle', 'franka32'] = 'angle'  # how the pairs of this table test parallel axes

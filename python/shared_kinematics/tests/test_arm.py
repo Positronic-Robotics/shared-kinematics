@@ -109,3 +109,8 @@ def test_the_fr3_pairs_keep_the_parallel_test_of_32_and_an_attachment_pair_tests
     tests = {p.name: p.parallel for p in model.self_collision.pairs}
     assert tests['link0-link5'] == sk.ParallelTest.FRANKA_32
     assert tests['link0-wrist_camera'] == sk.ParallelTest.ANGLE
+
+
+def test_a_self_collision_table_refuses_a_negative_clearance():
+    with pytest.raises(ValueError):
+        SelfCollisionTable(source=FR3.self_collision.source, clearance=-0.01)

@@ -476,6 +476,23 @@ void a_joint_axis_that_is_not_finite_is_refused() {
   }
 }
 
+void a_negative_least_clearance_is_refused() {
+  const auto refused = [](const std::function<void()>& make) {
+    try {
+      make();
+    } catch (const std::invalid_argument&) {
+      return true;
+    }
+    return false;
+  };
+  shared_kinematics::GuardParams params;
+  params.other_clearance = -0.01;
+  check(refused([&] { Guard(fr3::model(), {}, params); }), "the guard takes a negative other-body clearance");
+  shared_kinematics::ArmModel m = fr3::model();
+  m.self.clearance = -0.01;
+  check(refused([&] { Guard{m}; }), "the guard takes a negative self-collision clearance");
+}
+
 void short_crossing_segments_are_not_parallel() {
   const auto [p, o] = shared_kinematics::closest_points_of_segments(Vector3d(0, 0, 0), Vector3d(0.2, 0, 0),
                                                                     Vector3d(0.1, -2e-6, 0), Vector3d(0.1, 2e-6, 0));
@@ -562,6 +579,7 @@ int main() {
       {"a_self_pair_outside_the_fr3_table_tests_parallel_axes_by_angle",
        a_self_pair_outside_the_fr3_table_tests_parallel_axes_by_angle},
       {"short_crossing_segments_are_not_parallel", short_crossing_segments_are_not_parallel},
+      {"a_negative_least_clearance_is_refused", a_negative_least_clearance_is_refused},
       {"a_joint_axis_that_is_not_finite_is_refused", a_joint_axis_that_is_not_finite_is_refused},
       {"a_move_away_from_the_nearest_capsule_of_another_body_goes_through",
        a_move_away_from_the_nearest_capsule_of_another_body_goes_through},

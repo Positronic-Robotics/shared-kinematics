@@ -71,7 +71,8 @@ struct ArmModel {
         for (int i : *side)
           if (i < 0 || i >= n) throw std::invalid_argument("self pair " + pair.name + " names no capsule");
       }
-    if (!std::isfinite(self.clearance)) throw std::invalid_argument("the self-collision clearance is not finite");
+    if (!std::isfinite(self.clearance) || self.clearance < 0)
+      throw std::invalid_argument("the self-collision clearance is not finite and nonnegative");
     if (!base_pose.matrix().allFinite()) throw std::invalid_argument("the base pose is not finite");
   }
 };

@@ -107,8 +107,9 @@ class Guard {
       : model_(std::move(model)), planes_(std::move(planes)), params_(params) {
     model_.validate();
     if (!(params_.path_tolerance > 0) || params_.least_samples < 1 || params_.bisections < 0 ||
-        !(params_.approach_gain >= 0) || !(params_.touch_speed >= 0) || !std::isfinite(params_.other_clearance) ||
-        !(params_.swept_spacing > 0) || params_.max_swept_samples < 1)
+        !(params_.approach_gain >= 0) || !(params_.touch_speed >= 0) ||
+        !(std::isfinite(params_.other_clearance) && params_.other_clearance >= 0) || !(params_.swept_spacing > 0) ||
+        params_.max_swept_samples < 1)
       throw std::invalid_argument("a guard parameter is out of range");
     const Eigen::Isometry3d& base_in_rig = model_.base_pose;
     for (Plane& plane : planes_) {
