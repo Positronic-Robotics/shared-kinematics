@@ -306,8 +306,9 @@ class Guard {
     double longest = 0.0;
     for (const Eigen::VectorXd& reach : body_reach_)
       longest = std::max(longest, reach.dot((q_to - q_from).cwiseAbs()));
-    const int steps =
-        std::clamp(static_cast<int>(std::ceil(longest / params_.swept_spacing)), 1, params_.max_swept_samples);
+    // Clamped as a double: the quotient can be past the int range. Fewer steps grow each capsule more.
+    const int steps = static_cast<int>(
+        std::clamp(std::ceil(longest / params_.swept_spacing), 1.0, static_cast<double>(params_.max_swept_samples)));
     return sweep(q_from, q_to, steps);
   }
 
@@ -565,8 +566,12 @@ class Guard {
     double change_over_move = self_rate_.dot(moved);
     if (!planes_.empty()) change_over_move = std::max(change_over_move, plane_rate_.dot(moved));
     if (!ctx.others.empty()) change_over_move = std::max(change_over_move, body_rate_.dot(moved));
-    const int samples = std::max(params_.least_samples,
-                                 static_cast<int>(std::ceil(change_over_move / (2 * params_.path_tolerance))));
+    // A count past the int range is refused: fewer samples would let a check fall more than path_tolerance.
+    const double needed = std::ceil(change_over_move / (2 * params_.path_tolerance));
+    if (!(needed <= std::numeric_limits<int>::max()))
+      throw std::invalid_argument("the move needs more than " + std::to_string(std::numeric_limits<int>::max()) +
+                                  " samples at this path_tolerance");
+    const int samples = std::max(params_.least_samples, static_cast<int>(needed));
     const Near near = near_on_move(ctx, floors, from, moved);
     double safe = 0.0;
     for (int i = 1; i <= samples; ++i) {

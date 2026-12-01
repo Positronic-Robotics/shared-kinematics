@@ -636,6 +636,42 @@ void a_large_finite_direction_gives_a_unit_normal_and_axis() {
   }
 }
 
+// One joint turns a 1 mm sphere at 0.3 m about z, past a fixed point of another body at the angle 1/32.
+void a_strict_path_tolerance_never_lets_a_move_through_another_body() {
+  shared_kinematics::ArmModel m;
+  const Vector3d z = Vector3d::UnitZ();
+  m.chain = shared_kinematics::Chain({{"base", -1, Eigen::Isometry3d::Identity(), -1, z},
+                                      {"arm", 0, Eigen::Isometry3d::Identity(), 0, z}});
+  m.bodies = {{{"tip", 1, Vector3d(0.3, 0, 0), Vector3d(0.3, 0, 0), 0.001}, shared_kinematics::Role::kRigid, true}};
+  const Vector3d point(0.3 * std::cos(1.0 / 32), 0.3 * std::sin(1.0 / 32), 0);
+  const std::vector<OtherBody> others = {{{point, point, 0.0}}};
+  VectorXd from = VectorXd::Zero(1), to = VectorXd::Ones(1);
+  for (double tolerance : {0.001, 1e-12}) {
+    GuardParams params;
+    params.other_clearance = 0.0;
+    params.path_tolerance = tolerance;
+    std::string error;
+    try {
+      const ClipResult r = Guard(m, {}, params).clip(from, to, others);
+      check(r.fraction < 1.0 / 32, "path_tolerance " + str(tolerance) + " lets the move reach " + str(r.fraction));
+    } catch (const std::invalid_argument& e) {
+      error = e.what();
+    }
+    check(tolerance == 0.001 ? error.empty() : error.find("samples") != std::string::npos,
+          "path_tolerance " + str(tolerance) + " gives the error: " + error);
+  }
+}
+
+// A swept_spacing so small that the sample count overflows an int still gives max_swept_samples steps.
+void a_small_swept_spacing_gives_the_most_swept_samples() {
+  GuardParams params;
+  params.swept_spacing = 1e-300;
+  const Guard guard(fr3::model(), {}, params);
+  const auto capsules = guard.swept_capsules(VectorXd::Zero(7), VectorXd::Ones(7));
+  const std::size_t expected = (params.max_swept_samples + 1) * guard.model().bodies.size();
+  check(capsules.size() == expected, str(capsules.size()) + " swept capsules, not " + str(expected));
+}
+
 void short_crossing_segments_are_not_parallel() {
   const auto [p, o] = shared_kinematics::closest_points_of_segments(Vector3d(0, 0, 0), Vector3d(0.2, 0, 0),
                                                                     Vector3d(0.1, -2e-6, 0), Vector3d(0.1, 2e-6, 0));
@@ -722,6 +758,9 @@ int main() {
       {"a_self_pair_outside_the_fr3_table_tests_parallel_axes_by_angle",
        a_self_pair_outside_the_fr3_table_tests_parallel_axes_by_angle},
       {"short_crossing_segments_are_not_parallel", short_crossing_segments_are_not_parallel},
+      {"a_strict_path_tolerance_never_lets_a_move_through_another_body",
+       a_strict_path_tolerance_never_lets_a_move_through_another_body},
+      {"a_small_swept_spacing_gives_the_most_swept_samples", a_small_swept_spacing_gives_the_most_swept_samples},
       {"a_large_finite_direction_gives_a_unit_normal_and_axis", a_large_finite_direction_gives_a_unit_normal_and_axis},
       {"each_numeric_input_refuses_a_value_with_no_meaning", each_numeric_input_refuses_a_value_with_no_meaning},
       {"a_negative_least_clearance_is_refused", a_negative_least_clearance_is_refused},
