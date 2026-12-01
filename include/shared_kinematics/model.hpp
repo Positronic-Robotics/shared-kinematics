@@ -10,6 +10,7 @@
 #include <Eigen/Geometry>
 
 #include "chain.hpp"
+#include "checks.hpp"
 #include "geometry.hpp"
 
 namespace shared_kinematics {
@@ -59,8 +60,9 @@ struct ArmModel {
     const auto check_capsule = [&](const Capsule& c) {
       if (c.link < 0 || c.link >= chain.link_count())
         throw std::invalid_argument("capsule " + c.name + " names no link of the chain");
-      if (!c.a.allFinite() || !c.b.allFinite() || !std::isfinite(c.radius) || c.radius < 0)
-        throw std::invalid_argument("capsule " + c.name + " has no finite shape");
+      require::finite(c.a, "point a of capsule " + c.name);
+      require::finite(c.b, "point b of capsule " + c.name);
+      require::nonnegative(c.radius, "the radius of capsule " + c.name);
     };
     for (const Body& body : bodies) check_capsule(body.capsule);
     for (const Capsule& c : self.capsules) check_capsule(c);
@@ -71,9 +73,8 @@ struct ArmModel {
         for (int i : *side)
           if (i < 0 || i >= n) throw std::invalid_argument("self pair " + pair.name + " names no capsule");
       }
-    if (!std::isfinite(self.clearance) || self.clearance < 0)
-      throw std::invalid_argument("the self-collision clearance is not finite and nonnegative");
-    if (!base_pose.matrix().allFinite()) throw std::invalid_argument("the base pose is not finite");
+    require::nonnegative(self.clearance, "the self-collision clearance");
+    require::rigid(base_pose.matrix(), "the base_pose");
   }
 };
 

@@ -1,11 +1,12 @@
 """The box of a rig: its sides in the rig frame, and the allowances of the desk rule."""
 
-from typing import Annotated, Literal
+from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, FiniteFloat
 
 from ._core import ArmModel, Distances, Guard, GuardParams, Plane, PlaneDistance, SideKind
+from .tables import Length, Vec3
 
 DESK = 'desk'
 _KINDS = {'surface': SideKind.SURFACE, 'virtual': SideKind.VIRTUAL}
@@ -18,8 +19,8 @@ class Side(BaseModel):
 
     name: str
     kind: Literal['surface', 'virtual']
-    n: tuple[float, float, float]
-    d: float
+    n: Vec3
+    d: FiniteFloat
 
 
 class Box(BaseModel):
@@ -31,8 +32,8 @@ class Box(BaseModel):
     model_config = ConfigDict(frozen=True, extra='forbid')
 
     sides: list[Side]
-    finger_bend_travel: Annotated[float, Field(ge=0.0)] = 0.0
-    margin: Annotated[float, Field(ge=0.0)] = 0.005
+    finger_bend_travel: Length = 0.0
+    margin: Length = 0.005
 
     def planes(self) -> list[Plane]:
         return [

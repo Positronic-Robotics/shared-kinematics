@@ -10,11 +10,7 @@ namespace sk = shared_kinematics;
 namespace {
 
 Eigen::Isometry3d isometry(const Eigen::Matrix4d& m) {
-  if (!m.allFinite() || (m.row(3) - Eigen::RowVector4d(0, 0, 0, 1)).cwiseAbs().maxCoeff() > 1e-9)
-    throw std::invalid_argument("a pose is a finite 4x4 homogeneous transform");
-  const Eigen::Matrix3d r = m.topLeftCorner<3, 3>();
-  if ((r.transpose() * r - Eigen::Matrix3d::Identity()).cwiseAbs().maxCoeff() > 1e-6 || r.determinant() <= 0)
-    throw std::invalid_argument("the rotation of a pose is orthonormal with determinant +1");
+  sk::require::rigid(m, "a pose");
   Eigen::Isometry3d t = Eigen::Isometry3d::Identity();
   t.matrix() = m;
   return t;

@@ -10,6 +10,8 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
+#include "checks.hpp"
+
 namespace shared_kinematics {
 
 // One link of a kinematic tree. A revolute joint turns the link about `axis` after `origin`.
@@ -46,15 +48,13 @@ class Chain {
       Link& link = links_[i];
       if (i > 0 && (link.parent < 0 || link.parent >= static_cast<int>(i)))
         throw std::invalid_argument("link " + link.name + " does not come after its parent");
-      if (!link.origin.matrix().allFinite()) throw std::invalid_argument("link " + link.name + " has no finite origin");
+      require::rigid(link.origin.matrix(), "the origin of link " + link.name);
       if (link.joint >= 0) {
         if (link.joint >= joints || joint_link_[link.joint] >= 0)
           throw std::invalid_argument("the joints of the chain are not 0 .. n-1, each once");
-        const double norm = link.axis.norm();
-        if (!link.axis.allFinite() || !(norm > 1e-9)) throw std::invalid_argument("link " + link.name + " has no joint axis");
-        link.axis /= norm;
-        if (std::isnan(link.lower) || std::isnan(link.upper) || !(link.lower <= link.upper))
-          throw std::invalid_argument("link " + link.name + " has no joint range");
+        require::direction(link.axis, "the axis of link " + link.name);
+        link.axis.normalize();
+        require::joint_range(link.lower, link.upper, "link " + link.name);
         joint_link_[link.joint] = static_cast<int>(i);
         lower_(link.joint) = link.lower;
         upper_(link.joint) = link.upper;
@@ -88,7 +88,7 @@ class Chain {
     if (q.size() != joint_count())
       throw std::invalid_argument("expected " + std::to_string(joint_count()) + " joints, got " +
                                   std::to_string(q.size()));
-    if (!q.allFinite()) throw std::invalid_argument("the joints are not finite");
+    require::finite(q, "the joints");
   }
 
   void frames(const Eigen::VectorXd& q, Frames& f) const {

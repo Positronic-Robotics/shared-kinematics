@@ -10,6 +10,7 @@
 #include <limits>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -493,6 +494,129 @@ void a_negative_least_clearance_is_refused() {
   check(refused([&] { Guard{m}; }), "the guard takes a negative self-collision clearance");
 }
 
+// Each numeric input of the public API refuses each value that has no meaning for it, with an error that names it.
+void each_numeric_input_refuses_a_value_with_no_meaning() {
+  using shared_kinematics::ArmModel;
+  using shared_kinematics::Capsule;
+  using shared_kinematics::Link;
+  using shared_kinematics::SelfCollision;
+  using shared_kinematics::WorldCapsule;
+  // A field added to one of these types breaks its binding here, so that it gets its case below.
+  { [[maybe_unused]] const auto& [a, b, c, d, e, f, g, h] = GuardParams{}; }
+  { [[maybe_unused]] const auto& [name, kind, n, d, pad, rigid] = Plane{}; }
+  { [[maybe_unused]] const auto& [name, parent, origin, joint, axis, lower, upper] = Link{}; }
+  { [[maybe_unused]] const auto& [name, link, a, b, radius] = Capsule{}; }
+  { [[maybe_unused]] const auto& [capsules, pairs, clearance] = SelfCollision{}; }
+  { [[maybe_unused]] const auto& [chain, bodies, self, base_pose] = ArmModel{}; }
+  { [[maybe_unused]] const auto& [a, b, radius] = WorldCapsule{}; }
+
+  const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
+  const std::vector<double> not_finite = {nan, inf, -inf};
+  const std::vector<double> not_length = {nan, inf, -inf, -0.01};
+  const std::vector<double> not_positive = {nan, inf, -inf, -0.01, 0.0};
+  const std::vector<double> not_direction = {nan, inf, -inf, 0.0};  // 0 gives the zero vector
+  const std::vector<double> not_rotation = {2.0, -1.0};             // a scale, a reflection
+  const VectorXd q = VectorXd::Zero(7);
+  using Set = std::function<void(double)>;
+  const auto params = [](std::function<void(GuardParams&, double)> set) -> Set {
+    return [set](double v) {
+      GuardParams p;
+      set(p, v);
+      Guard(fr3::model(), {}, p);
+    };
+  };
+  const auto side = [](std::function<void(Plane&, double)> set) -> Set {
+    return [set](double v) {
+      Plane s{"front", SideKind::kSurface, Vector3d(-1, 0, 0), 1.0, 0.0, 0.0};
+      set(s, v);
+      Guard(fr3::model(), {s});
+    };
+  };
+  const auto model = [](std::function<void(ArmModel&, double)> set) -> Set {
+    return [set](double v) {
+      ArmModel m = fr3::model();
+      set(m, v);
+      Guard{m};
+    };
+  };
+  const auto link = [](std::function<void(Link&, double)> set) -> Set {
+    return [set](double v) {
+      Link l{"arm", 0, Eigen::Isometry3d::Identity(), 0, Vector3d::UnitZ(), -1.0, 1.0};
+      set(l, v);
+      shared_kinematics::Chain({{"base", -1, Eigen::Isometry3d::Identity(), -1, Vector3d::UnitZ()}, l});
+    };
+  };
+  const auto other = [&](std::function<void(WorldCapsule&, double)> set) -> Set {
+    return [set, &q](double v) {
+      WorldCapsule w{Vector3d(1, 0, 0), Vector3d(1, 0, 1), 0.05};
+      set(w, v);
+      bare_guard().clip(q, q, {{w}});
+    };
+  };
+  const auto joint0 = [&q](double v) {
+    VectorXd bad = q;
+    bad(0) = v;
+    return bad;
+  };
+  const auto direction = [](double v) { return v == 0.0 ? Vector3d::Zero().eval() : Vector3d(v, 0, 1); };
+  struct Input {
+    std::string name;  // the error names it
+    std::vector<double> bad;
+    Set use;
+  };
+  const std::vector<Input> inputs = {
+      {"GuardParams.path_tolerance", not_positive, params([](GuardParams& p, double v) { p.path_tolerance = v; })},
+      {"GuardParams.least_samples", {0}, params([](GuardParams& p, double v) { p.least_samples = int(v); })},
+      {"GuardParams.bisections", {-1}, params([](GuardParams& p, double v) { p.bisections = int(v); })},
+      {"GuardParams.approach_gain", not_length, params([](GuardParams& p, double v) { p.approach_gain = v; })},
+      {"GuardParams.touch_speed", not_length, params([](GuardParams& p, double v) { p.touch_speed = v; })},
+      {"GuardParams.other_clearance", not_length, params([](GuardParams& p, double v) { p.other_clearance = v; })},
+      {"GuardParams.swept_spacing", not_positive, params([](GuardParams& p, double v) { p.swept_spacing = v; })},
+      {"GuardParams.max_swept_samples", {0},
+       params([](GuardParams& p, double v) { p.max_swept_samples = int(v); })},
+      {"the normal n of side", not_direction, side([&](Plane& s, double v) { s.n = direction(v); })},
+      {"the offset d of side", not_finite, side([](Plane& s, double v) { s.d = v; })},
+      {"the pad_allowance of side", not_finite, side([](Plane& s, double v) { s.pad_allowance = v; })},
+      {"the rigid_allowance of side", not_finite, side([](Plane& s, double v) { s.rigid_allowance = v; })},
+      {"the origin of link", not_finite, link([](Link& l, double v) { l.origin.translation().x() = v; })},
+      {"the origin of link", not_rotation, link([](Link& l, double v) { l.origin.matrix()(0, 0) = v; })},
+      {"the axis of link", not_direction, link([&](Link& l, double v) { l.axis = direction(v); })},
+      {"link arm lower and upper", {nan, inf, 2.0}, link([](Link& l, double v) { l.lower = v; })},
+      {"link arm lower and upper", {nan, -inf, -2.0}, link([](Link& l, double v) { l.upper = v; })},
+      {"point a of capsule", not_finite, model([](ArmModel& m, double v) { m.bodies[0].capsule.a.x() = v; })},
+      {"point b of capsule", not_finite, model([](ArmModel& m, double v) { m.bodies[0].capsule.b.x() = v; })},
+      {"the radius of capsule", not_length, model([](ArmModel& m, double v) { m.bodies[0].capsule.radius = v; })},
+      {"the radius of capsule", not_length, model([](ArmModel& m, double v) { m.self.capsules[0].radius = v; })},
+      {"the self-collision clearance", not_length, model([](ArmModel& m, double v) { m.self.clearance = v; })},
+      {"the base_pose", not_finite, model([](ArmModel& m, double v) { m.base_pose.translation().x() = v; })},
+      {"the base_pose", not_rotation, model([](ArmModel& m, double v) { m.base_pose.matrix()(0, 0) = v; })},
+      {"point a of a capsule of another body", not_finite, other([](WorldCapsule& w, double v) { w.a.x() = v; })},
+      {"point b of a capsule of another body", not_finite, other([](WorldCapsule& w, double v) { w.b.x() = v; })},
+      {"the radius of a capsule of another body", not_length,
+       other([](WorldCapsule& w, double v) { w.radius = v; })},
+      {"the joints", not_finite, [&](double v) { bare_guard().clip(joint0(v), q); }},
+      {"the joints", not_finite, [&](double v) { bare_guard().clip(q, joint0(v)); }},
+      {"the joints", not_finite, [&](double v) { bare_guard().speed_scale(joint0(v), q, 0.001); }},
+      {"the joints", not_finite, [&](double v) { bare_guard().speed_scale(q, joint0(v), 0.001); }},
+      {"dt", not_positive, [&](double v) { bare_guard().speed_scale(q, q, v); }},
+      {"the joints", not_finite, [&](double v) { bare_guard().distances(joint0(v)); }},
+      {"the joints", not_finite, [&](double v) { bare_guard().capsules_at(joint0(v)); }},
+      {"the joints", not_finite, [&](double v) { bare_guard().swept_capsules(joint0(v), q); }},
+      {"the joints", not_finite, [&](double v) { bare_guard().swept_capsules(q, joint0(v)); }},
+  };
+  for (const Input& input : inputs)
+    for (double v : input.bad) {
+      std::string error;
+      try {
+        input.use(v);
+      } catch (const std::invalid_argument& e) {
+        error = e.what();
+      }
+      check(error.find(input.name) != std::string::npos,
+            input.name + " = " + str(v) + " gives " + (error.empty() ? "no error" : "the error: " + error));
+    }
+}
+
 void short_crossing_segments_are_not_parallel() {
   const auto [p, o] = shared_kinematics::closest_points_of_segments(Vector3d(0, 0, 0), Vector3d(0.2, 0, 0),
                                                                     Vector3d(0.1, -2e-6, 0), Vector3d(0.1, 2e-6, 0));
@@ -579,6 +703,7 @@ int main() {
       {"a_self_pair_outside_the_fr3_table_tests_parallel_axes_by_angle",
        a_self_pair_outside_the_fr3_table_tests_parallel_axes_by_angle},
       {"short_crossing_segments_are_not_parallel", short_crossing_segments_are_not_parallel},
+      {"each_numeric_input_refuses_a_value_with_no_meaning", each_numeric_input_refuses_a_value_with_no_meaning},
       {"a_negative_least_clearance_is_refused", a_negative_least_clearance_is_refused},
       {"a_joint_axis_that_is_not_finite_is_refused", a_joint_axis_that_is_not_finite_is_refused},
       {"a_move_away_from_the_nearest_capsule_of_another_body_goes_through",

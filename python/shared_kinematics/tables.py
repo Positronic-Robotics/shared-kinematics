@@ -4,10 +4,10 @@ import json
 from importlib import resources
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
-Vec3 = tuple[float, float, float]
-Length = Annotated[float, Field(ge=0.0)]
+Vec3 = tuple[FiniteFloat, FiniteFloat, FiniteFloat]
+Length = Annotated[FiniteFloat, Field(ge=0.0)]
 
 
 class _Frozen(BaseModel):

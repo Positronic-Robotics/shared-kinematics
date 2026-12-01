@@ -14,6 +14,7 @@
 #include <Eigen/QR>
 
 #include "chain.hpp"
+#include "checks.hpp"
 #include "geometry.hpp"
 #include "model.hpp"
 
@@ -106,17 +107,22 @@ class Guard {
   explicit Guard(ArmModel model, std::vector<Plane> planes = {}, GuardParams params = {})
       : model_(std::move(model)), planes_(std::move(planes)), params_(params) {
     model_.validate();
-    if (!(params_.path_tolerance > 0) || params_.least_samples < 1 || params_.bisections < 0 ||
-        !(params_.approach_gain >= 0) || !(params_.touch_speed >= 0) ||
-        !(std::isfinite(params_.other_clearance) && params_.other_clearance >= 0) || !(params_.swept_spacing > 0) ||
-        params_.max_swept_samples < 1)
-      throw std::invalid_argument("a guard parameter is out of range");
+    require::positive(params_.path_tolerance, "GuardParams.path_tolerance");
+    require::at_least(params_.least_samples, 1, "GuardParams.least_samples");
+    require::at_least(params_.bisections, 0, "GuardParams.bisections");
+    require::nonnegative(params_.approach_gain, "GuardParams.approach_gain");
+    require::nonnegative(params_.touch_speed, "GuardParams.touch_speed");
+    require::nonnegative(params_.other_clearance, "GuardParams.other_clearance");
+    require::positive(params_.swept_spacing, "GuardParams.swept_spacing");
+    require::at_least(params_.max_swept_samples, 1, "GuardParams.max_swept_samples");
     const Eigen::Isometry3d& base_in_rig = model_.base_pose;
     for (Plane& plane : planes_) {
+      require::direction(plane.n, "the normal n of side " + plane.name);
+      require::finite(plane.d, "the offset d of side " + plane.name);
+      // An allowance keeps its sign: a negative one is a margin inside the side.
+      require::finite(plane.pad_allowance, "the pad_allowance of side " + plane.name);
+      require::finite(plane.rigid_allowance, "the rigid_allowance of side " + plane.name);
       const double norm = plane.n.norm();
-      if (!(norm > 1e-9) || !plane.n.allFinite() || !std::isfinite(plane.d) ||
-          !std::isfinite(plane.pad_allowance) || !std::isfinite(plane.rigid_allowance))
-        throw std::invalid_argument("side " + plane.name + " is not a plane");
       plane.n /= norm;
       plane.d /= norm;
       // n . (R x + t) + d = (R^T n) . x + (n . t + d)
@@ -201,7 +207,7 @@ class Guard {
                           const std::vector<OtherBody>& others = {}) const {
     model_.chain.check_joints(q);
     model_.chain.check_joints(dq_step);
-    if (!(dt > 0) || !std::isfinite(dt)) throw std::invalid_argument("dt is not a positive time");
+    require::positive(dt, "dt");
     ScaleResult result;
     if (planes_.empty() && others.empty()) return result;
     Context ctx = context(others);
@@ -374,8 +380,9 @@ class Guard {
       std::vector<BaseCapsule> capsules;
       capsules.reserve(other.size());
       for (const WorldCapsule& w : other) {
-        if (!w.a.allFinite() || !w.b.allFinite() || !std::isfinite(w.radius) || w.radius < 0)
-          throw std::invalid_argument("an other body has a capsule with no finite shape");
+        require::finite(w.a, "point a of a capsule of another body");
+        require::finite(w.b, "point b of a capsule of another body");
+        require::nonnegative(w.radius, "the radius of a capsule of another body");
         const Eigen::Vector3d a = rig_to_base * w.a, b = rig_to_base * w.b;
         capsules.push_back({a, b, w.radius, 0.5 * (a + b), 0.5 * (b - a).norm() + w.radius});
       }
