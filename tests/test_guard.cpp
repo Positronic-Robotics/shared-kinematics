@@ -461,6 +461,21 @@ void a_self_pair_outside_the_fr3_table_tests_parallel_axes_by_angle() {
   check(std::abs(d.pairs.at(0).clearance) < 1e-9, "the crossing pair is " + str(d.pairs.at(0).clearance) + " m apart");
 }
 
+void a_joint_axis_that_is_not_finite_is_refused() {
+  const Vector3d z = Vector3d::UnitZ();
+  for (const Vector3d& axis : {Vector3d(std::numeric_limits<double>::infinity(), 0, 0),
+                               Vector3d(std::numeric_limits<double>::quiet_NaN(), 0, 1)}) {
+    bool refused = false;
+    try {
+      shared_kinematics::Chain({{"base", -1, Eigen::Isometry3d::Identity(), -1, z},
+                                {"arm", 0, Eigen::Isometry3d::Identity(), 0, axis}});
+    } catch (const std::invalid_argument&) {
+      refused = true;
+    }
+    check(refused, "the chain takes the joint axis " + str(axis.x()) + " " + str(axis.z()));
+  }
+}
+
 void short_crossing_segments_are_not_parallel() {
   const auto [p, o] = shared_kinematics::closest_points_of_segments(Vector3d(0, 0, 0), Vector3d(0.2, 0, 0),
                                                                     Vector3d(0.1, -2e-6, 0), Vector3d(0.1, 2e-6, 0));
@@ -547,6 +562,7 @@ int main() {
       {"a_self_pair_outside_the_fr3_table_tests_parallel_axes_by_angle",
        a_self_pair_outside_the_fr3_table_tests_parallel_axes_by_angle},
       {"short_crossing_segments_are_not_parallel", short_crossing_segments_are_not_parallel},
+      {"a_joint_axis_that_is_not_finite_is_refused", a_joint_axis_that_is_not_finite_is_refused},
       {"a_move_away_from_the_nearest_capsule_of_another_body_goes_through",
        a_move_away_from_the_nearest_capsule_of_another_body_goes_through},
       {"speed_scale_holds_the_fastest_end_of_a_part_parallel_to_another_body",

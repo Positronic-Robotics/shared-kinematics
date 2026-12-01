@@ -51,7 +51,7 @@ class Chain {
         if (link.joint >= joints || joint_link_[link.joint] >= 0)
           throw std::invalid_argument("the joints of the chain are not 0 .. n-1, each once");
         const double norm = link.axis.norm();
-        if (!(norm > 1e-9)) throw std::invalid_argument("link " + link.name + " has no joint axis");
+        if (!link.axis.allFinite() || !(norm > 1e-9)) throw std::invalid_argument("link " + link.name + " has no joint axis");
         link.axis /= norm;
         if (std::isnan(link.lower) || std::isnan(link.upper) || !(link.lower <= link.upper))
           throw std::invalid_argument("link " + link.name + " has no joint range");
