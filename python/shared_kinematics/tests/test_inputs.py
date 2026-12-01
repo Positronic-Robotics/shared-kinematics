@@ -16,6 +16,17 @@ from shared_kinematics import _core, box, tables
 SIGNED = {'d', 'pad_allowance', 'rigid_allowance', 'lower', 'upper'}
 # An infinite joint limit is no limit on that side.
 NO_LIMIT = {'lower': -math.inf, 'upper': math.inf}
+# The values that each int field or index refuses: a count below its least, an index outside its list.
+INT_BAD = {
+    'least_samples': [0],
+    'bisections': [-1],
+    'max_swept_samples': [0],
+    'parent': [-2, -1, 1, 5],  # the parent of link 1 is link 0
+    'joint': [-2, 1],  # -1 is a fixed link; the chain has one joint
+    'link': [-1, 99],
+    'a': [[-1], [99]],
+    'b': [[-1], [99]],
+}
 # The properties that the core computes and no caller sets.
 DERIVED = {'joint_count', 'self_rate_bounds', 'plane_rate_bounds'}
 # The types that the core returns and never takes.
@@ -64,7 +75,10 @@ def _models(fr3):
             lambda link: sk.Chain([ROOT, link]),
         ),
         'Chain': ({'links': [ROOT]}, lambda c: c),
-        'SelfPair': ({'name': 'p', 'a': [0], 'b': [0]}, lambda p: p),
+        'SelfPair': (
+            {'name': 'p', 'a': [0], 'b': [0]},
+            lambda p: sk.ArmModel(fr3.chain, [], sk.SelfCollision([capsule], [p], 0.05)),
+        ),
         'SelfCollision': (
             {'capsules': [], 'pairs': [], 'clearance': 0.05},
             lambda s: sk.ArmModel(fr3.chain, list(fr3.bodies), s),
@@ -81,6 +95,8 @@ def _bad_values(name, value):
     if isinstance(value, float):
         bad = [v for v in (math.nan, math.inf, -math.inf) if NO_LIMIT.get(name) != v]
         return bad if name in SIGNED else [*bad, -0.01]
+    if type(value) is int or (isinstance(value, list) and value and all(type(x) is int for x in value)):
+        return INT_BAD[name]
     if isinstance(value, np.ndarray) and value.dtype == float:
         out = []
         for v in (math.nan, math.inf):
@@ -164,7 +180,18 @@ def test_each_numeric_field_of_a_table_refuses_a_value_with_no_meaning(type_name
         elif get_origin(info.annotation) is tuple and all(_is_float(a) for a in get_args(info.annotation)):
             bad = [(math.nan, 0.0, 0.0), (math.inf, 0.0, 0.0)]
         else:
+            assert info.annotation is not int, f'{type_name}.{field} is an int with no case here'
             continue
         for value in bad:
             with pytest.raises(pydantic.ValidationError):
                 cls(**{**VALID[type_name], field: value})
+
+
+@pytest.mark.parametrize('big', [(1e308, 0.0, 0.0), (1e308, 1e308, 0.0)])
+def test_a_large_finite_direction_gives_a_unit_normal_and_axis(fr3, big):
+    scaled = np.array(big) / 1e308
+    unit = scaled / np.linalg.norm(scaled)
+    side = sk.Side(name='front', kind='surface', n=big, d=1.0)
+    np.testing.assert_allclose(sk.guard(fr3, sk.Box(sides=[side])).planes[0].n, unit, atol=1e-12)
+    chain = sk.Chain([ROOT, sk.Link('arm', 0, np.eye(4), 0, np.array(big))])
+    np.testing.assert_allclose(chain.links[1].axis, unit, atol=1e-12)

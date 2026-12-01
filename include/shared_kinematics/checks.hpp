@@ -32,9 +32,16 @@ inline void at_least(int x, int least, const std::string& what) {
   if (x < least) throw std::invalid_argument(what + " is less than " + std::to_string(least));
 }
 
-// A direction: finite and not zero.
-inline void direction(const Eigen::Vector3d& v, const std::string& what) {
-  if (!(v.allFinite() && v.norm() > 1e-9)) throw std::invalid_argument(what + " is not a finite direction");
+// An index into `count` items: 0 .. count-1.
+inline void index(int i, int count, const std::string& what) {
+  if (i < 0 || i >= count) throw std::invalid_argument(what + " is not in 0 .. " + std::to_string(count - 1));
+}
+
+// A direction: finite and not zero. Returns its length, which does not overflow for a large finite vector.
+inline double direction(const Eigen::Vector3d& v, const std::string& what) {
+  const double norm = v.allFinite() ? v.stableNorm() : std::numeric_limits<double>::quiet_NaN();
+  if (!(std::isfinite(norm) && norm > 1e-9)) throw std::invalid_argument(what + " is not a finite direction");
+  return norm;
 }
 
 // A joint range: lower <= upper, no NaN; an infinite bound is no limit on that side.

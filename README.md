@@ -99,7 +99,8 @@ now = guard.capsules_at(q)  # list[WorldCapsule], rig frame, for speed_scale
 Joint vectors are numpy arrays in the joint order of the arm table. Lengths are in metres, angles in radians.
 
 Each numeric input must be finite. A length, a radius, a clearance, a speed and a gain must also be 0 or more, and
-`path_tolerance`, `swept_spacing` and `dt` above 0. A pose must be a rigid transform. A side offset and an allowance
+`path_tolerance`, `swept_spacing` and `dt` above 0. An index must name an item that exists, and a link joint is -1
+(fixed) or more. A pose must be a rigid transform. A side offset and an allowance
 keep their sign. A joint limit may be infinite: then that side has no limit. The core raises `ValueError` (C++:
 `std::invalid_argument`) that names the input; the tables raise a pydantic `ValidationError`.
 

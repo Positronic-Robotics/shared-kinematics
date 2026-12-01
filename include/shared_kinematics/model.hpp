@@ -58,8 +58,7 @@ struct ArmModel {
 
   void validate() const {
     const auto check_capsule = [&](const Capsule& c) {
-      if (c.link < 0 || c.link >= chain.link_count())
-        throw std::invalid_argument("capsule " + c.name + " names no link of the chain");
+      require::index(c.link, chain.link_count(), "the link of capsule " + c.name);
       require::finite(c.a, "point a of capsule " + c.name);
       require::finite(c.b, "point b of capsule " + c.name);
       require::nonnegative(c.radius, "the radius of capsule " + c.name);
@@ -70,8 +69,7 @@ struct ArmModel {
     for (const SelfPair& pair : self.pairs)
       for (const auto* side : {&pair.a, &pair.b}) {
         if (side->empty()) throw std::invalid_argument("self pair " + pair.name + " has an empty side");
-        for (int i : *side)
-          if (i < 0 || i >= n) throw std::invalid_argument("self pair " + pair.name + " names no capsule");
+        for (int i : *side) require::index(i, n, "a capsule index of self pair " + pair.name);
       }
     require::nonnegative(self.clearance, "the self-collision clearance");
     require::rigid(base_pose.matrix(), "the base_pose");

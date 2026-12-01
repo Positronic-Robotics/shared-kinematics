@@ -46,14 +46,13 @@ class Chain {
     moving_.resize(links_.size());
     for (std::size_t i = 0; i < links_.size(); ++i) {
       Link& link = links_[i];
-      if (i > 0 && (link.parent < 0 || link.parent >= static_cast<int>(i)))
-        throw std::invalid_argument("link " + link.name + " does not come after its parent");
+      if (i > 0) require::index(link.parent, static_cast<int>(i), "the parent of link " + link.name);
+      require::at_least(link.joint, -1, "the joint of link " + link.name);
       require::rigid(link.origin.matrix(), "the origin of link " + link.name);
       if (link.joint >= 0) {
         if (link.joint >= joints || joint_link_[link.joint] >= 0)
           throw std::invalid_argument("the joints of the chain are not 0 .. n-1, each once");
-        require::direction(link.axis, "the axis of link " + link.name);
-        link.axis.normalize();
+        link.axis /= require::direction(link.axis, "the axis of link " + link.name);
         require::joint_range(link.lower, link.upper, "link " + link.name);
         joint_link_[link.joint] = static_cast<int>(i);
         lower_(link.joint) = link.lower;

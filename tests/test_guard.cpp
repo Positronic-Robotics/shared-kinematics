@@ -509,6 +509,8 @@ void each_numeric_input_refuses_a_value_with_no_meaning() {
   { [[maybe_unused]] const auto& [capsules, pairs, clearance] = SelfCollision{}; }
   { [[maybe_unused]] const auto& [chain, bodies, self, base_pose] = ArmModel{}; }
   { [[maybe_unused]] const auto& [a, b, radius] = WorldCapsule{}; }
+  { [[maybe_unused]] const auto& [name, a, b, parallel] = shared_kinematics::SelfPair{}; }
+  { [[maybe_unused]] const auto& [capsule, role, in_planes] = shared_kinematics::Body{}; }
 
   const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
   const std::vector<double> not_finite = {nan, inf, -inf};
@@ -582,11 +584,17 @@ void each_numeric_input_refuses_a_value_with_no_meaning() {
       {"the origin of link", not_rotation, link([](Link& l, double v) { l.origin.matrix()(0, 0) = v; })},
       {"the axis of link", not_direction, link([&](Link& l, double v) { l.axis = direction(v); })},
       {"link arm lower and upper", {nan, inf, 2.0}, link([](Link& l, double v) { l.lower = v; })},
+      {"the parent of link", {-1, 1, 5}, link([](Link& l, double v) { l.parent = int(v); })},
+      {"the joint of link", {-2, -5}, link([](Link& l, double v) { l.joint = int(v); })},
       {"link arm lower and upper", {nan, -inf, -2.0}, link([](Link& l, double v) { l.upper = v; })},
       {"point a of capsule", not_finite, model([](ArmModel& m, double v) { m.bodies[0].capsule.a.x() = v; })},
       {"point b of capsule", not_finite, model([](ArmModel& m, double v) { m.bodies[0].capsule.b.x() = v; })},
       {"the radius of capsule", not_length, model([](ArmModel& m, double v) { m.bodies[0].capsule.radius = v; })},
       {"the radius of capsule", not_length, model([](ArmModel& m, double v) { m.self.capsules[0].radius = v; })},
+      {"the link of capsule", {-1, 99}, model([](ArmModel& m, double v) { m.bodies[0].capsule.link = int(v); })},
+      {"the link of capsule", {-1, 99}, model([](ArmModel& m, double v) { m.self.capsules[0].link = int(v); })},
+      {"a capsule index of self pair", {-1, 99}, model([](ArmModel& m, double v) { m.self.pairs[0].a[0] = int(v); })},
+      {"a capsule index of self pair", {-1, 99}, model([](ArmModel& m, double v) { m.self.pairs[0].b[0] = int(v); })},
       {"the self-collision clearance", not_length, model([](ArmModel& m, double v) { m.self.clearance = v; })},
       {"the base_pose", not_finite, model([](ArmModel& m, double v) { m.base_pose.translation().x() = v; })},
       {"the base_pose", not_rotation, model([](ArmModel& m, double v) { m.base_pose.matrix()(0, 0) = v; })},
@@ -615,6 +623,17 @@ void each_numeric_input_refuses_a_value_with_no_meaning() {
       check(error.find(input.name) != std::string::npos,
             input.name + " = " + str(v) + " gives " + (error.empty() ? "no error" : "the error: " + error));
     }
+}
+
+void a_large_finite_direction_gives_a_unit_normal_and_axis() {
+  for (const Vector3d& big : {Vector3d(1e308, 0, 0), Vector3d(1e308, 1e308, 0)}) {
+    const Vector3d unit = big.stableNormalized();
+    const Guard guard(fr3::model(), {{"front", SideKind::kSurface, -big, 1.0, 0.0, 0.0}});
+    check((guard.planes().at(0).n + unit).norm() < 1e-12, "the normal of " + str(big.x()) + " is not a unit vector");
+    const shared_kinematics::Chain chain({{"base", -1, Eigen::Isometry3d::Identity(), -1, Vector3d::UnitZ()},
+                                          {"arm", 0, Eigen::Isometry3d::Identity(), 0, big}});
+    check((chain.link(1).axis - unit).norm() < 1e-12, "the axis of " + str(big.x()) + " is not a unit vector");
+  }
 }
 
 void short_crossing_segments_are_not_parallel() {
@@ -703,6 +722,7 @@ int main() {
       {"a_self_pair_outside_the_fr3_table_tests_parallel_axes_by_angle",
        a_self_pair_outside_the_fr3_table_tests_parallel_axes_by_angle},
       {"short_crossing_segments_are_not_parallel", short_crossing_segments_are_not_parallel},
+      {"a_large_finite_direction_gives_a_unit_normal_and_axis", a_large_finite_direction_gives_a_unit_normal_and_axis},
       {"each_numeric_input_refuses_a_value_with_no_meaning", each_numeric_input_refuses_a_value_with_no_meaning},
       {"a_negative_least_clearance_is_refused", a_negative_least_clearance_is_refused},
       {"a_joint_axis_that_is_not_finite_is_refused", a_joint_axis_that_is_not_finite_is_refused},

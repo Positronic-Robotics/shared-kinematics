@@ -117,12 +117,11 @@ class Guard {
     require::at_least(params_.max_swept_samples, 1, "GuardParams.max_swept_samples");
     const Eigen::Isometry3d& base_in_rig = model_.base_pose;
     for (Plane& plane : planes_) {
-      require::direction(plane.n, "the normal n of side " + plane.name);
+      const double norm = require::direction(plane.n, "the normal n of side " + plane.name);
       require::finite(plane.d, "the offset d of side " + plane.name);
       // An allowance keeps its sign: a negative one is a margin inside the side.
       require::finite(plane.pad_allowance, "the pad_allowance of side " + plane.name);
       require::finite(plane.rigid_allowance, "the rigid_allowance of side " + plane.name);
-      const double norm = plane.n.norm();
       plane.n /= norm;
       plane.d /= norm;
       // n . (R x + t) + d = (R^T n) . x + (n . t + d)
