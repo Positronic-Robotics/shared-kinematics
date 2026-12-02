@@ -80,7 +80,8 @@ jobs:
           ./fuzz_clip -fork=4 -max_total_time=90 -max_len=2048 -timeout=30 -rss_limit_mb=2048 \
             -artifact_prefix=artifacts/ corpus 2> fuzz.log || { tail -n 60 fuzz.log; exit 1; }
           { grep -E '^known' fuzz.log || true; } | sort -u
-          tail -n 3 fuzz.log
+          { grep -E '^#[0-9]+: cov' fuzz.log || true; } | tail -n 1
+          tail -n 2 fuzz.log
 
       - uses: actions/upload-artifact@v4
         if: failure()
