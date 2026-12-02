@@ -114,3 +114,16 @@ def test_the_fr3_pairs_keep_the_parallel_test_of_32_and_an_attachment_pair_tests
 def test_a_self_collision_table_refuses_a_negative_clearance():
     with pytest.raises(ValueError):
         SelfCollisionTable(source=FR3.self_collision.source, clearance=-0.01)
+
+
+def test_the_gripper_joins_the_self_pairs_only_when_the_config_asks_for_it():
+    default = sk.load_arm(FR3_URDF, FR3, GRIPPER, [wrist_camera()])
+    assert not any('gripper' in p.name for p in default.self_collision.pairs)
+    model = sk.load_arm(FR3_URDF, FR3, GRIPPER, [wrist_camera()], gripper_self_pairs=True)
+    names = [p.name for p in model.self_collision.pairs]
+    assert [n for n in names if n.endswith('-gripper')] == [f'link{k}-gripper' for k in range(6)]
+    assert 'gripper-wrist_camera' not in names
+    gripper = [c for c in model.self_collision.capsules if c.name == 'gripper']
+    assert [(tuple(c.a), tuple(c.b), c.radius) for c in gripper] == [(c.a, c.b, c.radius) for c in GRIPPER.capsules]
+    with pytest.raises(ValueError, match='gripper table'):
+        sk.load_arm(FR3_URDF, FR3, None, gripper_self_pairs=True)

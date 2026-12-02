@@ -140,3 +140,36 @@ def test_a_slide_keeps_the_joint_limits(fr3):
     result = guard.clip(start, target)
     assert result.slid
     assert np.all(result.q >= LOWER) and np.all(result.q <= UPPER)
+
+
+HOME = np.array([0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785])
+# The elbow and the wrist near their limits. On the straight move from HOME, the fingers reach link1.
+FOLD_INTO_LINK1 = np.array([0.1066, 1.5678, -0.2401, -3.0123, 0.1487, 0.811, 1.0041])
+# The elbow and the wrist near their limits, with the fingers 1 cm outside the clearance.
+FOLD_CLEAR = np.array([-0.012, -0.997, 0.119, -2.927, 0.223, 4.439, 0.822])
+
+
+def gripper_clearance(guard: sk.Guard, q: np.ndarray) -> float:
+    pairs = [p.clearance for p in guard.distances(q).pairs if p.pair.endswith('-gripper')]
+    assert pairs, 'the guard checks no pair of the gripper and an arm link'
+    return min(pairs)
+
+
+@pytest.fixture(scope='module')
+def gripper_guard() -> sk.Guard:
+    model = sk.load_arm(FR3_URDF, sk.arm_table('fr3'), sk.gripper_table('robotiq_2f85'), gripper_self_pairs=True)
+    return sk.guard(model)
+
+
+def test_a_fold_of_the_elbow_and_wrist_stops_before_the_fingers_reach_the_arm(gripper_guard):
+    result = gripper_guard.clip(HOME, FOLD_INTO_LINK1)
+    assert result.self_bound and result.fraction < 1.0
+    clearance = gripper_guard.model.self_collision.clearance
+    path = [HOME + s * (result.q - HOME) for s in np.linspace(0.0, 1.0, 101)]
+    assert min(gripper_clearance(gripper_guard, q) for q in path) >= clearance - gripper_guard.params.path_tolerance
+
+
+def test_a_fold_that_keeps_the_fingers_clear_is_not_bound(gripper_guard):
+    assert gripper_clearance(gripper_guard, FOLD_CLEAR) < gripper_guard.model.self_collision.clearance + 0.02
+    result = gripper_guard.clip(HOME, FOLD_CLEAR)
+    assert np.array_equal(result.q, FOLD_CLEAR) and not result.self_bound

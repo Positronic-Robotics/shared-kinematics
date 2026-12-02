@@ -81,7 +81,7 @@ now = guard.capsules_at(q)  # list[WorldCapsule], rig frame, for speed_scale
 
 | Name | Signature |
 |---|---|
-| `load_arm` | `(urdf: str, arm: ArmTable, gripper: GripperTable \| None = None, attachments: Sequence[Attachment] = (), base_pose: ndarray[4, 4] \| None = None) -> ArmModel` |
+| `load_arm` | `(urdf: str, arm: ArmTable, gripper: GripperTable \| None = None, attachments: Sequence[Attachment] = (), base_pose: ndarray[4, 4] \| None = None, gripper_self_pairs: bool = False) -> ArmModel` |
 | `arm_table`, `gripper_table` | `(name: str) -> ArmTable`, `(name: str) -> GripperTable`: the bundled tables, for example `fr3` and `robotiq_2f85` |
 | `guard` | `(model: ArmModel, box: Box \| None = None, params: GuardParams \| None = None) -> Guard` |
 | `Guard.clip` | `(q_from, q_to, others: list[list[WorldCapsule]] = []) -> ClipResult` |
@@ -138,7 +138,10 @@ The C++ side has no URDF parser. Python reads the URDF and builds the chain (`ch
   self pair, an attachment pair too, tests parallel axes by their angle. The fitted capsules hold the link meshes for the box and the other bodies.
   `link0` is fixed to the mount and stays out of the plane checks. `link1` turns with joint 1, so the box bounds it.
 - **Gripper table** (`grippers/<gripper>.json`): capsules in the flange axes that hold the gripper over its whole grip
-  range. `robotiq_2f85`: two rigid body capsules and one pad capsule per finger.
+  range. `robotiq_2f85`: two rigid body capsules and one pad capsule per finger. The gripper capsules join the plane
+  checks. With `gripper_self_pairs=True`, they also join the self pairs as the group `gripper`, as an attachment
+  does: against each link two or more joints from the flange, at the clearance of the arm table. The default is off,
+  so the self pairs stay those of the arm table and its attachments. A rig turns it on in its config.
 - **Attachments**: rigid parts such as wrist cameras, one entry per mount type. Each joins the plane checks, and the
   self pairs with each link and each earlier attachment two or more joints away (or the groups in `pairs_with`).
 
