@@ -1,0 +1,63 @@
+#pragma once
+
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <string>
+
+#include <Eigen/Core>
+
+// The checks of each numeric input of the public API. Each throws std::invalid_argument that names the input.
+namespace shared_kinematics::require {
+
+inline void finite(double x, const std::string& what) {
+  if (!std::isfinite(x)) throw std::invalid_argument(what + " is not finite");
+}
+
+template <typename Derived>
+void finite(const Eigen::MatrixBase<Derived>& x, const std::string& what) {
+  if (!x.allFinite()) throw std::invalid_argument(what + " is not finite");
+}
+
+// A length, a speed or a gain: finite, 0 or more.
+inline void nonnegative(double x, const std::string& what) {
+  if (!(std::isfinite(x) && x >= 0)) throw std::invalid_argument(what + " is not finite and 0 or more");
+}
+
+inline void positive(double x, const std::string& what) {
+  if (!(std::isfinite(x) && x > 0)) throw std::invalid_argument(what + " is not finite and above 0");
+}
+
+inline void at_least(int x, int least, const std::string& what) {
+  if (x < least) throw std::invalid_argument(what + " is less than " + std::to_string(least));
+}
+
+// An index into `count` items: 0 .. count-1.
+inline void index(int i, int count, const std::string& what) {
+  if (i < 0 || i >= count) throw std::invalid_argument(what + " is not in 0 .. " + std::to_string(count - 1));
+}
+
+// A direction: finite and not zero. Returns its length, which does not overflow for a large finite vector.
+inline double direction(const Eigen::Vector3d& v, const std::string& what) {
+  const double norm = v.allFinite() ? v.stableNorm() : std::numeric_limits<double>::quiet_NaN();
+  if (!(std::isfinite(norm) && norm > 1e-9)) throw std::invalid_argument(what + " is not a finite direction");
+  return norm;
+}
+
+// A joint range: lower <= upper, no NaN; an infinite bound is no limit on that side.
+inline void joint_range(double lower, double upper, const std::string& what) {
+  constexpr double inf = std::numeric_limits<double>::infinity();
+  if (std::isnan(lower) || std::isnan(upper) || lower == inf || upper == -inf || !(lower <= upper))
+    throw std::invalid_argument(what + " lower and upper are not a joint range");
+}
+
+// A rigid transform: finite, a homogeneous last row, and a rotation that is orthonormal with determinant +1.
+inline void rigid(const Eigen::Matrix4d& m, const std::string& what) {
+  if (!m.allFinite() || (m.row(3) - Eigen::RowVector4d(0, 0, 0, 1)).cwiseAbs().maxCoeff() > 1e-9)
+    throw std::invalid_argument(what + " is not a finite 4x4 homogeneous transform");
+  const Eigen::Matrix3d r = m.topLeftCorner<3, 3>();
+  if ((r.transpose() * r - Eigen::Matrix3d::Identity()).cwiseAbs().maxCoeff() > 1e-6 || r.determinant() <= 0)
+    throw std::invalid_argument(what + " has a rotation that is not orthonormal with determinant +1");
+}
+
+}  // namespace shared_kinematics::require
