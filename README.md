@@ -166,3 +166,18 @@ g++ -std=c++17 -O2 -DNDEBUG -I include -I tests -isystem /usr/include/eigen3 tes
 compare `clip` to it on synthetic moves, with an empty box. `SK_PARITY_TRIPLES` names an optional file of recorded
 walks: one line per walk, a label, then `from[7] to[7] result[7]`. The C++ and the Python tests then compare `clip`
 to each recorded result.
+
+### Fuzzing
+
+`tests/fuzz/fuzz_clip.cpp` is a libFuzzer target on `Guard::clip` for the FR3. Two oracles check each result: O1
+checks it with no geometry, and O2 walks the committed move with its own FK from `data/fr3.urdf`. The PR job runs the
+target for 90 s. A local build needs clang:
+
+```bash
+clang++ -std=c++17 -O1 -g -fsanitize=fuzzer,address,undefined -I include -I tests -isystem /usr/include/eigen3 \
+  -DSK_FUZZ_URDF="\"$PWD/data/fr3.urdf\"" tests/fuzz/fuzz_clip.cpp -o fuzz_clip
+clang++ -std=c++17 -O2 -I include -I tests -isystem /usr/include/eigen3 tests/fuzz/make_seeds.cpp -o make_seeds
+mkdir -p corpus && ./make_seeds corpus && ./fuzz_clip -max_len=2048 corpus
+```
+
+With g++, build `fuzz_clip.cpp` with `tests/fuzz/replay_main.cpp` to replay saved inputs.
