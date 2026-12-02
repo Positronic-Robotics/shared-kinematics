@@ -40,6 +40,7 @@ struct SelfPair {
   std::vector<int> a;
   std::vector<int> b;
   ParallelTest parallel = ParallelTest::kAngle;
+  bool gripper = false;  // a pair of the gripper and an arm link: it keeps GuardParams::gripper_clearance
 };
 
 // The self-collision model: its own capsules, the checked pairs, and the least clearance.

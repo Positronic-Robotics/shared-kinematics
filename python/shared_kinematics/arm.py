@@ -53,6 +53,7 @@ class _Part(NamedTuple):
     link: str
     capsules: list[tuple[Vec3, Vec3, float]]
     pairs_with: list[str] | None  # None: each link and earlier part 2+ joints away
+    gripper: bool = False  # its pairs keep GuardParams.gripper_clearance
 
 
 def _self_collision(chain: Chain, table: ArmTable, parts: Sequence[_Part]) -> SelfCollision:
@@ -63,6 +64,7 @@ def _self_collision(chain: Chain, table: ArmTable, parts: Sequence[_Part]) -> Se
         rows = [(c.link, c.link, c.a, c.b, c.radius) for c in table.capsules]
     pairs = list(own.pairs) if own.pairs is not None else pairs_two_joints_apart(chain, [r[0] for r in rows])
     own_pairs = len(pairs)
+    gripper_pairs = set()
     clearance = own.clearance
     link_of = {group: _link(chain, link) for group, link, *_ in rows}
     for part in parts:
@@ -75,6 +77,8 @@ def _self_collision(chain: Chain, table: ArmTable, parts: Sequence[_Part]) -> Se
             raise ValueError(f'attachment {part.name} has the name of a group')
         link_of[part.name] = at
         rows += [(part.name, part.link, a, b, radius) for a, b, radius in part.capsules]
+        if part.gripper:
+            gripper_pairs.update(range(len(pairs), len(pairs) + len(others)))
         pairs += [(g, part.name) for g in others]
     capsules = [Capsule(group, _link(chain, link), np.array(a), np.array(b), r) for group, link, a, b, r in rows]
     names = [group for group, *_ in rows]
@@ -86,7 +90,7 @@ def _self_collision(chain: Chain, table: ArmTable, parts: Sequence[_Part]) -> Se
         if not a or not b:
             raise ValueError(f'self pair {first}-{second} names a group with no capsule')
         parallel = own_test if index < own_pairs else ParallelTest.ANGLE
-        self_pairs.append(SelfPair(f'{first}-{second}', a, b, parallel))
+        self_pairs.append(SelfPair(f'{first}-{second}', a, b, parallel, index in gripper_pairs))
     return SelfCollision(capsules, self_pairs, clearance)
 
 
@@ -103,7 +107,8 @@ def load_arm(
     `urdf` is the arm's URDF text, as its driver reports it. `arm_table` and `gripper_table` load a bundled table.
     `base_pose` is T_rig_base, the arm base in the rig frame (identity when None). The gripper capsules join the box
     checks; the attachments join the box checks and the self pairs. With `gripper_self_pairs`, the gripper capsules
-    also join the self pairs as the group `gripper`, against each link 2+ joints from the flange.
+    also join the self pairs as the group `gripper`, against each link 2+ joints from the flange, at
+    `GuardParams.gripper_clearance`.
     """
     if gripper_self_pairs and gripper is None:
         raise ValueError('gripper_self_pairs needs a gripper table')
@@ -116,5 +121,5 @@ def load_arm(
     parts = [_Part(a.name, a.link, [(a.a, a.b, a.radius)], a.pairs_with) for a in attachments]
     if gripper_self_pairs:
         capsules = [(c.a, c.b, c.radius) for c in gripper.capsules]
-        parts.insert(0, _Part(GRIPPER_GROUP, arm.flange, capsules, None))
+        parts.insert(0, _Part(GRIPPER_GROUP, arm.flange, capsules, None, gripper=True))
     return ArmModel(chain, bodies, _self_collision(chain, arm, parts), pose)

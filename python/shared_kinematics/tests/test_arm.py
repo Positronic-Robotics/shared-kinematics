@@ -123,6 +123,7 @@ def test_the_gripper_joins_the_self_pairs_only_when_the_config_asks_for_it():
     names = [p.name for p in model.self_collision.pairs]
     assert [n for n in names if n.endswith('-gripper')] == [f'link{k}-gripper' for k in range(6)]
     assert 'gripper-wrist_camera' not in names
+    assert all(p.gripper == p.name.endswith('-gripper') for p in model.self_collision.pairs)
     gripper = [c for c in model.self_collision.capsules if c.name == 'gripper']
     assert [(tuple(c.a), tuple(c.b), c.radius) for c in gripper] == [(c.a, c.b, c.radius) for c in GRIPPER.capsules]
     with pytest.raises(ValueError, match='gripper table'):

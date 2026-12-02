@@ -48,6 +48,8 @@ struct GuardParams {
   // The most that a part moves between two capsule sets of a swept move, m.
   double swept_spacing = 0.01;
   int max_swept_samples = 64;
+  // The least clearance of a gripper self pair, m. The other self pairs keep SelfCollision::clearance.
+  double gripper_clearance = 0.01;
 };
 
 // A capsule in the rig frame, for example a part of the other arm.
@@ -115,6 +117,7 @@ class Guard {
     require::nonnegative(params_.other_clearance, "GuardParams.other_clearance");
     require::positive(params_.swept_spacing, "GuardParams.swept_spacing");
     require::at_least(params_.max_swept_samples, 1, "GuardParams.max_swept_samples");
+    require::nonnegative(params_.gripper_clearance, "GuardParams.gripper_clearance");
     const Eigen::Isometry3d& base_in_rig = model_.base_pose;
     for (Plane& plane : planes_) {
       const double norm = require::direction(plane.n, "the normal n of side " + plane.name);
@@ -487,7 +490,8 @@ class Guard {
 
   double limit_of(const Context& ctx, int k) const {
     const Location at = locate(ctx, k);
-    if (at.kind == kSelf) return model_.self.clearance;
+    if (at.kind == kSelf)
+      return model_.self.pairs[at.index].gripper ? params_.gripper_clearance : model_.self.clearance;
     if (at.kind == kPlane) return -allowance_of(planes_[at.index], model_.bodies[at.body].role);
     return params_.other_clearance;
   }
