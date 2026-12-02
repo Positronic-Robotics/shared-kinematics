@@ -253,9 +253,6 @@ class Geometry {
     return checks_[k].factor * r;
   }
 
-  // The most that any point of the arm moves per unit of the move fraction on the move dq.
-  double fastest(const VectorXd& dq) const { return reach_.dot(dq.cwiseAbs()); }
-
   void pose(const VectorXd& q) const { urdf_.frames(base_, q, frames_); }
 
   // The value of check k at the last pose.
@@ -319,8 +316,15 @@ class Geometry {
   mutable std::vector<Frame> frames_;
 };
 
-// The fastest point moves at most this far between two O2 samples of a check, m.
+// Between two O2 samples a check falls at most this far below the lower of floor - tolerance and the first sample, m.
 inline constexpr double kSampleSpacing = 1e-4;
+
+// The move fraction from a sample of a check at `margin` above its floor to the next sample. The check changes at
+// most `rate` per unit fraction, so on that step it falls at most max(margin + tolerance, kSampleSpacing).
+inline double sample_step(double margin, double tolerance, double rate) {
+  if (!(rate > 0)) return std::numeric_limits<double>::infinity();
+  return std::max(margin + tolerance, kSampleSpacing) / rate;
+}
 
 struct Sweep {
   bool finite = true;
@@ -329,9 +333,7 @@ struct Sweep {
   double certified = std::numeric_limits<double>::infinity();  // a lower bound of value - floor on the whole move
 };
 
-// Walks the straight move from q_from to q_to. From a sample at margin m above floor - tolerance, a check next
-// reads m / rate further on, and at most kSampleSpacing of the fastest point closer. So between two samples a
-// check falls at most kSampleSpacing below the lower one.
+// Walks the straight move from q_from to q_to and reads each check again after its sample_step.
 template <typename Checks>
 Sweep sweep(const Checks& g, const VectorXd& q_from, const VectorXd& q_to, double tolerance) {
   Sweep out;
@@ -344,7 +346,6 @@ Sweep sweep(const Checks& g, const VectorXd& q_from, const VectorXd& q_to, doubl
     floors[k] = std::min(g.value(k), g.limit(k));
     rates[k] = g.rate(k, dq);
   }
-  const double least_step = kSampleSpacing / std::max(g.fastest(dq), 1e-300);
   constexpr double inf = std::numeric_limits<double>::infinity();
   double s = 0.0;
   while (true) {
@@ -361,7 +362,7 @@ Sweep sweep(const Checks& g, const VectorXd& q_from, const VectorXd& q_to, doubl
         out.worst = margin;
         out.worst_at = s;
       }
-      const double step = rates[k] > 0 ? std::max((margin + tolerance) / rates[k], least_step) : inf;
+      const double step = sample_step(margin, tolerance, rates[k]);
       out.certified = std::min(out.certified, margin - rates[k] * std::min(step, 1.0 - s));
       next[k] = s + step;
     }

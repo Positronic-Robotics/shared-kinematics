@@ -145,7 +145,6 @@ struct Dip {
   int count() const { return 1; }
   double limit(int) const { return 0.0; }
   double rate(int, const VectorXd&) const { return kRate; }
-  double fastest(const VectorXd&) const { return kRate; }
   void pose(const VectorXd& q) const { s = q(0); }
   double value(int) const {
     const double plateau = std::min(0.5, kRate * std::max(0.0, std::abs(s - 0.5) - 0.01)) - tolerance;
@@ -153,7 +152,7 @@ struct Dip {
   }
 };
 
-// Between two samples a check falls at most kSampleSpacing below the lower one, so O2 finds this dip anywhere.
+// Between two samples a check falls at most kSampleSpacing below floor - tolerance, so O2 finds this dip anywhere.
 void o2_finds_a_narrow_dip_on_a_fast_move_wherever_it_lies() {
   const double tolerance = 0.001, depth = clip_fuzz::kSlack + 0.7 * clip_fuzz::kSampleSpacing;
   const VectorXd from = VectorXd::Zero(7), to = VectorXd::Unit(7, 0);
@@ -163,6 +162,55 @@ void o2_finds_a_narrow_dip_on_a_fast_move_wherever_it_lies() {
     check(walk.worst < -tolerance - clip_fuzz::kSlack,
           "O2 misses a dip " + std::to_string(depth * 1e3) + " mm past the tolerance at " + std::to_string(dip.at));
   }
+}
+
+// The FR3 checks as O2 reads them, with each sample that the sweep takes.
+struct Recorded {
+  const clip_fuzz::Geometry& g;
+  double from, length;  // joint 1 at the move start, and its change on the move
+  mutable double s = 0.0;
+  mutable std::vector<std::vector<std::pair<double, double>>> samples;  // per check: the move fraction and the value
+  int count() const { return g.count(); }
+  double limit(int k) const { return g.limit(k); }
+  double rate(int k, const VectorXd& dq) const { return g.rate(k, dq); }
+  void pose(const VectorXd& q) const {
+    g.pose(q);
+    s = (q(0) - from) / length;
+  }
+  double value(int k) const {
+    const double v = g.value(k);
+    samples.resize(g.count());
+    samples[k].emplace_back(s, v);
+    return v;
+  }
+};
+
+// Each FR3 check sits at its floor with no tolerance, so the sweep takes its least step. A self pair changes at
+// twice the speed of one point, and still falls at most kSampleSpacing between two samples.
+void o2_samples_each_fr3_check_within_the_spacing() {
+  clip_fuzz::Scene s = clip_fuzz::scene_of(seed("self_only_far"));
+  shared_kinematics::ArmModel model = fr3::model(s.base_pose);
+  model.self.clearance = 1.0;
+  const clip_fuzz::Geometry geometry(clip_fuzz::fr3_urdf(), model, s);
+  const VectorXd dq = 0.01 * VectorXd::Unit(7, 0);
+  const Recorded recorded{geometry, s.q_from(0), dq(0), 0.0, {}};
+  const clip_fuzz::Sweep walk = clip_fuzz::sweep(recorded, s.q_from, s.q_from + dq, 0.0);
+  check(walk.finite, "a check is not finite");
+  int self_checks = 0;
+  for (int k = 0; k < geometry.count(); ++k) {
+    const auto& at = recorded.samples[k];
+    const double floor = std::min(at.front().second, geometry.limit(k)), rate = geometry.rate(k, dq);
+    self_checks += geometry.limit(k) == 1.0;
+    for (std::size_t i = 1; i <= at.size(); ++i) {
+      const auto [s0, v0] = at[i - 1];
+      const double s1 = i < at.size() ? at[i].first : 1.0;
+      const double fall = std::min(floor, v0) - (v0 - rate * (s1 - s0));
+      check(fall <= clip_fuzz::kSampleSpacing * (1 + 1e-9),
+            "check " + std::to_string(k) + " can fall " + std::to_string(fall * 1e3) + " mm between samples at " +
+                std::to_string(s0) + " and " + std::to_string(s1));
+    }
+  }
+  check(self_checks > 0, "the scene has no self pair");
 }
 
 }  // namespace
@@ -178,6 +226,7 @@ int main() {
       {"o1_finds_an_unslid_target_off_the_move", o1_finds_an_unslid_target_off_the_move},
       {"a_target_past_a_joint_limit_stays_past_it", a_target_past_a_joint_limit_stays_past_it},
       {"o2_finds_a_narrow_dip_on_a_fast_move_wherever_it_lies", o2_finds_a_narrow_dip_on_a_fast_move_wherever_it_lies},
+      {"o2_samples_each_fr3_check_within_the_spacing", o2_samples_each_fr3_check_within_the_spacing},
   };
   int failed = 0;
   for (const auto& [name, test] : tests) {
