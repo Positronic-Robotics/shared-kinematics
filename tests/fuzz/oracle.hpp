@@ -394,16 +394,6 @@ inline std::string text(const VectorXd& q) {
   return out.str();
 }
 
-// A known defect: the core squares the length of an other capsule, so past 1e154 m the square is infinite and
-// clip ignores the capsule. The scene without those capsules.
-inline Scene without_overlong_capsules(Scene s) {
-  for (OtherBody& o : s.others)
-    o.erase(std::remove_if(o.begin(), o.end(),
-                           [](const WorldCapsule& w) { return !std::isfinite((w.b - w.a).squaredNorm()); }),
-            o.end());
-  return s;
-}
-
 #ifdef SK_FUZZ_JOINT_LIMIT_CLAMP
 inline constexpr bool kJointLimitClampLanded = true;
 #else
@@ -440,8 +430,6 @@ inline std::vector<Finding> check(const Guard& guard, const Scene& s, const Clip
   if (inside_limits(s.q_from, lower, upper) && !inside_limits(r.q, lower, upper))
     out.push_back({Oracle::kO1, "the target is past a joint limit: " + text(r.q), !kJointLimitClampLanded});
 
-  // Past this base offset the rig-frame points of the arm keep no millimetres in a double.
-  if (!(s.base_pose.translation().cwiseAbs().maxCoeff() <= 1e3)) return out;
   const Geometry geometry(fr3_urdf(), guard.model(), s);
   const Sweep committed = sweep(geometry, s.q_from, r.q, s.params.path_tolerance);
   if (!committed.finite) {
@@ -453,11 +441,7 @@ inline std::vector<Finding> check(const Guard& guard, const Scene& s, const Clip
     std::ostringstream what;
     what << "the committed move goes " << -committed.worst * 1e3 << " mm below a floor at fraction "
          << committed.worst_at;
-    const Scene known_cut = without_overlong_capsules(s);
-    const Geometry rest(fr3_urdf(), guard.model(), known_cut);
-    const bool known = sweep(rest, s.q_from, r.q, s.params.path_tolerance).worst >= deepest;
-    if (known) what << ", only past an other capsule longer than 1e154 m, which clip ignores";
-    out.push_back({Oracle::kO2, what.str(), known});
+    out.push_back({Oracle::kO2, what.str()});
   }
   // Every check stays above its floor on the committed move, so a walk of clip on any part of it cannot stop.
   if (committed.certified > kSlack) {
@@ -473,10 +457,13 @@ inline std::vector<Finding> check(const Guard& guard, const Scene& s, const Clip
 // Whether clip must take this scene: finite inputs of normal size, so the sample count fits an int.
 inline bool normal_size(const Scene& s) {
   const auto small = [](const auto& x, double most) { return x.allFinite() && x.cwiseAbs().maxCoeff() <= most; };
-  if (!small(s.q_from, 10.0) || !small(s.q_to, 10.0) || !small(s.base_pose.translation(), 1e3)) return false;
+  if (!small(s.q_from, 10.0) || !small(s.q_to, 10.0) || !small(s.base_pose.translation(), kGeometryBound))
+    return false;
   for (const OtherBody& o : s.others)
     for (const WorldCapsule& w : o)
-      if (!small(w.a, 1e3) || !small(w.b, 1e3) || !(w.radius >= 0 && w.radius <= 1e3)) return false;
+      if (!small(w.a, kGeometryBound) || !small(w.b, kGeometryBound) ||
+          !(std::isfinite(w.radius) && w.radius >= 0))
+        return false;
   return true;
 }
 

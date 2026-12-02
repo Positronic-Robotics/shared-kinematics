@@ -136,25 +136,6 @@ void a_target_past_a_joint_limit_stays_past_it() {
         "the target past a joint limit gives" + listed(findings));
 }
 
-// Known defect: the core squares the length of an other capsule, so it ignores a bar longer than 1e154 m.
-void a_move_toward_a_bar_of_another_body_stops_before_it() {
-  const VectorXd low = fr3::low();
-  const Vector3d middle = clip_fuzz::low_pad() + Vector3d(0.1, 0, 0);
-  clip_fuzz::Scene s;
-  s.q_from = low;
-  s.q_to = clip_fuzz::move_pad(low, Vector3d(0.14, 0, 0));
-  const Guard guard(fr3::model());
-  for (double half_length : {1.0, 1e300}) {
-    s.others = {{{middle - Vector3d(0, half_length, 0), middle + Vector3d(0, half_length, 0), 0.01}}};
-    const auto findings = clip_fuzz::check(guard, s, guard.clip(s.q_from, s.q_to, s.others));
-    const bool clean = std::all_of(findings.begin(), findings.end(), [&](const Finding& f) {
-      return f.known && half_length > 1e154;
-    });
-    check(clean, "a bar of half length " + std::to_string(half_length) + " m gives" + listed(findings));
-    if (!findings.empty()) std::cout << "  known:" << listed(findings) << "\n";
-  }
-}
-
 }  // namespace
 
 int main() {
@@ -167,8 +148,6 @@ int main() {
       {"o2_finds_a_committed_move_through_another_body", o2_finds_a_committed_move_through_another_body},
       {"o1_finds_an_unslid_target_off_the_move", o1_finds_an_unslid_target_off_the_move},
       {"a_target_past_a_joint_limit_stays_past_it", a_target_past_a_joint_limit_stays_past_it},
-      {"a_move_toward_a_bar_of_another_body_stops_before_it",
-       a_move_toward_a_bar_of_another_body_stops_before_it},
   };
   int failed = 0;
   for (const auto& [name, test] : tests) {

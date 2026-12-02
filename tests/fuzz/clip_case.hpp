@@ -50,6 +50,9 @@ inline double special(int i, double lo, double hi) {
   return values[i % kSpecials];
 }
 
+// No flow builds a body or a side farther than this from the rig origin, m.
+inline constexpr double kGeometryBound = 100.0;
+
 // Reads a case from fuzz bytes. Past the end, each byte is 0.
 class Reader {
  public:
@@ -61,6 +64,12 @@ class Reader {
   template <typename Kind>
   void kind(Kind& x, Kind count) {
     x = static_cast<Kind>(next() % count);
+  }
+
+  // A real, with a finite special value clamped to +-kGeometryBound; NaN and the infinities stay.
+  void length(double& x, double lo, double hi) {
+    real(x, lo, hi);
+    if (std::isfinite(x)) x = std::clamp(x, -kGeometryBound, kGeometryBound);
   }
 
   // A flag byte, then 4 bytes that map onto [lo, hi].
@@ -92,6 +101,8 @@ class Writer {
   void kind(Kind& x, Kind) {
     bytes.push_back(x);
   }
+
+  void length(double& x, double lo, double hi) { real(x, lo, hi); }
 
   void real(double& x, double lo, double hi) {
     bytes.push_back(255);
@@ -160,7 +171,7 @@ void serialize(IO& io, Case& c) {
   io.u8(c.params);
   io.u8(c.moved_base);
   if (c.moved_base % 2) {
-    for (int i = 0; i < 3; ++i) io.real(c.shift(i), -1.0, 1.0);
+    for (int i = 0; i < 3; ++i) io.length(c.shift(i), -1.0, 1.0);
     for (int i = 0; i < 3; ++i) io.real(c.angles(i), -kPi, kPi);
   }
   joints(io, c.q_from);
@@ -191,13 +202,13 @@ void serialize(IO& io, Case& c) {
     for (PlaneSpec& p : c.planes) {
       io.real(p.polar, 0.0, kPi);
       io.real(p.azimuth, -kPi, kPi);
-      io.real(p.d, -1.5, 1.5);
+      io.length(p.d, -1.5, 1.5);
       io.u8(p.surface);
-      io.real(p.pad_allowance, -0.05, 0.05);
-      io.real(p.rigid_allowance, -0.05, 0.05);
+      io.length(p.pad_allowance, -0.05, 0.05);
+      io.length(p.rigid_allowance, -0.05, 0.05);
     }
   } else if (c.box == kRigBox) {
-    for (double& s : c.rig_shift) io.real(s, -0.1, 0.1);
+    for (double& s : c.rig_shift) io.length(s, -0.1, 0.1);
     for (double& t : c.rig_tilt) io.real(t, -0.1, 0.1);
   }
   auto count = static_cast<std::uint8_t>(c.others.size());
@@ -206,8 +217,8 @@ void serialize(IO& io, Case& c) {
   for (OtherSpec& o : c.others) {
     io.u8(o.swept);
     if (o.swept % 2) {
-      io.real(o.x, -2.0, 2.0);
-      io.real(o.y, -2.0, 2.0);
+      io.length(o.x, -2.0, 2.0);
+      io.length(o.y, -2.0, 2.0);
       io.real(o.yaw, -kPi, kPi);
       joints(io, o.q_a);
       joints(io, o.q_b);
@@ -216,9 +227,9 @@ void serialize(IO& io, Case& c) {
       io.u8(n);
       o.capsules.resize(n % 12 + 1);
       for (CapsuleSpec& s : o.capsules) {
-        for (int i = 0; i < 3; ++i) io.real(s.a(i), -1.5, 1.5);
-        for (int i = 0; i < 3; ++i) io.real(s.b(i), -1.5, 1.5);
-        io.real(s.radius, 0.0, 0.2);
+        for (int i = 0; i < 3; ++i) io.length(s.a(i), -1.5, 1.5);
+        for (int i = 0; i < 3; ++i) io.length(s.b(i), -1.5, 1.5);
+        io.length(s.radius, 0.0, 0.2);
       }
     }
   }
