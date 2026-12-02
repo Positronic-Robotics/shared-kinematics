@@ -81,7 +81,7 @@ now = guard.capsules_at(q)  # list[WorldCapsule], rig frame, for speed_scale
 
 | Name | Signature |
 |---|---|
-| `load_arm` | `(urdf: str, arm: ArmTable, gripper: GripperTable \| None = None, attachments: Sequence[Attachment] = (), base_pose: ndarray[4, 4] \| None = None) -> ArmModel` |
+| `load_arm` | `(urdf: str, arm: ArmTable, gripper: GripperTable \| None = None, attachments: Sequence[Attachment] = (), base_pose: ndarray[4, 4] \| None = None, gripper_self_pairs: bool = False) -> ArmModel` |
 | `arm_table`, `gripper_table` | `(name: str) -> ArmTable`, `(name: str) -> GripperTable`: the bundled tables, for example `fr3` and `robotiq_2f85` |
 | `guard` | `(model: ArmModel, box: Box \| None = None, params: GuardParams \| None = None) -> Guard` |
 | `Guard.clip` | `(q_from, q_to, others: list[list[WorldCapsule]] = []) -> ClipResult` |
@@ -92,7 +92,7 @@ now = guard.capsules_at(q)  # list[WorldCapsule], rig frame, for speed_scale
 | `ClipResult` | `q`, `fraction`, `bound_sides: list[str]`, `self_bound: bool`, `others_bound: list[int]`, `slid: bool`, `bound: bool` |
 | `ScaleResult` | `s: float`, `slowest: str \| None` (a side name, or `other:<index>`) |
 | `Distances` | `planes: list[PlaneDistance]`, `pairs: list[PairDistance]`, `others: list[OtherDistance]`; each row has its gradient |
-| `GuardParams` | `path_tolerance=0.001`, `least_samples=16`, `bisections=8`, `approach_gain=2.0`, `touch_speed=0.05`, `other_clearance=0.05`, `swept_spacing=0.01`, `max_swept_samples=64` |
+| `GuardParams` | `path_tolerance=0.001`, `least_samples=16`, `bisections=8`, `approach_gain=2.0`, `touch_speed=0.05`, `other_clearance=0.05`, `swept_spacing=0.01`, `max_swept_samples=64`, `gripper_clearance=0.01` |
 | `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005` |
 | `Side` | `name: str`, `kind: 'surface' \| 'virtual'`, `n: (x, y, z)`, `d: float` |
 | `Attachment` | `name`, `mount_type`, `link`, `a`, `b`, `radius`, `pairs_with: list[str] \| None = None` |
@@ -138,7 +138,11 @@ The C++ side has no URDF parser. Python reads the URDF and builds the chain (`ch
   self pair, an attachment pair too, tests parallel axes by their angle. The fitted capsules hold the link meshes for the box and the other bodies.
   `link0` is fixed to the mount and stays out of the plane checks. `link1` turns with joint 1, so the box bounds it.
 - **Gripper table** (`grippers/<gripper>.json`): capsules in the flange axes that hold the gripper over its whole grip
-  range. `robotiq_2f85`: two rigid body capsules and one pad capsule per finger.
+  range. `robotiq_2f85`: two rigid body capsules and one pad capsule per finger. The gripper capsules join the plane
+  checks. With `gripper_self_pairs=True`, they also join the self pairs as the group `gripper`, as an attachment
+  does: against each link two or more joints from the flange. These pairs keep `GuardParams.gripper_clearance`
+  (0.01 m); the other self pairs keep the clearance of the arm table. The default is off, so the self pairs stay
+  those of the arm table and its attachments. A rig turns it on in its config.
 - **Attachments**: rigid parts such as wrist cameras, one entry per mount type. Each joins the plane checks, and the
   self pairs with each link and each earlier attachment two or more joints away (or the groups in `pairs_with`).
 

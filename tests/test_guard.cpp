@@ -502,14 +502,14 @@ void each_numeric_input_refuses_a_value_with_no_meaning() {
   using shared_kinematics::SelfCollision;
   using shared_kinematics::WorldCapsule;
   // A field added to one of these types breaks its binding here, so that it gets its case below.
-  { [[maybe_unused]] const auto& [a, b, c, d, e, f, g, h] = GuardParams{}; }
+  { [[maybe_unused]] const auto& [a, b, c, d, e, f, g, h, i] = GuardParams{}; }
   { [[maybe_unused]] const auto& [name, kind, n, d, pad, rigid] = Plane{}; }
   { [[maybe_unused]] const auto& [name, parent, origin, joint, axis, lower, upper] = Link{}; }
   { [[maybe_unused]] const auto& [name, link, a, b, radius] = Capsule{}; }
   { [[maybe_unused]] const auto& [capsules, pairs, clearance] = SelfCollision{}; }
   { [[maybe_unused]] const auto& [chain, bodies, self, base_pose] = ArmModel{}; }
   { [[maybe_unused]] const auto& [a, b, radius] = WorldCapsule{}; }
-  { [[maybe_unused]] const auto& [name, a, b, parallel] = shared_kinematics::SelfPair{}; }
+  { [[maybe_unused]] const auto& [name, a, b, parallel, gripper] = shared_kinematics::SelfPair{}; }
   { [[maybe_unused]] const auto& [capsule, role, in_planes] = shared_kinematics::Body{}; }
 
   const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
@@ -576,6 +576,8 @@ void each_numeric_input_refuses_a_value_with_no_meaning() {
       {"GuardParams.swept_spacing", not_positive, params([](GuardParams& p, double v) { p.swept_spacing = v; })},
       {"GuardParams.max_swept_samples", {0},
        params([](GuardParams& p, double v) { p.max_swept_samples = int(v); })},
+      {"GuardParams.gripper_clearance", not_length,
+       params([](GuardParams& p, double v) { p.gripper_clearance = v; })},
       {"the normal n of side", not_direction, side([&](Plane& s, double v) { s.n = direction(v); })},
       {"the offset d of side", not_finite, side([](Plane& s, double v) { s.d = v; })},
       {"the pad_allowance of side", not_finite, side([](Plane& s, double v) { s.pad_allowance = v; })},
