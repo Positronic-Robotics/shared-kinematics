@@ -111,7 +111,7 @@ TRIPLES = os.environ.get('SK_PARITY_TRIPLES')
 
 @pytest.mark.skipif(not TRIPLES, reason='SK_PARITY_TRIPLES names no file of recorded walks')
 def test_with_no_box_clip_equals_the_recorded_walks_of_32(fr3):
-    guard = sk.guard(fr3, params=sk.GuardParams(joint_limit_margin=0.0))
+    guard = sk.guard(fr3)
     rows = np.loadtxt(Path(TRIPLES), usecols=range(1, 22))
     worst, equal = 0.0, 0
     for row in rows:
@@ -134,7 +134,7 @@ def test_a_wall_near_the_base_stops_link1_as_joint1_turns():
 
 def test_a_slide_keeps_the_joint_limits(fr3):
     side = sk.Side(name='s', kind='virtual', n=(-0.4402254532, 0.1760901813, 0.8804509063), d=0.1521257743)
-    guard = sk.guard(fr3, sk.Box(sides=[side], margin=0.0), sk.GuardParams(joint_limit_margin=0.0))
+    guard = sk.guard(fr3, sk.Box(sides=[side], margin=0.0))
     start = np.array([0, 0.2, 0, -2.2, 0, 2.4, 3.0149])
     target = np.array([0, 0.25, 0, -2.2, 0, 2.4, 3.0159])
     result = guard.clip(start, target)
@@ -143,13 +143,14 @@ def test_a_slide_keeps_the_joint_limits(fr3):
 
 
 def test_a_target_past_a_joint_limit_is_bound_and_names_the_joint(fr3, low):
-    margin = sk.GuardParams().joint_limit_margin
     target = low.copy()
     target[3] = UPPER[3] + 0.1
-    result = sk.guard(fr3).clip(low, target)
-    assert result.q[3] == pytest.approx(UPPER[3] - margin, abs=1e-12)
-    assert result.joint_limit == [3] and result.bound
-    inside = low.copy()
-    inside[3] = UPPER[3] - margin
-    result = sk.guard(fr3).clip(low, inside)
-    assert np.array_equal(result.q, inside) and result.joint_limit == [] and not result.bound
+    for margin in (0.0, 0.05):
+        guard = sk.guard(fr3, params=sk.GuardParams(joint_limit_margin=margin))
+        result = guard.clip(low, target)
+        assert result.q[3] == pytest.approx(UPPER[3] - margin, abs=1e-12)
+        assert result.joint_limit == [3] and result.bound
+        inside = low.copy()
+        inside[3] = UPPER[3] - margin
+        result = guard.clip(low, inside)
+        assert np.array_equal(result.q, inside) and result.joint_limit == [] and not result.bound

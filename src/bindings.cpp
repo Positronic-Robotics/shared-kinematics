@@ -129,7 +129,7 @@ PYBIND11_MODULE(_core, m) {
            py::kw_only(), py::arg("path_tolerance") = 0.001, py::arg("least_samples") = 16,
            py::arg("bisections") = 8, py::arg("approach_gain") = 2.0, py::arg("touch_speed") = 0.05,
            py::arg("other_clearance") = 0.05, py::arg("swept_spacing") = 0.01, py::arg("max_swept_samples") = 64,
-           py::arg("joint_limit_margin") = 0.05)
+           py::arg("joint_limit_margin") = 0.0)
       .def_readonly("path_tolerance", &sk::GuardParams::path_tolerance)
       .def_readonly("least_samples", &sk::GuardParams::least_samples)
       .def_readonly("bisections", &sk::GuardParams::bisections)

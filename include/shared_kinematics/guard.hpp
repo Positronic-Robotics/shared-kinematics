@@ -49,7 +49,7 @@ struct GuardParams {
   double swept_spacing = 0.01;
   int max_swept_samples = 64;
   // Clip keeps a target this far inside each joint limit, rad.
-  double joint_limit_margin = 0.05;
+  double joint_limit_margin = 0.0;
 };
 
 // A capsule in the rig frame, for example a part of the other arm.

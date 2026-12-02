@@ -53,14 +53,10 @@ const Guard& bare_guard() {
   return guard;
 }
 
-// The walk of #32 keeps no joint margin.
-const Guard& no_joint_margin_guard() {
-  static const Guard guard(fr3::model(), {}, [] {
-    GuardParams p;
-    p.joint_limit_margin = 0.0;
-    return p;
-  }());
-  return guard;
+GuardParams joint_margin(double margin) {
+  GuardParams p;
+  p.joint_limit_margin = margin;
+  return p;
 }
 
 // The rig-frame pad point at q.
@@ -173,7 +169,7 @@ struct Parity {
 void compare(Parity& p, const VectorXd& from, const VectorXd& to) {
   const VectorXd target = to.cwiseMax(fr3::chain().lower_limits()).cwiseMin(fr3::chain().upper_limits());
   const VectorXd theirs = positronic_franka::stop_before_self_collision(v7(from), v7(target));
-  const ClipResult ours = no_joint_margin_guard().clip(from, to);
+  const ClipResult ours = bare_guard().clip(from, to);
   ++p.moves;
   p.stopped += theirs != v7(target) ? 1 : 0;
   p.equal += ours.q == theirs ? 1 : 0;
@@ -241,7 +237,7 @@ void with_no_box_clip_equals_the_walk_of_32_on_the_recorded_replay() {
     for (VectorXd* v : {&from, &to, &result})
       for (int i = 0; i < 7; ++i) row >> (*v)(i);
     check(!row.fail(), "a bad line in " + std::string(path));
-    const VectorXd ours = no_joint_margin_guard().clip(from, to).q;
+    const VectorXd ours = bare_guard().clip(from, to).q;
     recorded_equal += ours == result ? 1 : 0;
     recorded_worst = std::max(recorded_worst, (ours - result).cwiseAbs().maxCoeff());
     compare(p, from, to);
@@ -268,9 +264,7 @@ void with_no_box_and_no_other_body_speed_scale_is_one_and_clip_keeps_the_self_pa
   }
   shared_kinematics::ArmModel bare = fr3::model();
   bare.self.pairs.clear();
-  GuardParams no_margin;
-  no_margin.joint_limit_margin = 0.0;
-  const Guard nothing(bare, {}, no_margin);
+  const Guard nothing(bare);
   for (int trial = 0; trial < 200; ++trial) {
     const VectorXd from = fr3::random_q(rng), to = fr3::random_q(rng);
     const ClipResult r = nothing.clip(from, to);
@@ -346,12 +340,14 @@ void a_corner_of_two_sides_binds_both() {
 
 // ---- Joint limits -----------------------------------------------------------------------------------------
 
-// Joint 4 of the low pose turns toward a target 0.1 rad past its upper limit.
+// Joint 4 of the low pose turns toward a target 0.1 rad past its upper limit, with the default margin of 0 and
+// with 0.05 rad.
 void a_target_past_a_joint_limit_stops_the_margin_inside_it() {
   shared_kinematics::ArmModel bare = fr3::model();
   bare.self.pairs.clear();
-  const double margin = GuardParams{}.joint_limit_margin;
-  for (const Guard& guard : {Guard(bare), Guard(fr3::model())}) {
+  for (const auto& [margin, guard] : {std::pair<double, Guard>{0.0, Guard(bare)}, {0.0, Guard(fr3::model())},
+                                      {0.05, Guard(bare, {}, joint_margin(0.05))},
+                                      {0.05, Guard(fr3::model(), {}, joint_margin(0.05))}}) {
     const VectorXd from = fr3::low();
     VectorXd to = from;
     to(3) = fr3::kUpper[3] + 0.1;
@@ -365,21 +361,22 @@ void a_target_past_a_joint_limit_stops_the_margin_inside_it() {
 
 // Targets at the margin and just inside it, on an upper and a lower limit, are not changed.
 void a_target_inside_the_joint_limit_margin_is_not_changed() {
-  const double margin = GuardParams{}.joint_limit_margin;
+  const double margin = 0.05;
+  const Guard guard(fr3::model(), {}, joint_margin(margin));
   const VectorXd from = fr3::low();
   for (double inside : {0.0, 1e-9}) {
     VectorXd to = from;
     to(3) = fr3::kUpper[3] - margin - inside;
     to(5) = fr3::kLower[5] + margin + inside;
-    const ClipResult r = bare_guard().clip(from, to);
+    const ClipResult r = guard.clip(from, to);
     check(r.q == to && r.joint_limit.empty(), "clip changed a target " + str(inside) + " rad inside the margin");
   }
 }
 
 // Joint 4 starts 0.01 rad past its upper limit (sensor noise): it holds, cannot go further out, and can move back in.
 void a_joint_past_its_limit_can_move_back_in_only() {
-  const Guard guard(fr3::model(), {plane("desk", Vector3d(0, 0, 1), pad_at(bare_guard(), fr3::low()) -
-                                                                        Vector3d(0, 0, 0.3))});
+  const Vector3d below = pad_at(bare_guard(), fr3::low()) - Vector3d(0, 0, 0.3);
+  const Guard guard(fr3::model(), {plane("desk", Vector3d(0, 0, 1), below)}, joint_margin(0.05));
   VectorXd from = fr3::low();
   from(3) = fr3::kUpper[3] + 0.01;
   const ClipResult hold = guard.clip(from, from);
