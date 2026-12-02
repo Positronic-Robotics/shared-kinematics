@@ -10,11 +10,14 @@ The core is a header-only C++17 library on Eigen (`include/shared_kinematics`). 
 
 A driver holds one `Guard` per arm. The guard knows the arm model, the box of the rig, and its limits.
 
-- `clip(q_from, q_to, others)` runs once per new target, at policy rate, after the driver's IK. It walks the straight
-  joint move from `q_from` to `q_to` and stops it at the first point where a part of the arm meets its floor: a
+- `clip(q_from, q_to, others)` runs once per new target, at policy rate, after the driver's IK. It first keeps each
+  joint of `q_to` `joint_limit_margin` (default 0) inside its joint limits, and names each joint that it moves in
+  `joint_limit`. When a joint of `q_from` is already past that point, its target goes no further out than `q_from`:
+  the joint can move back in, and cannot move further out. Then clip walks the straight
+  joint move from `q_from` to that target and stops it at the first point where a part of the arm meets its floor: a
   side of the box, the self-collision clearance, or the clearance to another body. When a side or another body stops
   the move, one slide removes from the rest of the move its part along the binding checks, and walks again. The
-  slid target keeps the joint limits of the URDF. The result is the committed target.
+  slid target keeps the same joint range. The result is the committed target.
 - `speed_scale(q, dq_step, dt, others)` runs once per tick of the fast loop. It gives one factor in [0, 1] on the
   whole joint step, so the step keeps its direction and stays on the straight joint line that clip checked.
 - `distances(q, others)` gives each plane distance, each self-pair clearance and each clearance to another body, with
@@ -47,7 +50,8 @@ that is less. So a part inside the clearance can move back out, and cannot move 
 
 - `speed_scale` returns 1 and names no side;
 - `distances` reports no plane;
-- `clip` checks the self pairs. On the FR3 its result is bit-equal to the walk of positronic-franka 0.12.3
+- `clip` keeps the joint range and checks the self pairs. On the FR3, for a target inside the joint limits, its
+  result is bit-equal to the walk of positronic-franka 0.12.3
   (`stop_before_self_collision`).
 
 A driver maps an absent or disabled rig-config entry to `box=None` at start-up. A code change is not necessary.
@@ -89,10 +93,10 @@ now = guard.capsules_at(q)  # list[WorldCapsule], rig frame, for speed_scale
 | `Guard.distances` | `(q, others = []) -> Distances` |
 | `Guard.swept_capsules` | `(q_from, q_to) -> list[WorldCapsule]` |
 | `Guard.capsules_at` | `(q) -> list[WorldCapsule]` |
-| `ClipResult` | `q`, `fraction`, `bound_sides: list[str]`, `self_bound: bool`, `others_bound: list[int]`, `slid: bool`, `bound: bool` |
+| `ClipResult` | `q`, `fraction`, `bound_sides: list[str]`, `self_bound: bool`, `others_bound: list[int]`, `slid: bool`, `joint_limit: list[int]` (the joints that clip kept inside the joint range), `bound: bool` |
 | `ScaleResult` | `s: float`, `slowest: str \| None` (a side name, or `other:<index>`) |
 | `Distances` | `planes: list[PlaneDistance]`, `pairs: list[PairDistance]`, `others: list[OtherDistance]`; each row has its gradient |
-| `GuardParams` | `path_tolerance=0.001`, `least_samples=16`, `bisections=8`, `approach_gain=2.0`, `touch_speed=0.05`, `other_clearance=0.05`, `swept_spacing=0.01`, `max_swept_samples=64`, `gripper_clearance=0.01` |
+| `GuardParams` | `path_tolerance=0.001`, `least_samples=16`, `bisections=8`, `approach_gain=2.0`, `touch_speed=0.05`, `other_clearance=0.05`, `swept_spacing=0.01`, `max_swept_samples=64`, `gripper_clearance=0.01`, `joint_limit_margin=0.0` (rad) |
 | `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005` |
 | `Side` | `name: str`, `kind: 'surface' \| 'virtual'`, `n: (x, y, z)`, `d: float` |
 | `Attachment` | `name`, `mount_type`, `link`, `a`, `b`, `radius`, `pairs_with: list[str] \| None = None` |

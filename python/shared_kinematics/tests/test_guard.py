@@ -34,7 +34,7 @@ def test_with_no_box_the_guard_changes_nothing_but_the_self_pairs(fr3):
             assert guard.distances(q).planes == []
             result = guard.clip(q, q + 10 * dq)
             assert result.bound_sides == [] and result.others_bound == [] and not result.slid
-            assert result.bound == result.self_bound
+            assert result.bound == (result.self_bound or bool(result.joint_limit))
 
 
 def test_the_desk_rule_lets_pads_below_a_surface_desk_and_keeps_rigid_parts_at_the_margin():
@@ -140,6 +140,20 @@ def test_a_slide_keeps_the_joint_limits(fr3):
     result = guard.clip(start, target)
     assert result.slid
     assert np.all(result.q >= LOWER) and np.all(result.q <= UPPER)
+
+
+def test_a_target_past_a_joint_limit_is_bound_and_names_the_joint(fr3, low):
+    target = low.copy()
+    target[3] = UPPER[3] + 0.1
+    for margin in (0.0, 0.05):
+        guard = sk.guard(fr3, params=sk.GuardParams(joint_limit_margin=margin))
+        result = guard.clip(low, target)
+        assert result.q[3] == pytest.approx(UPPER[3] - margin, abs=1e-12)
+        assert result.joint_limit == [3] and result.bound
+        inside = low.copy()
+        inside[3] = UPPER[3] - margin
+        result = guard.clip(low, inside)
+        assert np.array_equal(result.q, inside) and result.joint_limit == [] and not result.bound
 
 
 HOME = np.array([0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785])

@@ -50,6 +50,8 @@ struct GuardParams {
   int max_swept_samples = 64;
   // The least clearance of a gripper self pair, m. The other self pairs keep SelfCollision::clearance.
   double gripper_clearance = 0.01;
+  // Clip keeps a target this far inside each joint limit, rad.
+  double joint_limit_margin = 0.0;
 };
 
 // A capsule in the rig frame, for example a part of the other arm.
@@ -69,6 +71,7 @@ struct ClipResult {
   bool self_bound = false;               // a self pair stopped the move
   std::vector<int> others_bound;         // the other bodies that stopped the move
   bool slid = false;                     // the target slid along the binding checks
+  std::vector<int> joint_limit;          // the joints whose target clip moved inside the joint range
 };
 
 struct ScaleResult {
@@ -118,6 +121,12 @@ class Guard {
     require::positive(params_.swept_spacing, "GuardParams.swept_spacing");
     require::at_least(params_.max_swept_samples, 1, "GuardParams.max_swept_samples");
     require::nonnegative(params_.gripper_clearance, "GuardParams.gripper_clearance");
+    require::nonnegative(params_.joint_limit_margin, "GuardParams.joint_limit_margin");
+    const double margin = params_.joint_limit_margin;
+    const Chain& chain = model_.chain;
+    for (int j = 0; j < chain.joint_count(); ++j)
+      if (!(chain.lower_limits()(j) + margin <= chain.upper_limits()(j) - margin))
+        throw std::invalid_argument("GuardParams.joint_limit_margin leaves no range for joint " + std::to_string(j));
     const Eigen::Isometry3d& base_in_rig = model_.base_pose;
     for (Plane& plane : planes_) {
       const double norm = require::direction(plane.n, "the normal n of side " + plane.name);
@@ -162,24 +171,32 @@ class Guard {
   // For each joint, the most that a plane distance changes per radian of that joint.
   const Eigen::VectorXd& plane_rate_bounds() const { return plane_rate_; }
 
-  // The point of the straight joint move from q_from to q_to farthest along it whose path keeps each check at its
-  // floor. The floor of a check is its limit, or its value at q_from when that is less. When a side or another
-  // body stops the move, one slide drops the rest of the move along the binding checks and walks again.
+  // The target is q_to with each joint kept joint_limit_margin inside its limits, or at its value at q_from when
+  // q_from is past that. The result is the point of the straight joint move from q_from to the target farthest
+  // along it whose path keeps each check at its floor. The floor of a check is its limit, or its value at q_from
+  // when that is less. When a side or another body stops the move, one slide drops the rest of the move along the
+  // binding checks and walks again.
   ClipResult clip(const Eigen::VectorXd& q_from, const Eigen::VectorXd& q_to,
                   const std::vector<OtherBody>& others = {}) const {
     model_.chain.check_joints(q_from);
     model_.chain.check_joints(q_to);
-    Context ctx = context(others);
     ClipResult result;
-    result.q = q_to;
+    const Eigen::VectorXd margin = Eigen::VectorXd::Constant(q_from.size(), params_.joint_limit_margin);
+    const Eigen::VectorXd lowest = (model_.chain.lower_limits() + margin).cwiseMin(q_from);
+    const Eigen::VectorXd highest = (model_.chain.upper_limits() - margin).cwiseMax(q_from);
+    const Eigen::VectorXd target = q_to.cwiseMax(lowest).cwiseMin(highest);
+    for (int j = 0; j < target.size(); ++j)
+      if (target(j) != q_to(j)) result.joint_limit.push_back(j);
+    Context ctx = context(others);
+    result.q = target;
     if (check_count(ctx) == 0) return result;
     const std::vector<double> floors = floors_at(ctx, q_from);
-    const Walk first = walk(ctx, floors, q_from, q_to);
+    const Walk first = walk(ctx, floors, q_from, target);
     if (!first.stopped) return result;
-    const Eigen::VectorXd stop = q_from + first.safe * (q_to - q_from);
+    const Eigen::VectorXd stop = q_from + first.safe * (target - q_from);
     result.q = stop;
     result.fraction = first.safe;
-    const std::vector<int> binding = failing(ctx, floors, q_from + first.blocked * (q_to - q_from));
+    const std::vector<int> binding = failing(ctx, floors, q_from + first.blocked * (target - q_from));
     note_binding(ctx, binding, result);
     const bool slide =
         std::any_of(binding.begin(), binding.end(), [&](int k) { return locate(ctx, k).kind != kSelf; });
@@ -187,14 +204,13 @@ class Guard {
     pose(ctx, stop);
     Eigen::MatrixXd g(binding.size(), q_from.size());
     for (std::size_t r = 0; r < binding.size(); ++r) g.row(r) = evaluate(ctx, binding[r], true).gradient.transpose();
-    const Eigen::VectorXd rest = project_onto_cone(q_to - stop, g);
+    const Eigen::VectorXd rest = project_onto_cone(target - stop, g);
     if (rest.norm() < 1e-12) return result;
-    const Eigen::VectorXd end =
-        (stop + rest).cwiseMax(model_.chain.lower_limits()).cwiseMin(model_.chain.upper_limits());
+    const Eigen::VectorXd end = (stop + rest).cwiseMax(lowest).cwiseMin(highest);
     // The fast loop plays the straight move from q_from, so the walk checks that move to the slid target.
     const Walk second = walk(ctx, floors, q_from, end);
     const Eigen::VectorXd slid = second.stopped ? Eigen::VectorXd(q_from + second.safe * (end - q_from)) : end;
-    if ((slid - q_to).norm() >= (stop - q_to).norm()) return result;
+    if ((slid - target).norm() >= (stop - target).norm()) return result;
     result.q = slid;
     result.slid = true;
     if (second.stopped) note_binding(ctx, failing(ctx, floors, q_from + second.blocked * (end - q_from)), result);
