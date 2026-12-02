@@ -54,7 +54,7 @@ const Guard& bare_guard() {
 }
 
 // The walk of #32 keeps no joint margin.
-const Guard& parity_guard() {
+const Guard& no_joint_margin_guard() {
   static const Guard guard(fr3::model(), {}, [] {
     GuardParams p;
     p.joint_limit_margin = 0.0;
@@ -173,7 +173,7 @@ struct Parity {
 void compare(Parity& p, const VectorXd& from, const VectorXd& to) {
   const VectorXd target = to.cwiseMax(fr3::chain().lower_limits()).cwiseMin(fr3::chain().upper_limits());
   const VectorXd theirs = positronic_franka::stop_before_self_collision(v7(from), v7(target));
-  const ClipResult ours = parity_guard().clip(from, to);
+  const ClipResult ours = no_joint_margin_guard().clip(from, to);
   ++p.moves;
   p.stopped += theirs != v7(target) ? 1 : 0;
   p.equal += ours.q == theirs ? 1 : 0;
@@ -241,7 +241,7 @@ void with_no_box_clip_equals_the_walk_of_32_on_the_recorded_replay() {
     for (VectorXd* v : {&from, &to, &result})
       for (int i = 0; i < 7; ++i) row >> (*v)(i);
     check(!row.fail(), "a bad line in " + std::string(path));
-    const VectorXd ours = parity_guard().clip(from, to).q;
+    const VectorXd ours = no_joint_margin_guard().clip(from, to).q;
     recorded_equal += ours == result ? 1 : 0;
     recorded_worst = std::max(recorded_worst, (ours - result).cwiseAbs().maxCoeff());
     compare(p, from, to);
