@@ -48,6 +48,8 @@ struct GuardParams {
   // The most that a part moves between two capsule sets of a swept move, m.
   double swept_spacing = 0.01;
   int max_swept_samples = 64;
+  // The least clearance of a gripper self pair, m. The other self pairs keep SelfCollision::clearance.
+  double gripper_clearance = 0.01;
   // Clip keeps a target this far inside each joint limit, rad.
   double joint_limit_margin = 0.0;
 };
@@ -118,6 +120,7 @@ class Guard {
     require::nonnegative(params_.other_clearance, "GuardParams.other_clearance");
     require::positive(params_.swept_spacing, "GuardParams.swept_spacing");
     require::at_least(params_.max_swept_samples, 1, "GuardParams.max_swept_samples");
+    require::nonnegative(params_.gripper_clearance, "GuardParams.gripper_clearance");
     require::nonnegative(params_.joint_limit_margin, "GuardParams.joint_limit_margin");
     const double margin = params_.joint_limit_margin;
     const Chain& chain = model_.chain;
@@ -503,7 +506,8 @@ class Guard {
 
   double limit_of(const Context& ctx, int k) const {
     const Location at = locate(ctx, k);
-    if (at.kind == kSelf) return model_.self.clearance;
+    if (at.kind == kSelf)
+      return model_.self.pairs[at.index].gripper ? params_.gripper_clearance : model_.self.clearance;
     if (at.kind == kPlane) return -allowance_of(planes_[at.index], model_.bodies[at.body].role);
     return params_.other_clearance;
   }

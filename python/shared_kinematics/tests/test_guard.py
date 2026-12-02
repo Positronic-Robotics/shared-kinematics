@@ -154,3 +154,37 @@ def test_a_target_past_a_joint_limit_is_bound_and_names_the_joint(fr3, low):
         inside[3] = UPPER[3] - margin
         result = guard.clip(low, inside)
         assert np.array_equal(result.q, inside) and result.joint_limit == [] and not result.bound
+
+
+HOME = np.array([0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785])
+# The elbow and the wrist near their limits. On the straight move from HOME, the fingers reach link1.
+FOLD_INTO_LINK1 = np.array([0.1066, 1.5678, -0.2401, -3.0123, 0.1487, 0.811, 1.0041])
+# The elbow near its limit and the wrist folded, with the fingers 1 cm outside the gripper clearance.
+FOLD_CLEAR = np.array([0.153, -0.442, 0.096, -3.028, -0.076, 1.885, 0.897])
+
+
+def gripper_clearance(guard: sk.Guard, q: np.ndarray) -> float:
+    pairs = [p.clearance for p in guard.distances(q).pairs if p.pair.endswith('-gripper')]
+    assert pairs, 'the guard checks no pair of the gripper and an arm link'
+    return min(pairs)
+
+
+@pytest.fixture(scope='module')
+def gripper_guard() -> sk.Guard:
+    model = sk.load_arm(FR3_URDF, sk.arm_table('fr3'), sk.gripper_table('robotiq_2f85'), gripper_self_pairs=True)
+    return sk.guard(model)
+
+
+def test_a_fold_of_the_elbow_and_wrist_stops_before_the_fingers_reach_the_arm(gripper_guard):
+    result = gripper_guard.clip(HOME, FOLD_INTO_LINK1)
+    assert result.self_bound and result.fraction < 1.0
+    clearance, tolerance = gripper_guard.params.gripper_clearance, gripper_guard.params.path_tolerance
+    path = [HOME + s * (result.q - HOME) for s in np.linspace(0.0, 1.0, 101)]
+    assert min(gripper_clearance(gripper_guard, q) for q in path) >= clearance - tolerance
+    assert gripper_clearance(gripper_guard, result.q) <= clearance + tolerance
+
+
+def test_a_fold_that_keeps_the_fingers_clear_is_not_bound(gripper_guard):
+    assert gripper_clearance(gripper_guard, FOLD_CLEAR) < gripper_guard.params.gripper_clearance + 0.02
+    result = gripper_guard.clip(HOME, FOLD_CLEAR)
+    assert np.array_equal(result.q, FOLD_CLEAR) and not result.self_bound
