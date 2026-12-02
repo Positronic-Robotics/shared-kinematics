@@ -49,8 +49,13 @@ jobs:
             tests/bench_guard.cpp -o bench_guard
           ./bench_guard
 
-  # libFuzzer needs clang. The target T1 runs clip under ASan and UBSan, from the seed corpus, for 90 s.
+  # libFuzzer needs clang. The target T1 runs clip from the seed corpus for 90 s on 4 workers: once under ASan and
+  # UBSan, and once with no sanitizer, which runs the oracles about 20 times faster.
   fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitize: ["fuzzer,address,undefined", "fuzzer"]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -62,8 +67,8 @@ jobs:
         run: |
           clang++ --version
           clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
-            -DSK_FUZZ_URDF="\"$PWD/data/fr3.urdf\"" -fsanitize=fuzzer,address,undefined \
-            -fno-sanitize-recover=undefined tests/fuzz/fuzz_clip.cpp -o fuzz_clip
+            -DSK_FUZZ_URDF="\"$PWD/data/fr3.urdf\"" -fsanitize=${{ matrix.sanitize }} \
+            -fno-sanitize-recover=all tests/fuzz/fuzz_clip.cpp -o fuzz_clip
           clang++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
             tests/fuzz/make_seeds.cpp -o make_seeds
 
@@ -72,14 +77,15 @@ jobs:
         run: |
           mkdir -p corpus artifacts
           ./make_seeds corpus
-          ./fuzz_clip -max_total_time=90 -max_len=2048 -timeout=30 -rss_limit_mb=2048 -print_final_stats=1 \
+          ./fuzz_clip -fork=4 -max_total_time=90 -max_len=2048 -timeout=30 -rss_limit_mb=2048 \
             -artifact_prefix=artifacts/ corpus 2> fuzz.log || { tail -n 60 fuzz.log; exit 1; }
-          grep -E '^known|stat::|DONE' fuzz.log
+          { grep -E '^known' fuzz.log || true; } | sort -u
+          tail -n 3 fuzz.log
 
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: clip-fuzz-artifacts
+          name: clip-fuzz-artifacts-${{ strategy.job-index }}
           path: |
             artifacts/
             fuzz.log
