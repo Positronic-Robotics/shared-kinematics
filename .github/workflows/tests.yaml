@@ -37,11 +37,59 @@ jobs:
             tests/test_guard.cpp -o test_guard
           ./test_guard
 
+      - name: Run the oracle tests and the named cases of the clip fuzz target
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            -DSK_FUZZ_URDF="\"$PWD/data/fr3.urdf\"" tests/test_fuzz_cases.cpp -o test_fuzz_cases
+          ./test_fuzz_cases
+
       - name: Time clip and speed_scale
         run: |
           g++ -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
             tests/bench_guard.cpp -o bench_guard
           ./bench_guard
+
+  # libFuzzer needs clang. The target T1 runs clip from the seed corpus for 90 s on 4 workers: once under ASan and
+  # UBSan, and once with no sanitizer, which runs the oracles about 20 times faster.
+  fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitize: ["fuzzer,address,undefined", "fuzzer"]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Eigen
+        run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
+
+      - name: Build the clip fuzz target and the seed writer
+        run: |
+          clang++ --version
+          clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            -DSK_FUZZ_URDF="\"$PWD/data/fr3.urdf\"" -fsanitize=${{ matrix.sanitize }} \
+            -fno-sanitize-recover=all tests/fuzz/fuzz_clip.cpp -o fuzz_clip
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            tests/fuzz/make_seeds.cpp -o make_seeds
+
+      - name: Fuzz clip for 90 s
+        shell: bash
+        run: |
+          mkdir -p corpus artifacts
+          ./make_seeds corpus
+          ./fuzz_clip -fork=4 -max_total_time=90 -max_len=2048 -timeout=30 -rss_limit_mb=2048 \
+            -artifact_prefix=artifacts/ corpus 2> fuzz.log || { tail -n 60 fuzz.log; exit 1; }
+          { grep -E '^known' fuzz.log || true; } | sort -u
+          { grep -E '^#[0-9]+: cov' fuzz.log || true; } | tail -n 1
+          tail -n 2 fuzz.log
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: clip-fuzz-artifacts-${{ strategy.job-index }}
+          path: |
+            artifacts/
+            fuzz.log
 
   # No system Eigen here: CMake fetches the Eigen release archive.
   cmake:
