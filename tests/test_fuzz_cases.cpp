@@ -136,6 +136,35 @@ void a_target_past_a_joint_limit_stays_past_it() {
         "the target past a joint limit gives" + listed(findings));
 }
 
+// One check along a move of fraction s, with the slope of the fastest point of a 34 m move. It sits at -tolerance
+// on [0.49, 0.51], with a V of `depth` more at `at`.
+struct Dip {
+  double tolerance, at, depth;
+  static constexpr double kRate = 34.0;
+  mutable double s = 0.0;
+  int count() const { return 1; }
+  double limit(int) const { return 0.0; }
+  double rate(int, const VectorXd&) const { return kRate; }
+  double fastest(const VectorXd&) const { return kRate; }
+  void pose(const VectorXd& q) const { s = q(0); }
+  double value(int) const {
+    const double plateau = std::min(0.5, kRate * std::max(0.0, std::abs(s - 0.5) - 0.01)) - tolerance;
+    return plateau - std::max(0.0, depth - kRate * std::abs(s - at));
+  }
+};
+
+// Between two samples a check falls at most kSampleSpacing below the lower one, so O2 finds this dip anywhere.
+void o2_finds_a_narrow_dip_on_a_fast_move_wherever_it_lies() {
+  const double tolerance = 0.001, depth = clip_fuzz::kSlack + 0.7 * clip_fuzz::kSampleSpacing;
+  const VectorXd from = VectorXd::Zero(7), to = VectorXd::Unit(7, 0);
+  for (int i = 0; i < 400; ++i) {
+    const Dip dip{tolerance, 0.5 + i * 2.5e-8, depth};
+    const clip_fuzz::Sweep walk = clip_fuzz::sweep(dip, from, to, tolerance);
+    check(walk.worst < -tolerance - clip_fuzz::kSlack,
+          "O2 misses a dip " + std::to_string(depth * 1e3) + " mm past the tolerance at " + std::to_string(dip.at));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -148,6 +177,7 @@ int main() {
       {"o2_finds_a_committed_move_through_another_body", o2_finds_a_committed_move_through_another_body},
       {"o1_finds_an_unslid_target_off_the_move", o1_finds_an_unslid_target_off_the_move},
       {"a_target_past_a_joint_limit_stays_past_it", a_target_past_a_joint_limit_stays_past_it},
+      {"o2_finds_a_narrow_dip_on_a_fast_move_wherever_it_lies", o2_finds_a_narrow_dip_on_a_fast_move_wherever_it_lies},
   };
   int failed = 0;
   for (const auto& [name, test] : tests) {

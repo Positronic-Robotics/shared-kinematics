@@ -321,8 +321,6 @@ class Geometry {
 
 // The fastest point moves at most this far between two O2 samples of a check, m.
 inline constexpr double kSampleSpacing = 1e-4;
-// O2 takes at most this many samples of a check; a longer move gets a wider spacing.
-inline constexpr int kMostSamples = 200000;
 
 struct Sweep {
   bool finite = true;
@@ -332,8 +330,10 @@ struct Sweep {
 };
 
 // Walks the straight move from q_from to q_to. From a sample at margin m above floor - tolerance, a check next
-// reads m / rate further on, and at most kSampleSpacing of the fastest point closer.
-inline Sweep sweep(const Geometry& g, const VectorXd& q_from, const VectorXd& q_to, double tolerance) {
+// reads m / rate further on, and at most kSampleSpacing of the fastest point closer. So between two samples a
+// check falls at most kSampleSpacing below the lower one.
+template <typename Checks>
+Sweep sweep(const Checks& g, const VectorXd& q_from, const VectorXd& q_to, double tolerance) {
   Sweep out;
   const int n = g.count();
   if (n == 0) return out;
@@ -344,7 +344,7 @@ inline Sweep sweep(const Geometry& g, const VectorXd& q_from, const VectorXd& q_
     floors[k] = std::min(g.value(k), g.limit(k));
     rates[k] = g.rate(k, dq);
   }
-  const double least_step = std::max(kSampleSpacing / std::max(g.fastest(dq), 1e-300), 1.0 / kMostSamples);
+  const double least_step = kSampleSpacing / std::max(g.fastest(dq), 1e-300);
   constexpr double inf = std::numeric_limits<double>::infinity();
   double s = 0.0;
   while (true) {
