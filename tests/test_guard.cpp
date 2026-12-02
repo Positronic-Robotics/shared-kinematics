@@ -53,6 +53,16 @@ const Guard& bare_guard() {
   return guard;
 }
 
+// The walk of #32 keeps no joint margin.
+const Guard& parity_guard() {
+  static const Guard guard(fr3::model(), {}, [] {
+    GuardParams p;
+    p.joint_limit_margin = 0.0;
+    return p;
+  }());
+  return guard;
+}
+
 // The rig-frame pad point at q.
 Vector3d pad_at(const Guard& guard, const VectorXd& q) {
   return guard.model().base_pose * (guard.model().chain.frames(q)[fr3::kFlange] * fr3::kPadPoint);
@@ -159,15 +169,18 @@ struct Parity {
   double worst = 0.0;
 };
 
+// #32 walks to the target that clip keeps inside the joint limits; `from` is inside them.
 void compare(Parity& p, const VectorXd& from, const VectorXd& to) {
-  const VectorXd theirs = positronic_franka::stop_before_self_collision(v7(from), v7(to));
-  const ClipResult ours = bare_guard().clip(from, to);
+  const VectorXd target = to.cwiseMax(fr3::chain().lower_limits()).cwiseMin(fr3::chain().upper_limits());
+  const VectorXd theirs = positronic_franka::stop_before_self_collision(v7(from), v7(target));
+  const ClipResult ours = parity_guard().clip(from, to);
   ++p.moves;
-  p.stopped += theirs != v7(to) ? 1 : 0;
+  p.stopped += theirs != v7(target) ? 1 : 0;
   p.equal += ours.q == theirs ? 1 : 0;
   p.worst = std::max(p.worst, (ours.q - theirs).cwiseAbs().maxCoeff());
   check(ours.bound_sides.empty() && ours.others_bound.empty() && !ours.slid, "a move without a box bound a side");
-  check(ours.self_bound == (ours.q != to), "self_bound does not say whether the move stopped");
+  check(ours.self_bound == (ours.q != target), "self_bound does not say whether the move stopped");
+  check(ours.joint_limit.empty() == (target == to), "joint_limit does not say whether the target was past a limit");
 }
 
 void with_no_box_clip_equals_the_walk_of_32_on_synthetic_moves() {
@@ -228,7 +241,7 @@ void with_no_box_clip_equals_the_walk_of_32_on_the_recorded_replay() {
     for (VectorXd* v : {&from, &to, &result})
       for (int i = 0; i < 7; ++i) row >> (*v)(i);
     check(!row.fail(), "a bad line in " + std::string(path));
-    const VectorXd ours = bare_guard().clip(from, to).q;
+    const VectorXd ours = parity_guard().clip(from, to).q;
     recorded_equal += ours == result ? 1 : 0;
     recorded_worst = std::max(recorded_worst, (ours - result).cwiseAbs().maxCoeff());
     compare(p, from, to);
@@ -255,11 +268,14 @@ void with_no_box_and_no_other_body_speed_scale_is_one_and_clip_keeps_the_self_pa
   }
   shared_kinematics::ArmModel bare = fr3::model();
   bare.self.pairs.clear();
-  const Guard nothing(bare);
+  GuardParams no_margin;
+  no_margin.joint_limit_margin = 0.0;
+  const Guard nothing(bare, {}, no_margin);
   for (int trial = 0; trial < 200; ++trial) {
     const VectorXd from = fr3::random_q(rng), to = fr3::random_q(rng);
     const ClipResult r = nothing.clip(from, to);
-    check(r.q == to && r.fraction == 1.0 && !r.self_bound, "a guard with nothing to check changed a target");
+    check(r.q == to && r.fraction == 1.0 && !r.self_bound && r.joint_limit.empty(),
+          "a guard with nothing to check changed a target inside the joint limits");
   }
 }
 
@@ -326,6 +342,58 @@ void a_corner_of_two_sides_binds_both() {
   std::sort(sides.begin(), sides.end());
   check(sides == std::vector<std::string>{"desk", "front"}, "the corner does not bind both sides");
   check(least_to_floor_on_the_move(guard, low, r.q) >= -0.001, "the committed move goes past a side");
+}
+
+// ---- Joint limits -----------------------------------------------------------------------------------------
+
+// Joint 4 of the low pose turns toward a target 0.1 rad past its upper limit.
+void a_target_past_a_joint_limit_stops_the_margin_inside_it() {
+  shared_kinematics::ArmModel bare = fr3::model();
+  bare.self.pairs.clear();
+  const double margin = GuardParams{}.joint_limit_margin;
+  for (const Guard& guard : {Guard(bare), Guard(fr3::model())}) {
+    const VectorXd from = fr3::low();
+    VectorXd to = from;
+    to(3) = fr3::kUpper[3] + 0.1;
+    const ClipResult r = guard.clip(from, to);
+    std::cout << "  joint 4 target " << to(3) << ", committed " << r.q(3) << ", upper limit " << fr3::kUpper[3] << "\n";
+    check(std::abs(r.q(3) - (fr3::kUpper[3] - margin)) < 1e-12, "joint 4 does not stop the margin inside its limit");
+    check(r.joint_limit == std::vector<int>{3}, "the result does not name joint 4 at its limit");
+    check(r.fraction == 1.0 && !r.self_bound && r.bound_sides.empty(), "a check other than the joint limit binds");
+  }
+}
+
+// Targets at the margin and just inside it, on an upper and a lower limit, are not changed.
+void a_target_inside_the_joint_limit_margin_is_not_changed() {
+  const double margin = GuardParams{}.joint_limit_margin;
+  const VectorXd from = fr3::low();
+  for (double inside : {0.0, 1e-9}) {
+    VectorXd to = from;
+    to(3) = fr3::kUpper[3] - margin - inside;
+    to(5) = fr3::kLower[5] + margin + inside;
+    const ClipResult r = bare_guard().clip(from, to);
+    check(r.q == to && r.joint_limit.empty(), "clip changed a target " + str(inside) + " rad inside the margin");
+  }
+}
+
+// Joint 4 starts 0.01 rad past its upper limit (sensor noise): it holds, cannot go further out, and can move back in.
+void a_joint_past_its_limit_can_move_back_in_only() {
+  const Guard guard(fr3::model(), {plane("desk", Vector3d(0, 0, 1), pad_at(bare_guard(), fr3::low()) -
+                                                                        Vector3d(0, 0, 0.3))});
+  VectorXd from = fr3::low();
+  from(3) = fr3::kUpper[3] + 0.01;
+  const ClipResult hold = guard.clip(from, from);
+  check(hold.q == from && hold.joint_limit.empty(), "clip changed a hold past the limit");
+  VectorXd out = from;
+  out(3) += 0.05;
+  out(0) += 0.1;
+  const ClipResult further = guard.clip(from, out);
+  check(further.q(3) == from(3) && further.q(0) == out(0), "joint 4 goes further past its limit");
+  check(further.joint_limit == std::vector<int>{3}, "the result does not name joint 4 at its limit");
+  VectorXd in = from;
+  in(3) = fr3::kUpper[3] - 0.2;
+  const ClipResult back = guard.clip(from, in);
+  check(back.q == in && back.joint_limit.empty() && back.fraction == 1.0, "the move back inside the limit stops");
 }
 
 // ---- Two arms ---------------------------------------------------------------------------------------------
@@ -502,7 +570,7 @@ void each_numeric_input_refuses_a_value_with_no_meaning() {
   using shared_kinematics::SelfCollision;
   using shared_kinematics::WorldCapsule;
   // A field added to one of these types breaks its binding here, so that it gets its case below.
-  { [[maybe_unused]] const auto& [a, b, c, d, e, f, g, h] = GuardParams{}; }
+  { [[maybe_unused]] const auto& [a, b, c, d, e, f, g, h, i] = GuardParams{}; }
   { [[maybe_unused]] const auto& [name, kind, n, d, pad, rigid] = Plane{}; }
   { [[maybe_unused]] const auto& [name, parent, origin, joint, axis, lower, upper] = Link{}; }
   { [[maybe_unused]] const auto& [name, link, a, b, radius] = Capsule{}; }
@@ -576,6 +644,9 @@ void each_numeric_input_refuses_a_value_with_no_meaning() {
       {"GuardParams.swept_spacing", not_positive, params([](GuardParams& p, double v) { p.swept_spacing = v; })},
       {"GuardParams.max_swept_samples", {0},
        params([](GuardParams& p, double v) { p.max_swept_samples = int(v); })},
+      // 1.5 rad is more than half the range of FR3 joint 4.
+      {"GuardParams.joint_limit_margin", {nan, inf, -inf, -0.01, 1.5},
+       params([](GuardParams& p, double v) { p.joint_limit_margin = v; })},
       {"the normal n of side", not_direction, side([&](Plane& s, double v) { s.n = direction(v); })},
       {"the offset d of side", not_finite, side([](Plane& s, double v) { s.d = v; })},
       {"the pad_allowance of side", not_finite, side([](Plane& s, double v) { s.pad_allowance = v; })},
@@ -750,6 +821,9 @@ int main() {
       {"a_point_past_a_floor_can_move_back_in_only", a_point_past_a_floor_can_move_back_in_only},
       {"the_slide_keeps_the_motion_along_a_side", the_slide_keeps_the_motion_along_a_side},
       {"a_corner_of_two_sides_binds_both", a_corner_of_two_sides_binds_both},
+      {"a_target_past_a_joint_limit_stops_the_margin_inside_it", a_target_past_a_joint_limit_stops_the_margin_inside_it},
+      {"a_target_inside_the_joint_limit_margin_is_not_changed", a_target_inside_the_joint_limit_margin_is_not_changed},
+      {"a_joint_past_its_limit_can_move_back_in_only", a_joint_past_its_limit_can_move_back_in_only},
       {"a_move_that_crosses_the_other_arms_committed_move_stops_before_it",
        a_move_that_crosses_the_other_arms_committed_move_stops_before_it},
       {"speed_scale_is_one_far_from_all_sides", speed_scale_is_one_far_from_all_sides},
