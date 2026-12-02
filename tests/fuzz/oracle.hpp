@@ -395,12 +395,6 @@ inline std::string text(const VectorXd& q) {
   return out.str();
 }
 
-#ifdef SK_FUZZ_JOINT_LIMIT_CLAMP
-inline constexpr bool kJointLimitClampLanded = true;
-#else
-inline constexpr bool kJointLimitClampLanded = false;
-#endif
-
 // The core may read a check up to this much higher than the oracle: the #32 parallel test of the FR3 pairs.
 inline constexpr double kSlack = 1e-4;
 
@@ -418,18 +412,19 @@ inline std::vector<Finding> check(const Guard& guard, const Scene& s, const Clip
   for (const std::string& side : r.bound_sides)
     if (std::none_of(s.planes.begin(), s.planes.end(), [&](const Plane& p) { return p.name == side; }))
       out.push_back({Oracle::kO1, "bound_sides names no side: " + side});
+  // Clip walks to q_to kept the margin inside each joint limit, or no further out than q_from.
+  const VectorXd margin = VectorXd::Constant(s.q_from.size(), s.params.joint_limit_margin);
+  const VectorXd lowest = (lower + margin).cwiseMin(s.q_from), highest = (upper - margin).cwiseMax(s.q_from);
+  const VectorXd target = s.q_to.cwiseMax(lowest).cwiseMin(highest);
   if (!r.slid) {
-    const VectorXd on_move = s.q_from + r.fraction * (s.q_to - s.q_from);
-    const double scale = 1.0 + (s.q_to - s.q_from).cwiseAbs().maxCoeff();
+    const VectorXd on_move = s.q_from + r.fraction * (target - s.q_from);
+    const double scale = 1.0 + (target - s.q_from).cwiseAbs().maxCoeff();
     if ((r.q - on_move).cwiseAbs().maxCoeff() > 1e-12 * scale)
       out.push_back({Oracle::kO1, "an unslid target is off the move: " + text(r.q)});
-  } else {
-    if (r.fraction >= 1.0) out.push_back({Oracle::kO1, "the target slid on a move that did not stop"});
-    if (!inside_limits(r.q, lower.cwiseMin(s.q_from), upper.cwiseMax(s.q_from)))
-      out.push_back({Oracle::kO1, "a slid target is past a joint limit: " + text(r.q)});
+  } else if (r.fraction >= 1.0) {
+    out.push_back({Oracle::kO1, "the target slid on a move that did not stop"});
   }
-  if (inside_limits(s.q_from, lower, upper) && !inside_limits(r.q, lower, upper))
-    out.push_back({Oracle::kO1, "the target is past a joint limit: " + text(r.q), !kJointLimitClampLanded});
+  if (!inside_limits(r.q, lowest, highest)) out.push_back({Oracle::kO1, "the target is past a joint limit: " + text(r.q)});
 
   const Geometry geometry(fr3_urdf(), guard.model(), s);
   const Sweep committed = sweep(geometry, s.q_from, r.q, s.params.path_tolerance);

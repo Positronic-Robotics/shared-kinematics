@@ -125,15 +125,32 @@ void o1_finds_an_unslid_target_off_the_move() {
   check(has(clip_fuzz::check(guard, s, off), clip_fuzz::Oracle::kO1, "off the move"), "O1 takes a target off the move");
 }
 
-// Expected to fail until clip clamps a target to the joint limits: then build with SK_FUZZ_JOINT_LIMIT_CLAMP.
-void a_target_past_a_joint_limit_stays_past_it() {
-  const auto findings = clip_fuzz::run(seed("past_a_joint_limit"));
-  if (clip_fuzz::kJointLimitClampLanded) {
-    check(findings.empty(), "clip gives" + listed(findings));
-    return;
+// Clip keeps a target past a joint limit at the margin inside it, and the oracles take the result.
+void a_target_past_a_joint_limit_stops_the_margin_inside_it() {
+  check(clip_fuzz::run(seed("past_a_joint_limit")).empty(), "the seed past a joint limit gives findings");
+  for (double margin : {0.0, 0.01, 0.05, 0.1, 0.3}) {
+    clip_fuzz::Scene s = clip_fuzz::scene_of(seed("past_a_joint_limit"));
+    s.params.joint_limit_margin = margin;
+    const Guard guard(fr3::model(s.base_pose), s.planes, s.params);
+    const ClipResult r = guard.clip(s.q_from, s.q_to, s.others);
+    check(r.q(3) == guard.model().chain.upper_limits()(3) - margin, "joint 4 does not stop the margin inside its limit");
+    const auto findings = clip_fuzz::check(guard, s, r);
+    check(findings.empty(), "a margin of " + std::to_string(margin) + " gives" + listed(findings));
   }
-  check(findings.size() == 1 && findings[0].known && has(findings, clip_fuzz::Oracle::kO1, "past a joint limit"),
-        "the target past a joint limit gives" + listed(findings));
+}
+
+void o1_finds_a_target_past_a_joint_limit() {
+  for (double margin : {0.0, 0.05}) {
+    clip_fuzz::Scene s = clip_fuzz::scene_of(seed("past_a_joint_limit"));
+    s.params.joint_limit_margin = margin;
+    const Guard guard(fr3::model(s.base_pose), s.planes, s.params);
+    ClipResult past = guard.clip(s.q_from, s.q_to, s.others);
+    past.q(3) += margin + 0.01;
+    const auto findings = clip_fuzz::check(guard, s, past);
+    check(has(findings, clip_fuzz::Oracle::kO1, "past a joint limit") &&
+              std::none_of(findings.begin(), findings.end(), [](const Finding& f) { return f.known; }),
+          "O1 takes a target past a joint limit:" + listed(findings));
+  }
 }
 
 // One check along a move of fraction s, with the slope of the fastest point of a 34 m move. It sits at -tolerance
@@ -224,7 +241,8 @@ int main() {
       {"o2_finds_a_committed_move_through_a_wall", o2_finds_a_committed_move_through_a_wall},
       {"o2_finds_a_committed_move_through_another_body", o2_finds_a_committed_move_through_another_body},
       {"o1_finds_an_unslid_target_off_the_move", o1_finds_an_unslid_target_off_the_move},
-      {"a_target_past_a_joint_limit_stays_past_it", a_target_past_a_joint_limit_stays_past_it},
+      {"a_target_past_a_joint_limit_stops_the_margin_inside_it", a_target_past_a_joint_limit_stops_the_margin_inside_it},
+      {"o1_finds_a_target_past_a_joint_limit", o1_finds_a_target_past_a_joint_limit},
       {"o2_finds_a_narrow_dip_on_a_fast_move_wherever_it_lies", o2_finds_a_narrow_dip_on_a_fast_move_wherever_it_lies},
       {"o2_samples_each_fr3_check_within_the_spacing", o2_samples_each_fr3_check_within_the_spacing},
   };
