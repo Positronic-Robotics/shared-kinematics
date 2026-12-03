@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <random>
 #include <string>
 #include <utility>
@@ -83,6 +84,45 @@ void a_case_survives_encode_and_decode() {
           name + " decodes to other joints");
     check(a.planes.size() == b.planes.size() && a.others.size() == b.others.size(), name + " decodes to another box");
   }
+}
+
+// The tuned fields come last, so an input written before them decodes to the same case.
+void an_input_without_the_tuned_fields_decodes_the_same() {
+  for (const auto& [name, c] : clip_fuzz::seed_cases()) {
+    if (c.tuned % 2) continue;
+    auto bytes = clip_fuzz::encode(c);
+    check(bytes.back() == 0, name + " ends in a tuned byte other than 0");
+    bytes.pop_back();
+    const Case back = clip_fuzz::decode(bytes.data(), bytes.size());
+    check(clip_fuzz::encode(back) == clip_fuzz::encode(c), name + " decodes to another case without its last byte");
+  }
+}
+
+// P1 holds on the guard: it takes each valid parameter set and refuses each other one.
+void p1_matches_the_parameter_checks_of_the_guard() {
+  constexpr double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
+  const std::vector<std::pair<double shared_kinematics::GuardParams::*, double>> changes = {
+      {&shared_kinematics::GuardParams::joint_limit_margin, 0.05},
+      {&shared_kinematics::GuardParams::joint_limit_margin, 1.44},
+      {&shared_kinematics::GuardParams::joint_limit_margin, 1.5},
+      {&shared_kinematics::GuardParams::joint_limit_margin, -1e-300},
+      {&shared_kinematics::GuardParams::joint_limit_margin, nan},
+      {&shared_kinematics::GuardParams::gripper_clearance, -0.01},
+      {&shared_kinematics::GuardParams::gripper_clearance, inf},
+      {&shared_kinematics::GuardParams::approach_gain, 0.0},
+      {&shared_kinematics::GuardParams::approach_gain, -inf},
+      {&shared_kinematics::GuardParams::touch_speed, nan},
+      {&shared_kinematics::GuardParams::touch_speed, 0.5},
+  };
+  int refused = 0;
+  for (const auto& [field, value] : changes) {
+    shared_kinematics::GuardParams p;
+    p.*field = value;
+    const auto fault = clip_fuzz::params_refusal(p);
+    check(!fault, fault.value_or(""));
+    refused += !clip_fuzz::params_valid(p);
+  }
+  check(refused == 7, "params_valid refuses " + std::to_string(refused) + " of the 7 invalid sets");
 }
 
 void each_seed_passes_the_oracles() {
@@ -483,6 +523,8 @@ int main() {
   const std::vector<std::pair<const char*, std::function<void()>>> tests = {
       {"the_urdf_fk_matches_the_fixture_chain", the_urdf_fk_matches_the_fixture_chain},
       {"a_case_survives_encode_and_decode", a_case_survives_encode_and_decode},
+      {"an_input_without_the_tuned_fields_decodes_the_same", an_input_without_the_tuned_fields_decodes_the_same},
+      {"p1_matches_the_parameter_checks_of_the_guard", p1_matches_the_parameter_checks_of_the_guard},
       {"each_seed_passes_the_oracles", each_seed_passes_the_oracles},
       {"the_seeds_bind_what_their_names_say", the_seeds_bind_what_their_names_say},
       {"o2_finds_a_committed_move_through_a_wall", o2_finds_a_committed_move_through_a_wall},
