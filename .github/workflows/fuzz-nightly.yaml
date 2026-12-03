@@ -3,7 +3,8 @@ name: Nightly fuzz
 # The clip fuzz target T1 runs for about one hour in two jobs: under ASan and UBSan, and with no sanitizer at -O2,
 # which runs more inputs per second. Each job starts from the cached corpus, the committed corpus and the seeds. The
 # merge job joins the corpora of both jobs, saves the result as the next cached corpus, and measures the coverage.
-# A crash, a leak, a timeout or an out-of-memory input fails the run and is uploaded as an artifact.
+# A crash, a leak, a timeout or an out-of-memory input fails the run and is uploaded as an artifact. A pull request
+# that changes this file runs the workflow for 5 minutes.
 
 on:
   schedule:
@@ -13,6 +14,8 @@ on:
       minutes:
         description: "Fuzz time of each job, in minutes"
         default: "60"
+  pull_request:
+    paths: [.github/workflows/fuzz-nightly.yaml]
 
 permissions:
   contents: read
@@ -21,7 +24,7 @@ concurrency:
   group: fuzz-nightly-${{ github.ref }}
 
 env:
-  FUZZ_MINUTES: ${{ inputs.minutes || '60' }}
+  FUZZ_MINUTES: ${{ inputs.minutes || (github.event_name == 'pull_request' && '5') || '60' }}
   CXXFLAGS_FUZZ: >-
     -std=c++17 -g -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 -fno-sanitize-recover=all
 
