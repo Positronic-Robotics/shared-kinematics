@@ -198,13 +198,28 @@ clang++ -std=c++17 -O2 -I include -I tests -isystem /usr/include/eigen3 tests/fu
 mkdir -p corpus seeds && ./make_seeds seeds && ./fuzz_clip -max_len=2048 corpus tests/fuzz/corpus/clip seeds
 ```
 
+A second target, `tests/fuzz/fuzz_scale.cpp`, calls `speed_scale`, `distances` and `capsules_at` on the scenes of
+the same input codec. `tests/fuzz/scale_oracle.hpp` checks the properties that this README states for them:
+
+- S1-S3: the factor is in [0, 1]; `slowest` is set exactly when the factor is below 1, and names a side or
+  `other:<k>`.
+- S4: half the step gives min(1, 2 × factor). S5: a zero step gives 1.
+- S6: a part past a side that moves further out gets the factor 0.
+- D1-D4: each distance is finite, and equals the distance of the capsules that `capsules_at` gives: to each side, with
+  the floor `-allowance`, within each self pair, and to each other body.
+- C1: `capsules_at` gives one capsule per body, with its radius and its length.
+
+`tests/test_fuzz_scale.cpp` checks that each property finds a result that breaks it.
+
 Each fuzz run starts from three sets of inputs:
 
-- the seeds that `tests/fuzz/make_seeds.cpp` writes;
-- the committed corpus `tests/fuzz/corpus/clip`, a small set of found inputs that keeps the coverage of a long run;
-- the cached corpus `clip-corpus-*`, which a run on `main` saves and which grows from run to run.
+- the seeds that `tests/fuzz/make_seeds.cpp` writes, for both targets;
+- the committed corpus `tests/fuzz/corpus/<target>`, a small set of found inputs that keeps the coverage of a long
+  run;
+- the cached corpus `<target>-corpus-*`, which a run on `main` saves and which grows from run to run.
 
-The C++ job replays the committed corpus, so a change to the core that breaks a found input fails the PR.
+The C++ job replays the committed corpus of each target, so a change to the core that breaks a found input fails the
+PR.
 
 To refresh the committed corpus, keep the least set of inputs that gives the same coverage. Use a build with no
 sanitizer: `-timeout=5` then drops an input that runs longer than 5 s, so the PR replay stays short. The seeds go into
@@ -219,13 +234,14 @@ mkdir -p minimal && cp seeds/* minimal/
 rm -r tests/fuzz/corpus/clip && mv minimal tests/fuzz/corpus/clip
 ```
 
-A change to the input codec in `tests/fuzz/clip_case.hpp` gives each saved input another meaning: after such a change,
-refresh the committed corpus from a new run.
+For the scale target, use `fuzz_scale.cpp` and `tests/fuzz/corpus/scale`. A change to the input codec in
+`tests/fuzz/clip_case.hpp` gives each saved input another meaning: after such a change, refresh both committed corpora
+from a new run.
 
 With g++, build `fuzz_clip.cpp` with `tests/fuzz/replay_main.cpp` to replay saved inputs.
 
-The nightly workflow `.github/workflows/fuzz-nightly.yaml` runs the target for one hour in two jobs: under ASan and
-UBSan, and with no sanitizer at -O2, which runs more inputs per second. A merge job joins the corpora of both jobs and
-saves the result as the next cached corpus `clip-corpus-*`. It uploads a set-cover corpus to commit and a coverage
+The nightly workflow `.github/workflows/fuzz-nightly.yaml` runs each target for one hour in two jobs: under ASan and
+UBSan, and with no sanitizer at -O2, which runs more inputs per second. A merge job per target joins the corpora of
+its two jobs and saves the result as the next cached corpus `<target>-corpus-*`. It uploads a set-cover corpus to commit and a coverage
 report of the core. A crash, a leak, a timeout or an out-of-memory input fails the run and is uploaded. To start a run
 by hand: `gh workflow run fuzz-nightly.yaml -f minutes=60`.
