@@ -412,6 +412,77 @@ void the_swept_capsules_of_the_core_hold_the_second_arm() {
   }
 }
 
+// The cover check at every sample of the move: no sample skipped. A body that no capsule holds gets the least excess.
+clip_fuzz::Cover cover_of_every_sample(const clip_fuzz::ArmMove& move, const shared_kinematics::OtherBody& capsules) {
+  using namespace clip_fuzz;
+  const UrdfChain& urdf = franka_urdf();
+  const ArmShape& shape = fr3_shape();
+  Cover out;
+  const VectorXd dq = move.q_b - move.q_a;
+  double longest = 0.0;
+  for (const Part& b : shape.bodies)
+    longest = std::max(longest, urdf.reach(b.link, std::max(b.a.norm(), b.b.norm())).dot(dq.cwiseAbs()));
+  const int steps = static_cast<int>(std::clamp(std::ceil(longest / kArmSpacing), 1.0, kMostArmSamples));
+  std::vector<Frame> f;
+  std::vector<std::size_t> holder(shape.bodies.size(), 0);
+  for (int k = 0; k <= steps; ++k) {
+    const double s = static_cast<double>(k) / steps;
+    urdf.frames({move.base_pose.linear(), move.base_pose.translation()}, move.q_a + s * dq, f);
+    for (std::size_t i = 0; i < shape.bodies.size(); ++i) {
+      const Part& b = shape.bodies[i];
+      const auto out_of = [&](std::size_t j) { return outside(f[b.link].of(b.a), f[b.link].of(b.b), b.radius, capsules[j]); };
+      if (holder[i] < capsules.size() && out_of(holder[i]) <= kCoverTolerance) continue;
+      double least = std::numeric_limits<double>::infinity();
+      for (std::size_t j = 0; j < capsules.size(); ++j)
+        if (out_of(j) < least) least = out_of(j), holder[i] = j;
+      if (least > kCoverTolerance && least > out.excess) out = {least, s, b.name};
+    }
+  }
+  return out;
+}
+
+// Cover skips the samples at which each body surely stays in its capsule. With faults in the swept capsules, it finds
+// what a check of every sample finds: the same excess, at the same sample, on the same body.
+void the_cover_finds_what_a_check_of_every_sample_finds() {
+  const std::vector<std::pair<std::string, std::function<void(shared_kinematics::OtherBody&)>>> faults = {
+      {"none", [](shared_kinematics::OtherBody&) {}},
+      {"3% thinner", [](shared_kinematics::OtherBody& o) { for (auto& w : o) w.radius *= 0.97; }},
+      {"one capsule 2 cm off", [](shared_kinematics::OtherBody& o) { o[o.size() / 3].a.x() += 0.02, o[o.size() / 3].b.x() += 0.02; }},
+      {"every 5th dropped", [](shared_kinematics::OtherBody& o) {
+         shared_kinematics::OtherBody kept;
+         for (std::size_t j = 0; j < o.size(); ++j)
+           if (j % 5 != 4) kept.push_back(o[j]);
+         o = kept;
+       }},
+  };
+  std::mt19937 rng(11);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  int found = 0;
+  for (int trial = 0; trial < 8; ++trial) {
+    clip_fuzz::ArmMove move;
+    move.base_pose.translation() = Vector3d(2 * u(rng), 2 * u(rng), 0.0);
+    move.q_a = fr3::random_q(rng);
+    move.q_b = move.q_a + 0.6 * VectorXd::Random(7);
+    const auto swept = Guard(clip_fuzz::rig_model(move.base_pose), {}, clip_fuzz::params_of(trial))
+                           .swept_capsules(move.q_a, move.q_b);
+    for (const auto& [name, fault] : faults) {
+      shared_kinematics::OtherBody capsules = swept;
+      fault(capsules);
+      const clip_fuzz::Cover fast = clip_fuzz::cover(clip_fuzz::franka_urdf(), clip_fuzz::fr3_shape(), move, capsules);
+      const clip_fuzz::Cover every = cover_of_every_sample(move, capsules);
+      const std::string what = "trial " + std::to_string(trial) + ", " + name + ": ";
+      check((fast.excess > clip_fuzz::kCoverTolerance) == (every.excess > clip_fuzz::kCoverTolerance),
+            what + "cover finds " + std::to_string(fast.excess) + ", every sample " + std::to_string(every.excess));
+      if (every.excess <= clip_fuzz::kCoverTolerance) continue;
+      ++found;
+      check(fast.excess == every.excess && fast.at == every.at && fast.body == every.body,
+            what + "cover finds " + fast.body + " at " + std::to_string(fast.at) + ", every sample " + every.body +
+                " at " + std::to_string(every.at));
+    }
+  }
+  check(found >= 12, "the faults give only " + std::to_string(found) + " finds");
+}
+
 // A fault in the swept capsules of the second arm: clip keeps its clearance to them, O2 with the old checks takes the
 // move, and the cover check of O2 finds the fault.
 void only_the_cover_finds(const std::function<void(clip_fuzz::Scene&)>& fault) {
@@ -548,6 +619,7 @@ int main() {
       {"o1_finds_a_target_past_the_urdf_limit_that_the_guard_model_widens",
        o1_finds_a_target_past_the_urdf_limit_that_the_guard_model_widens},
       {"the_swept_capsules_of_the_core_hold_the_second_arm", the_swept_capsules_of_the_core_hold_the_second_arm},
+      {"the_cover_finds_what_a_check_of_every_sample_finds", the_cover_finds_what_a_check_of_every_sample_finds},
       {"o2_finds_second_arm_capsules_that_are_too_thin", o2_finds_second_arm_capsules_that_are_too_thin},
       {"o2_finds_second_arm_capsules_that_do_not_grow_between_samples",
        o2_finds_second_arm_capsules_that_do_not_grow_between_samples},
