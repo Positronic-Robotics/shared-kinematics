@@ -24,6 +24,7 @@ jobs:
         uses: pypa/cibuildwheel@v2.23
         env:
           CIBW_BUILD: "cp311-manylinux_* cp312-manylinux_* cp313-manylinux_*"
+          CIBW_ARCHS_LINUX: auto64
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
           CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
           CIBW_TEST_REQUIRES: "pytest trimesh scipy"
