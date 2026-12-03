@@ -191,3 +191,9 @@ mkdir -p corpus && ./make_seeds corpus && ./fuzz_clip -max_len=2048 corpus
 ```
 
 With g++, build `fuzz_clip.cpp` with `tests/fuzz/replay_main.cpp` to replay saved inputs.
+
+The nightly workflow `.github/workflows/fuzz-nightly.yaml` runs the target for one hour in two jobs: under ASan and
+UBSan, and with no sanitizer at -O2, which runs more inputs per second. A merge job joins the corpora of both jobs and
+saves the result as the next cached corpus `clip-corpus-*`. It uploads a set-cover corpus to commit and a coverage
+report of the core. A crash, a leak, a timeout or an out-of-memory input fails the run and is uploaded. To start a run
+by hand: `gh workflow run fuzz-nightly.yaml -f minutes=60`.
