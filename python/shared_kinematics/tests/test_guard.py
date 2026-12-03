@@ -188,3 +188,14 @@ def test_a_fold_that_keeps_the_fingers_clear_is_not_bound(gripper_guard):
     assert gripper_clearance(gripper_guard, FOLD_CLEAR) < gripper_guard.params.gripper_clearance + 0.02
     result = gripper_guard.clip(HOME, FOLD_CLEAR)
     assert np.array_equal(result.q, FOLD_CLEAR) and not result.self_bound
+
+
+def test_self_pair_limit_gives_gripper_clearance_to_each_gripper_pair_and_refuses_a_missing_pair(gripper_guard):
+    pairs = gripper_guard.model.self_collision.pairs
+    assert any(p.gripper for p in pairs) and not all(p.gripper for p in pairs)
+    params, clearance = gripper_guard.params, gripper_guard.model.self_collision.clearance
+    expected = [params.gripper_clearance if p.gripper else clearance for p in pairs]
+    assert [gripper_guard.self_pair_limit(k) for k in range(len(pairs))] == expected
+    for k in (-1, len(pairs)):
+        with pytest.raises(ValueError):
+            gripper_guard.self_pair_limit(k)

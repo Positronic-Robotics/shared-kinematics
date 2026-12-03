@@ -197,6 +197,7 @@ PYBIND11_MODULE(_core, m) {
       .def_property_readonly("params", &sk::Guard::params)
       .def_property_readonly("self_rate_bounds", &sk::Guard::self_rate_bounds)
       .def_property_readonly("plane_rate_bounds", &sk::Guard::plane_rate_bounds)
+      .def("self_pair_limit", &sk::Guard::self_pair_limit, py::arg("pair"))
       .def("clip", &sk::Guard::clip, py::arg("q_from"), py::arg("q_to"), py::arg("others") = Others{},
            py::call_guard<py::gil_scoped_release>())
       .def("speed_scale", &sk::Guard::speed_scale, py::arg("q"), py::arg("dq_step"), py::arg("dt"),
