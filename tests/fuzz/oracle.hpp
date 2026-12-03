@@ -150,6 +150,9 @@ class UrdfChain {
       if (attribute(block, "joint", "type") == "revolute") {
         raw.joint.axis = triple(attribute(block, "axis", "xyz"), Vector3d::UnitX()).normalized();
         raw.joint.revolute = 0;  // numbered below, in link order
+        const std::string lower = attribute(block, "limit", "lower"), upper = attribute(block, "limit", "upper");
+        if (!lower.empty()) raw.joint.lower = number(lower, raw.name + " lower limit");
+        if (!upper.empty()) raw.joint.upper = number(upper, raw.name + " upper limit");
       }
       if (!children.insert(raw.child).second) throw std::runtime_error("link " + raw.child + " has two parents");
       raws.push_back(raw);
@@ -172,6 +175,8 @@ class UrdfChain {
         if (j.revolute >= 0) {
           j.revolute = static_cast<int>(names_.size());
           names_.push_back(raw.name);
+          lower_.push_back(j.lower);
+          upper_.push_back(j.upper);
           moving_.back().push_back(j.revolute);
         }
         links_.push_back(raw.child);
@@ -181,8 +186,10 @@ class UrdfChain {
   }
 
   int joint_count() const { return static_cast<int>(names_.size()); }
-  // The revolute joints in their number order.
+  // The revolute joints in their number order, and their limits; a joint with no <limit> has none.
   const std::vector<std::string>& joint_names() const { return names_; }
+  VectorXd lower_limits() const { return Eigen::Map<const VectorXd>(lower_.data(), lower_.size()); }
+  VectorXd upper_limits() const { return Eigen::Map<const VectorXd>(upper_.data(), upper_.size()); }
   // The revolute joints that move each link.
   const std::vector<std::vector<int>>& moving() const { return moving_; }
   int index_of(const std::string& link) const {
@@ -230,12 +237,14 @@ class UrdfChain {
     Frame origin;
     int revolute = -1;
     Vector3d axis = Vector3d::UnitZ();
+    double lower = -std::numeric_limits<double>::infinity(), upper = std::numeric_limits<double>::infinity();
   };
 
   std::vector<std::string> links_;
   std::vector<Joint> joints_;
   std::vector<std::vector<int>> moving_;
   std::vector<std::string> names_;
+  std::vector<double> lower_, upper_;
 };
 
 // The URDF that the FR3 driver reports, as the core reads it.
@@ -708,8 +717,8 @@ inline const std::vector<std::string> kKnownChecks = {"self link1-link3", "self 
 // O1 and O2 on one clip result.
 inline std::vector<Finding> check(const Guard& guard, const Scene& s, const ClipResult& r) {
   std::vector<Finding> out;
-  const auto& chain = guard.model().chain;
-  const VectorXd &lower = chain.lower_limits(), &upper = chain.upper_limits();
+  // The joint limits of the URDF that the driver reports, not of the guard model.
+  const VectorXd lower = fr3_urdf().lower_limits(), upper = fr3_urdf().upper_limits();
   if (r.q.size() != s.q_from.size() || !r.q.allFinite()) return {{Oracle::kO1, "the target is not 7 finite joints"}};
   if (!(r.fraction >= 0.0 && r.fraction <= 1.0)) out.push_back({Oracle::kO1, "fraction is outside [0, 1]"});
   const bool named = !r.bound_sides.empty() || !r.others_bound.empty() || r.self_bound;

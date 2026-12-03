@@ -53,6 +53,10 @@ void the_urdf_fk_matches_the_fixture_chain() {
   for (const clip_fuzz::UrdfChain* urdf : {&clip_fuzz::fr3_urdf(), &clip_fuzz::franka_urdf()}) {
     const std::vector<std::string> joints = {"joint1", "joint2", "joint3", "joint4", "joint5", "joint6", "joint7"};
     check(urdf->joint_names() == joints, "a URDF does not have the 7 revolute joints in order");
+    if (urdf == &clip_fuzz::fr3_urdf())
+      for (int j = 0; j < 7; ++j)
+        check(urdf->lower_limits()(j) == fr3::kLower[j] && urdf->upper_limits()(j) == fr3::kUpper[j],
+              "the URDF limits of joint " + std::to_string(j + 1) + " differ from the fixture");
     std::mt19937 rng(3);
     std::vector<clip_fuzz::Frame> frames;
     double worst = 0.0;
@@ -456,6 +460,23 @@ void o2_does_not_check_a_skipped_pair_from_a_start_past_the_joint_limits() {
   check(findings.empty(), "the move gives" + listed(findings));
 }
 
+// The guard model gives joint 4 an upper limit 0.1 rad past the URDF. O1 reads the limits of the URDF and finds the
+// target past them.
+void o1_finds_a_target_past_the_urdf_limit_that_the_guard_model_widens() {
+  clip_fuzz::Scene s = clip_fuzz::scene_of(seed("past_a_joint_limit"));
+  shared_kinematics::ArmModel wide = clip_fuzz::rig_model(s.base_pose);
+  std::vector<shared_kinematics::Link> links;
+  for (int i = 0; i < wide.chain.link_count(); ++i) links.push_back(wide.chain.link(i));
+  for (auto& link : links)
+    if (link.joint == 3) link.upper += 0.1;
+  wide.chain = shared_kinematics::Chain(links);
+  const Guard guard(wide, s.planes, s.params);
+  const ClipResult r = guard.clip(s.q_from, s.q_to, s.others);
+  check(r.q(3) > fr3::kUpper[3], "the wide guard keeps joint 4 inside the URDF limit");
+  check(has(clip_fuzz::check(guard, s, r), clip_fuzz::Oracle::kO1, "past a joint limit"),
+        "O1 takes a target past the URDF limit");
+}
+
 }  // namespace
 
 int main() {
@@ -482,6 +503,8 @@ int main() {
        the_capsules_of_three_skipped_pairs_meet_inside_the_joint_limits},
       {"o2_does_not_check_a_skipped_pair_from_a_start_past_the_joint_limits",
        o2_does_not_check_a_skipped_pair_from_a_start_past_the_joint_limits},
+      {"o1_finds_a_target_past_the_urdf_limit_that_the_guard_model_widens",
+       o1_finds_a_target_past_the_urdf_limit_that_the_guard_model_widens},
       {"the_swept_capsules_of_the_core_hold_the_second_arm", the_swept_capsules_of_the_core_hold_the_second_arm},
       {"o2_finds_second_arm_capsules_that_are_too_thin", o2_finds_second_arm_capsules_that_are_too_thin},
       {"o2_finds_second_arm_capsules_that_do_not_grow_between_samples",
