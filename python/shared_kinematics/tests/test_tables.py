@@ -1,14 +1,18 @@
 import importlib.util
+import itertools
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
 import shared_kinematics as sk
 from conftest import REPO
+from shared_kinematics.urdf import origin_matrix
 
 trimesh = pytest.importorskip('trimesh')
 pytest.importorskip('scipy')
 
 MESHES = REPO / 'data' / 'meshes'
+FRANKA = REPO / 'data' / 'franka_description'
 
 
 def fit_tool():
@@ -72,6 +76,43 @@ def test_the_fr3_self_collision_table_is_the_srdf_pairs_at_0_09_m():
         ('link2', 'link7'),
     ]
     assert len(own.capsules) == 10
+
+
+def floats(text: str | None) -> list[float]:
+    return [float(x) for x in (text or '0 0 0').split()]
+
+
+def sc_capsules_in_link_axes() -> list[tuple[str, np.ndarray, np.ndarray, float]]:
+    """Each capsule of a <link>_sc link of franka_description, from its two end spheres, in the axes of <link>."""
+    robot = ET.parse(FRANKA / 'fr3_sc.urdf').getroot()
+    to_link = {}
+    for joint in robot.findall('joint'):
+        origin = joint.find('origin')
+        to_link[joint.find('child').get('link')] = origin_matrix(floats(origin.get('xyz')), floats(origin.get('rpy')))
+    out = []
+    for link in robot.findall('link'):
+        name = link.get('name')
+        if not name.endswith('_sc'):
+            continue
+        spheres = [c for c in link.findall('collision') if c.find('geometry/sphere') is not None]
+        for first, second in zip(spheres[::2], spheres[1::2], strict=True):
+            a, b = (to_link[name] @ np.append(floats(c.find('origin').get('xyz')), 1.0) for c in (first, second))
+            out.append((name.removesuffix('_sc'), a[:3], b[:3], float(first.find('geometry/sphere').get('radius'))))
+    return out
+
+
+def test_the_fr3_self_collision_table_is_the_franka_description_model():
+    own = sk.arm_table('fr3').self_collision
+    upstream = sc_capsules_in_link_axes()
+    assert len(own.capsules) == len(upstream)
+    for c, (link, a, b, radius) in zip(own.capsules, upstream, strict=True):
+        ends = np.array([c.a, c.b])
+        apart = min(np.abs(ends - [a, b]).max(), np.abs(ends - [b, a]).max())  # a segment has no direction
+        assert c.link == link and c.radius == radius and apart < 1e-12, c
+    links = list(dict.fromkeys(link for link, *_ in upstream))
+    srdf = ET.parse(FRANKA / 'fr3.srdf').getroot()
+    skipped = {frozenset((row.get('link1'), row.get('link2'))) for row in srdf.findall('disable_collisions')}
+    assert {frozenset(p) for p in own.pairs} == {frozenset(p) for p in itertools.combinations(links, 2)} - skipped
 
 
 def test_only_the_fixed_base_link_of_the_fr3_stays_out_of_the_box_checks():

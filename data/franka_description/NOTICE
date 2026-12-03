@@ -1,0 +1,3 @@
+fr3_sc.urdf and fr3.srdf are the xacro output of franka_description (Franka Robotics GmbH,
+https://github.com/frankaemika/franka_description), commit 7aeeddc449edf8d62b594f9e36a81da53e7796f9.
+tools/franka_description_fr3.py writes them. franka_description is under the Apache License 2.0.
