@@ -93,7 +93,7 @@ void each_seed_passes_the_oracles() {
 void the_seeds_bind_what_their_names_say() {
   const auto clip = [](const std::string& name) {
     const clip_fuzz::Scene s = clip_fuzz::scene_of(seed(name));
-    return Guard(fr3::model(s.base_pose), s.planes, s.params).clip(s.q_from, s.q_to, s.others);
+    return Guard(clip_fuzz::rig_model(s.base_pose), s.planes, s.params).clip(s.q_from, s.q_to, s.others);
   };
   check(clip("wall_in_front").bound_sides == std::vector<std::string>{"p0"}, "the wall does not bind");
   check(clip("slide_along_the_desk").slid, "the move does not slide");
@@ -105,7 +105,7 @@ void the_seeds_bind_what_their_names_say() {
 
 void o2_finds_a_committed_move_through_a_wall() {
   const clip_fuzz::Scene s = clip_fuzz::scene_of(seed("wall_in_front"));
-  const Guard guard(fr3::model(s.base_pose), s.planes, s.params);
+  const Guard guard(clip_fuzz::rig_model(s.base_pose), s.planes, s.params);
   ClipResult through;
   through.q = s.q_to;
   const auto findings = clip_fuzz::check(guard, s, through);
@@ -114,7 +114,7 @@ void o2_finds_a_committed_move_through_a_wall() {
 
 void o2_finds_a_committed_move_through_another_body() {
   const clip_fuzz::Scene s = clip_fuzz::scene_of(seed("other_arm_crosses"));
-  const Guard guard(fr3::model(s.base_pose), s.planes, s.params);
+  const Guard guard(clip_fuzz::rig_model(s.base_pose), s.planes, s.params);
   ClipResult through;
   through.q = s.q_to;
   const auto findings = clip_fuzz::check(guard, s, through);
@@ -123,7 +123,7 @@ void o2_finds_a_committed_move_through_another_body() {
 
 void o1_finds_an_unslid_target_off_the_move() {
   const clip_fuzz::Scene s = clip_fuzz::scene_of(seed("self_only_far"));
-  const Guard guard(fr3::model(s.base_pose), s.planes, s.params);
+  const Guard guard(clip_fuzz::rig_model(s.base_pose), s.planes, s.params);
   ClipResult off = guard.clip(s.q_from, s.q_to, s.others);
   off.q(0) += 0.01;
   check(has(clip_fuzz::check(guard, s, off), clip_fuzz::Oracle::kO1, "off the move"), "O1 takes a target off the move");
@@ -135,7 +135,7 @@ void a_target_past_a_joint_limit_stops_the_margin_inside_it() {
   for (double margin : {0.0, 0.01, 0.05, 0.1, 0.3}) {
     clip_fuzz::Scene s = clip_fuzz::scene_of(seed("past_a_joint_limit"));
     s.params.joint_limit_margin = margin;
-    const Guard guard(fr3::model(s.base_pose), s.planes, s.params);
+    const Guard guard(clip_fuzz::rig_model(s.base_pose), s.planes, s.params);
     const ClipResult r = guard.clip(s.q_from, s.q_to, s.others);
     check(r.q(3) == guard.model().chain.upper_limits()(3) - margin, "joint 4 does not stop the margin inside its limit");
     const auto findings = clip_fuzz::check(guard, s, r);
@@ -147,7 +147,7 @@ void o1_finds_a_target_past_a_joint_limit() {
   for (double margin : {0.0, 0.05}) {
     clip_fuzz::Scene s = clip_fuzz::scene_of(seed("past_a_joint_limit"));
     s.params.joint_limit_margin = margin;
-    const Guard guard(fr3::model(s.base_pose), s.planes, s.params);
+    const Guard guard(clip_fuzz::rig_model(s.base_pose), s.planes, s.params);
     ClipResult past = guard.clip(s.q_from, s.q_to, s.others);
     past.q(3) += margin + 0.01;
     const auto findings = clip_fuzz::check(guard, s, past);
@@ -211,7 +211,10 @@ struct Recorded {
 void o2_samples_each_fr3_check_within_the_spacing() {
   clip_fuzz::Scene s = clip_fuzz::scene_of(seed("self_only_far"));
   clip_fuzz::ArmShape shape = clip_fuzz::fr3_shape();
-  shape.clearance = 1.0;
+  for (clip_fuzz::PartPair& pair : shape.pairs) {
+    pair.clearance = 1.0;
+    pair.gripper = false;
+  }
   const clip_fuzz::Geometry geometry(clip_fuzz::franka_urdf(), shape, s);
   const VectorXd dq = 0.01 * VectorXd::Unit(7, 0);
   const Recorded recorded{geometry, s.q_from(0), dq(0), 0.0, {}};
@@ -242,15 +245,14 @@ clip_fuzz::ArmShape shape_of_core(const shared_kinematics::ArmModel& m) {
   };
   clip_fuzz::ArmShape out;
   for (const auto& c : m.self.capsules) out.self.push_back(part(c, false, true));
-  for (const auto& p : m.self.pairs) out.pairs.push_back({p.name, p.a, p.b});
-  out.clearance = m.self.clearance;
+  for (const auto& p : m.self.pairs) out.pairs.push_back({p.name, p.a, p.b, m.self.clearance, p.gripper});
   for (const auto& b : m.bodies) out.bodies.push_back(part(b.capsule, b.role == shared_kinematics::Role::kPad, b.in_planes));
   return out;
 }
 
-// The O2 model and the fixture model have the same capsules, pairs, clearance and bounded bodies.
+// The O2 model and the rig model of the fixture have the same capsules, pairs, clearances and bounded bodies.
 void the_o2_model_is_the_fixture_model() {
-  const clip_fuzz::ArmShape ours = clip_fuzz::fr3_shape(), core = shape_of_core(fr3::model());
+  const clip_fuzz::ArmShape ours = clip_fuzz::fr3_shape(), core = shape_of_core(clip_fuzz::rig_model());
   // A self capsule has no role: only the bodies keep the pad and in_planes fields.
   const auto same = [](const std::vector<clip_fuzz::Part>& a, const std::vector<clip_fuzz::Part>& b, bool roles,
                        const std::string& what) {
@@ -269,10 +271,15 @@ void the_o2_model_is_the_fixture_model() {
   };
   same(ours.self, core.self, false, "the self capsules");
   same(ours.bodies, core.bodies, true, "the bodies");
-  check(ours.clearance == core.clearance, "the self clearance differs");
-  std::vector<std::string> ours_pairs, core_pairs;
-  for (const auto& p : ours.pairs) ours_pairs.push_back(p.name);
-  for (const auto& p : core.pairs) core_pairs.push_back(p.name);
+  // O2 checks every pair; the pairs with a clearance above 0 are the list of the guard.
+  const auto listed = [](const clip_fuzz::ArmShape& shape) {
+    std::vector<std::string> out;
+    for (const auto& p : shape.pairs)
+      if (p.gripper || p.clearance > 0) out.push_back(p.name + (p.gripper ? " gripper" : " " + std::to_string(p.clearance)));
+    std::sort(out.begin(), out.end());
+    return out;
+  };
+  const std::vector<std::string> ours_pairs = listed(ours), core_pairs = listed(core);
   check(ours_pairs == core_pairs, "the self pairs differ");
 }
 
@@ -299,7 +306,7 @@ VectorXd joints(std::initializer_list<double> values) {
 }
 
 void o2_finds_a_self_pair_that_the_model_of_the_guard_drops() {
-  shared_kinematics::ArmModel faulty = fr3::model();
+  shared_kinematics::ArmModel faulty = clip_fuzz::rig_model();
   auto& pairs = faulty.self.pairs;
   pairs.erase(std::remove_if(pairs.begin(), pairs.end(), [](const auto& p) { return p.name == "link1-link7"; }),
               pairs.end());
@@ -307,12 +314,23 @@ void o2_finds_a_self_pair_that_the_model_of_the_guard_drops() {
                            joints({0.9707, 0.7809, -0.0010, -2.7903, 1.4316, 2.7188, -1.9098}));
 }
 
+// The fold of python/shared_kinematics/tests/test_guard.py from HOME toward FOLD_INTO_LINK1 brings the gripper to
+// link1.
+void o2_finds_a_gripper_pair_that_the_model_of_the_guard_drops() {
+  shared_kinematics::ArmModel faulty = clip_fuzz::rig_model();
+  auto& pairs = faulty.self.pairs;
+  pairs.erase(std::remove_if(pairs.begin(), pairs.end(), [](const auto& p) { return p.name == "link1-gripper"; }),
+              pairs.end());
+  only_the_own_model_finds(faulty, joints({0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785}),
+                           joints({0.1066, 1.5678, -0.2401, -3.0123, 0.1487, 0.811, 1.0041}));
+}
+
 void o2_finds_a_self_capsule_that_the_model_of_the_guard_makes_too_thin() {
-  shared_kinematics::ArmModel faulty = fr3::model();
+  shared_kinematics::ArmModel faulty = clip_fuzz::rig_model();
   for (auto& c : faulty.self.capsules)
     if (c.name == "link7" && c.radius == 0.04) c.radius = 0.02;
-  only_the_own_model_finds(faulty, joints({-0.4975, 1.5127, 1.3947, -2.1195, -2.6706, 3.9667, -1.4612}),
-                           joints({0.0843, -1.0834, 0.0761, -2.9354, 0.5300, 0.9704, -1.7535}));
+  only_the_own_model_finds(faulty, joints({0.9801, 0.4311, 1.1087, -0.9546, 0.0053, 2.7809, 1.7554}),
+                           joints({0.8729, 0.0689, -2.5219, -2.7662, -2.7958, 2.5195, 2.2078}));
 }
 
 // Clip keeps joint 6 at its lower limit. q_from + 1 * (q - q_from) rounds 1 ulp below that limit, and O1 must not
@@ -323,7 +341,7 @@ void o1_takes_a_move_that_ends_on_a_joint_limit() {
                      1.80267980228655, 2.9291937236812369, 2.5607476916425091});
   s.q_to = s.q_from;
   s.q_to(5) = 0.0;
-  const Guard guard(fr3::model(), s.planes, s.params);
+  const Guard guard(clip_fuzz::rig_model(), s.planes, s.params);
   const ClipResult r = guard.clip(s.q_from, s.q_to, s.others);
   check(r.q(5) == fr3::kLower[5], "joint 6 does not stop at its lower limit");
   check((s.q_from + (r.q - s.q_from))(5) < fr3::kLower[5], "the move end does not round past the limit");
@@ -342,7 +360,7 @@ void the_swept_capsules_of_the_core_hold_the_second_arm() {
     move.q_a = fr3::random_q(rng);
     move.q_b = trial % 2 ? fr3::random_q(rng) : VectorXd(move.q_a + 0.05 * VectorXd::Random(7));
     const shared_kinematics::GuardParams params = clip_fuzz::params_of(trial);
-    const auto swept = Guard(fr3::model(move.base_pose), {}, params).swept_capsules(move.q_a, move.q_b);
+    const auto swept = Guard(clip_fuzz::rig_model(move.base_pose), {}, params).swept_capsules(move.q_a, move.q_b);
     const clip_fuzz::Cover c = clip_fuzz::cover(clip_fuzz::franka_urdf(), clip_fuzz::fr3_shape(), move, swept);
     check(c.excess <= clip_fuzz::kCoverTolerance, "trial " + std::to_string(trial) + ": " + c.body + " reaches " +
                                                      std::to_string(c.excess * 1e3) + " mm out at " +
@@ -355,7 +373,7 @@ void the_swept_capsules_of_the_core_hold_the_second_arm() {
 void only_the_cover_finds(const std::function<void(clip_fuzz::Scene&)>& fault) {
   clip_fuzz::Scene s = clip_fuzz::scene_of(seed("other_arm_crosses"));
   fault(s);
-  const Guard guard(fr3::model(s.base_pose), s.planes, s.params);
+  const Guard guard(clip_fuzz::rig_model(s.base_pose), s.planes, s.params);
   const ClipResult r = guard.clip(s.q_from, s.q_to, s.others);
   const clip_fuzz::Geometry geometry(clip_fuzz::franka_urdf(), clip_fuzz::fr3_shape(), s);
   const clip_fuzz::Sweep walk = clip_fuzz::sweep(geometry, s.q_from, r.q, s.params.path_tolerance);
@@ -374,7 +392,7 @@ void o2_finds_second_arm_capsules_that_are_too_thin() {
 void o2_finds_second_arm_capsules_that_do_not_grow_between_samples() {
   only_the_cover_finds([](clip_fuzz::Scene& s) {
     const clip_fuzz::ArmMove& move = *s.moves[0];
-    const Guard arm(fr3::model(move.base_pose), {}, s.params);
+    const Guard arm(clip_fuzz::rig_model(move.base_pose), {}, s.params);
     const int steps = static_cast<int>(s.others[0].size() / arm.capsules_at(move.q_a).size()) - 1;
     shared_kinematics::OtherBody bare;
     for (int k = 0; k <= steps; ++k) {
@@ -383,6 +401,59 @@ void o2_finds_second_arm_capsules_that_do_not_grow_between_samples() {
     }
     s.others[0] = bare;
   });
+}
+
+// O2 checks every pair two or more joints apart. The SRDF skips link1-link3, so the guard keeps no clearance for it,
+// and its capsules meet on a committed move. The finding is known.
+void a_known_overlap(const std::string& pair, const VectorXd& from, const VectorXd& to, double depth) {
+  clip_fuzz::Scene s;
+  s.q_from = from;
+  s.q_to = to;
+  const Guard guard(clip_fuzz::rig_model(), s.planes, s.params);
+  const auto findings = clip_fuzz::check(guard, s, guard.clip(s.q_from, s.q_to, s.others));
+  const bool only_it = !findings.empty() && std::all_of(findings.begin(), findings.end(), [&](const Finding& f) {
+    return f.known && f.what.rfind("self " + pair + ": the committed move goes", 0) == 0;
+  });
+  check(only_it, pair + " does not give one known finding:" + listed(findings));
+  const std::string& what = findings.front().what;
+  const double mm = std::stod(what.substr(what.find("goes ") + 5));
+  check(std::abs(mm - depth) < 0.5, pair + " meets by " + std::to_string(mm) + " mm");
+}
+
+void the_guard_lets_the_capsules_of_link1_and_link3_meet() {
+  a_known_overlap("link1-link3", joints({2.0361, -0.2428, -2.5709, -1.2110, 1.7059, 2.9113, -1.7023}),
+                  joints({-0.9180, -1.6247, 0.4112, -1.0632, -1.0097, 3.9136, -2.1985}), 14.2);
+}
+
+// The SRDF skips link2-link6 and link3-link7 too, and their capsules meet inside the joint limits. These poses show
+// it; the fuzz target counts their O2 findings as known.
+void the_capsules_of_three_skipped_pairs_meet_inside_the_joint_limits() {
+  const std::vector<std::pair<std::string, VectorXd>> poses = {
+      {"self link1-link3", joints({-2.6913, 1.7837, -1.2014, -3.0083, -1.2458, 1.5648, 2.7865})},
+      {"self link2-link6", joints({-0.3999, -0.9428, -1.5708, -3.0421, -1.5708, 2.5308, 0.4720})},
+      {"self link3-link7", joints({-1.3382, -1.2747, -2.1400, -3.0421, 2.8065, 4.4290, -0.3375})},
+  };
+  const clip_fuzz::Geometry geometry(clip_fuzz::franka_urdf(), clip_fuzz::fr3_shape(), clip_fuzz::Scene{});
+  const shared_kinematics::Chain chain = fr3::chain();
+  for (const auto& [name, q] : poses) {
+    check(clip_fuzz::inside_limits(q, chain.lower_limits(), chain.upper_limits()), name + ": the pose is past a limit");
+    geometry.pose(q);
+    int k = 0;
+    while (k < geometry.count() && geometry.name(k) != name) ++k;
+    check(k < geometry.count(), "O2 has no check " + name);
+    check(geometry.value(k) < -0.003, name + ": the capsules are " + std::to_string(geometry.value(k)) + " m apart");
+  }
+}
+
+// From a start past the joint limits, O2 does not check the pairs that the SRDF skips. On this move link5 and link7
+// meet by 10 mm.
+void o2_does_not_check_a_skipped_pair_from_a_start_past_the_joint_limits() {
+  clip_fuzz::Scene s;
+  s.q_from = joints({-3.2175, -0.4778, 3.1979, -2.9495, -1.2752, 4.8796, -3.0645});
+  s.q_to = joints({2.1749, 1.0452, 2.8445, -2.5843, -0.9607, 4.7863, 1.3307});
+  const Guard guard(clip_fuzz::rig_model(), s.planes, s.params);
+  const auto findings = clip_fuzz::check(guard, s, guard.clip(s.q_from, s.q_to, s.others));
+  check(findings.empty(), "the move gives" + listed(findings));
 }
 
 }  // namespace
@@ -402,9 +473,15 @@ int main() {
       {"o2_samples_each_fr3_check_within_the_spacing", o2_samples_each_fr3_check_within_the_spacing},
       {"the_o2_model_is_the_fixture_model", the_o2_model_is_the_fixture_model},
       {"o2_finds_a_self_pair_that_the_model_of_the_guard_drops", o2_finds_a_self_pair_that_the_model_of_the_guard_drops},
+      {"o2_finds_a_gripper_pair_that_the_model_of_the_guard_drops", o2_finds_a_gripper_pair_that_the_model_of_the_guard_drops},
       {"o2_finds_a_self_capsule_that_the_model_of_the_guard_makes_too_thin",
        o2_finds_a_self_capsule_that_the_model_of_the_guard_makes_too_thin},
       {"o1_takes_a_move_that_ends_on_a_joint_limit", o1_takes_a_move_that_ends_on_a_joint_limit},
+      {"the_guard_lets_the_capsules_of_link1_and_link3_meet", the_guard_lets_the_capsules_of_link1_and_link3_meet},
+      {"the_capsules_of_three_skipped_pairs_meet_inside_the_joint_limits",
+       the_capsules_of_three_skipped_pairs_meet_inside_the_joint_limits},
+      {"o2_does_not_check_a_skipped_pair_from_a_start_past_the_joint_limits",
+       o2_does_not_check_a_skipped_pair_from_a_start_past_the_joint_limits},
       {"the_swept_capsules_of_the_core_hold_the_second_arm", the_swept_capsules_of_the_core_hold_the_second_arm},
       {"o2_finds_second_arm_capsules_that_are_too_thin", o2_finds_second_arm_capsules_that_are_too_thin},
       {"o2_finds_second_arm_capsules_that_do_not_grow_between_samples",
