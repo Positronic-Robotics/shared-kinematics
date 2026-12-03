@@ -242,8 +242,9 @@ class Guard {
     const auto velocity = [&](int link, const Eigen::Vector3d& p) {
       return Eigen::Vector3d((motion[link].first.cross(p) + motion[link].second) / dt);
     };
+    // A ratio, not allowed >= s * approach: that product underflows to 0 at a subnormal s.
     const auto limit = [&](double approach, double allowed, const std::string& name) {
-      if (approach <= 0 || allowed >= result.s * approach) return;
+      if (approach <= 0 || allowed / approach >= result.s) return;
       result.s = std::max(0.0, allowed / approach);
       result.slowest = name;
     };

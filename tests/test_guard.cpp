@@ -504,6 +504,20 @@ void speed_scale_slows_a_part_that_approaches_another_body() {
   check(bare_guard().speed_scale(low, -dq, dt, {other}).s == 1.0, "the other body slows a step away from it");
 }
 
+// With the least approach gain, the near end sets a subnormal scale; the end past the side must still set it to 0.
+void speed_scale_stops_a_part_past_a_side_at_a_subnormal_scale() {
+  shared_kinematics::ArmModel m;
+  const Vector3d z = Vector3d::UnitZ();
+  m.chain = shared_kinematics::Chain({{"base", -1, Eigen::Isometry3d::Identity(), -1, z},
+                                      {"arm", 0, Eigen::Isometry3d::Identity(), 0, z}});
+  m.bodies = {{{"arm", 1, Vector3d(1, -1, 0), Vector3d(0.1, 0.5, 0), 0.0}, shared_kinematics::Role::kRigid, true}};
+  GuardParams params;
+  params.approach_gain = std::numeric_limits<double>::denorm_min();
+  const Guard guard(m, {plane("side", Vector3d(0, -1, 0), Vector3d::Zero(), 0.0, 0.0)}, params);
+  const auto s = guard.speed_scale(VectorXd::Zero(1), VectorXd::Constant(1, 0.001), 0.001);
+  check(s.s == 0.0, "the part past the side moves further out at s = " + str(s.s));
+}
+
 // One link that turns about z at the origin and holds one capsule from a to b.
 Guard one_joint_guard(const Vector3d& a, const Vector3d& b, double radius) {
   shared_kinematics::ArmModel m;
@@ -874,6 +888,8 @@ int main() {
        speed_scale_holds_the_fastest_point_where_a_part_overlaps_a_shorter_parallel_body},
       {"speed_scale_slows_a_part_that_approaches_another_body",
        speed_scale_slows_a_part_that_approaches_another_body},
+      {"speed_scale_stops_a_part_past_a_side_at_a_subnormal_scale",
+       speed_scale_stops_a_part_past_a_side_at_a_subnormal_scale},
   };
   int failed = 0, skipped = 0;
   for (const auto& [name, test] : tests) {
