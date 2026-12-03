@@ -38,6 +38,10 @@ inline Tick tick_of(const Scene& s) { return {s.q_from, 0.01 * (s.q_to - s.q_fro
 // The core reads a self pair up to this much higher than the exact segment distance: the #32 parallel test.
 inline constexpr double kSelfSlack = 1e-4;
 
+// clip_fuzz::segment_distance takes axes with a squared sine below 1e-14 as parallel and reads only their ends.
+// On two such axes that cross, it reads up to this much per m of length above the exact distance.
+inline constexpr double kOracleParallelSine = 1e-7;
+
 inline std::string text(double x) {
   std::ostringstream out;
   out.precision(17);
@@ -93,6 +97,7 @@ inline std::vector<Finding> check_scale(const Scene& s, const Tick& t, const Sca
 // D2: a plane distance is min(n . a, n . b) + d - radius of a body of that name at capsules_at, with floor -allowance.
 // D3: a self-pair clearance is the least segment distance less the radii, or up to kSelfSlack above it.
 // D4: a clearance to another body is the least segment distance less the radii, to within the parallel test.
+// D3 and D4 take a clearance up to kOracleParallelSine per m of length below the segment distance of the oracle.
 // S6: a part past a side that moves further out gets s = 0.
 inline std::vector<Finding> check_distances(const Guard& g, const Scene& s, const Tick& t, const Distances& d,
                                             const OtherBody& at, const ScaleResult& full) {
@@ -151,7 +156,7 @@ inline std::vector<Finding> check_distances(const Guard& g, const Scene& s, cons
       continue;
     }
     const auto& pair = model.self.pairs[k];
-    double own = std::numeric_limits<double>::infinity();
+    double own = std::numeric_limits<double>::infinity(), longest = 0.0;
     bool each_is_a_body = true;
     for (int i : pair.a)
       for (int j : pair.b) {
@@ -162,9 +167,11 @@ inline std::vector<Finding> check_distances(const Guard& g, const Scene& s, cons
         }
         own = std::min(own, clip_fuzz::segment_distance(at[bi].a, at[bi].b, at[bj].a, at[bj].b) - at[bi].radius -
                                 at[bj].radius);
+        longest = std::max({longest, (at[bi].b - at[bi].a).norm(), (at[bj].b - at[bj].a).norm()});
       }
     if (pair.name != p.pair) out.push_back({"D3", "pair " + std::to_string(k) + " is " + p.pair});
-    if (each_is_a_body && !(p.clearance >= own - 1e-9 * scale && p.clearance <= own + kSelfSlack))
+    const double below = 1e-9 * scale + kOracleParallelSine * longest;
+    if (each_is_a_body && !(p.clearance >= own - below && p.clearance <= own + kSelfSlack))
       out.push_back({"D3", "the clearance of " + p.pair + " is " + text(p.clearance) + " at a distance of " +
                                text(own)});
   }
@@ -191,7 +198,7 @@ inline std::vector<Finding> check_distances(const Guard& g, const Scene& s, cons
       // Below a squared sine of 1e-12 the core takes two axes as parallel and can read up to 1e-6 m per m high.
       const double above = 1e-5 + 2e-6 * longest;
       matched = (std::isinf(own) && std::isinf(o.clearance)) ||
-                (o.clearance >= own - 1e-9 * scale && o.clearance <= own + above);
+                (o.clearance >= own - 1e-9 * scale - kOracleParallelSine * longest && o.clearance <= own + above);
     }
     if (!matched)
       out.push_back({"D4", "the clearance of " + o.body + " to other " + std::to_string(o.other) + " is " +
