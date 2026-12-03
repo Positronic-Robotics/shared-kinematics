@@ -64,10 +64,8 @@ jobs:
             tests/bench_guard.cpp -o bench_guard
           ./bench_guard
 
-  # libFuzzer needs clang. Each target (T1 clip, T2 scale) runs for 90 s on 4 workers: once under ASan and UBSan,
-  # and once with no sanitizer, which runs the oracles about 20 times faster. It starts from the corpus that the
-  # nightly run caches on main, the committed corpus and the seeds. It saves no cache: only main grows the cached
-  # corpus.
+  # libFuzzer needs clang. Each target (T1 clip, T2 scale) runs for 90 s on 4 workers, under ASan and UBSan and
+  # with no sanitizer. It saves no cache: only main grows the cached corpus.
   fuzz:
     strategy:
       fail-fast: false
@@ -97,19 +95,28 @@ jobs:
           key: ${{ matrix.target }}-corpus-${{ github.sha }}
           restore-keys: ${{ matrix.target }}-corpus-
 
-      # A cache restores only into the path that it was saved from: the nightly run saves `cached-corpus`. O2 takes
-      # up to 3 s on one input at -O2 and about 10 times more under ASan, so the ASan job allows 120 s per input.
+      # A cache restores only into the path that it was saved from: the nightly run saves `cached-corpus`.
+      # The fuzzer runs each start input first, and one clip input takes up to 4 s under ASan (0.5 s at -O2). So the
+      # ASan job starts from the seeds and SAMPLE corpus inputs at random, and the plain job from the full corpus.
       - name: Fuzz the target for 90 s
         shell: bash
         env:
           FUZZ_TIMEOUT: ${{ contains(matrix.sanitize, 'address') && 120 || 30 }}
           COMMITTED: tests/fuzz/corpus/${{ matrix.target }}
+          SAMPLE: ${{ contains(matrix.sanitize, 'address') && 50 || 0 }}
         run: |
-          mkdir -p cached-corpus seeds artifacts
+          mkdir -p cached-corpus seeds artifacts pool sample
           ./make_seeds seeds
           echo "start corpus: $(ls cached-corpus | wc -l) cached, $(ls "$COMMITTED" | wc -l) committed"
+          start=(cached-corpus "$COMMITTED" seeds)
+          if [ "$SAMPLE" -gt 0 ]; then
+            find cached-corpus "$COMMITTED" -type f -exec cp -t pool {} +
+            find pool -type f | shuf -n "$SAMPLE" | xargs -r mv -t sample
+            start=(sample seeds)
+            echo "fuzz from: $(ls sample | wc -l) corpus inputs at random, $(ls seeds | wc -l) seeds"
+          fi
           ./fuzz_target -fork=4 -max_total_time=90 -max_len=2048 -timeout=$FUZZ_TIMEOUT \
-            -rss_limit_mb=2048 -artifact_prefix=artifacts/ cached-corpus "$COMMITTED" seeds 2> fuzz.log \
+            -rss_limit_mb=2048 -artifact_prefix=artifacts/ "${start[@]}" 2> fuzz.log \
             || { tail -n 60 fuzz.log; exit 1; }
           { grep -E '^known' fuzz.log || true; } | sort -u
           { grep -E '^#[0-9]+: cov' fuzz.log || true; } | tail -n 1
