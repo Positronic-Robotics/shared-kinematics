@@ -561,7 +561,7 @@ void a_negative_least_clearance_is_refused() {
 
 // A gripper pair keeps gripper_clearance and every other self pair the model clearance; an index past the pairs
 // is refused.
-void self_pair_limit_gives_the_clearance_that_each_self_pair_keeps() {
+void self_pair_limit_gives_the_limit_of_each_self_pair() {
   shared_kinematics::ArmModel model = fr3::model();
   model.self.pairs[1].gripper = true;
   GuardParams p;
@@ -857,8 +857,8 @@ int main() {
        a_strict_path_tolerance_never_lets_a_move_through_another_body},
       {"a_small_swept_spacing_gives_the_most_swept_samples", a_small_swept_spacing_gives_the_most_swept_samples},
       {"a_large_finite_direction_gives_a_unit_normal_and_axis", a_large_finite_direction_gives_a_unit_normal_and_axis},
-      {"self_pair_limit_gives_the_clearance_that_each_self_pair_keeps",
-       self_pair_limit_gives_the_clearance_that_each_self_pair_keeps},
+      {"self_pair_limit_gives_the_limit_of_each_self_pair",
+       self_pair_limit_gives_the_limit_of_each_self_pair},
       {"each_numeric_input_refuses_a_value_with_no_meaning", each_numeric_input_refuses_a_value_with_no_meaning},
       {"a_negative_least_clearance_is_refused", a_negative_least_clearance_is_refused},
       {"a_joint_axis_that_is_not_finite_is_refused", a_joint_axis_that_is_not_finite_is_refused},

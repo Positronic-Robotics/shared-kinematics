@@ -93,7 +93,7 @@ now = guard.capsules_at(q)  # list[WorldCapsule], rig frame, for speed_scale
 | `Guard.distances` | `(q, others = []) -> Distances` |
 | `Guard.swept_capsules` | `(q_from, q_to) -> list[WorldCapsule]` |
 | `Guard.capsules_at` | `(q) -> list[WorldCapsule]` |
-| `Guard.self_pair_limit` | `(pair: int) -> float`: the least clearance that `clip` keeps for that self pair |
+| `Guard.self_pair_limit` | `(pair: int) -> float`: the clearance limit of that self pair (`clip` keeps the pair at it, or at the start clearance when that is lower) |
 | `ClipResult` | `q`, `fraction`, `bound_sides: list[str]`, `self_bound: bool`, `others_bound: list[int]`, `slid: bool`, `joint_limit: list[int]` (the joints that clip kept inside the joint range), `bound: bool` |
 | `ScaleResult` | `s: float`, `slowest: str \| None` (a side name, or `other:<index>`) |
 | `Distances` | `planes: list[PlaneDistance]`, `pairs: list[PairDistance]`, `others: list[OtherDistance]`; each row has its gradient |

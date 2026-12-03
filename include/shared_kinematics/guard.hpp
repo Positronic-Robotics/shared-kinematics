@@ -171,8 +171,8 @@ class Guard {
   // For each joint, the most that a plane distance changes per radian of that joint.
   const Eigen::VectorXd& plane_rate_bounds() const { return plane_rate_; }
 
-  // The least clearance that clip keeps for self pair `pair`: gripper_clearance for a gripper pair, else the
-  // clearance of the self-collision model.
+  // The clearance limit of self pair `pair`: gripper_clearance for a gripper pair, else the clearance of the
+  // self-collision model. clip keeps the pair at this limit, or at its clearance at q_from when that is lower.
   double self_pair_limit(int pair) const {
     require::index(pair, static_cast<int>(model_.self.pairs.size()), "the self pair index");
     return model_.self.pairs[pair].gripper ? params_.gripper_clearance : model_.self.clearance;
