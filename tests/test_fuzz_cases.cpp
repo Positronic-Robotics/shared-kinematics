@@ -1,7 +1,9 @@
 // Checks the oracles of the clip fuzz target (tests/fuzz) and replays its seeds and its named finds.
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -588,6 +590,95 @@ void o1_finds_a_target_past_the_urdf_limit_that_the_guard_model_widens() {
         "O1 takes a target past the URDF limit");
 }
 
+// The scene of a trial: the swept capsules of a second arm, then 40 capsules at random and, on some trials, capsules of
+// 1e300 m or capsules that are not finite.
+clip_fuzz::Scene capsule_scene(int trial, std::mt19937& rng) {
+  constexpr double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  clip_fuzz::Scene s;
+  Eigen::Isometry3d arm = Eigen::Isometry3d::Identity();
+  arm.translation() = Vector3d(0.8 * u(rng), 0.8 * u(rng), 0.0);
+  const VectorXd q_a = fr3::random_q(rng), q_b = q_a + 0.6 * VectorXd::Random(7);
+  s.others.push_back(Guard(clip_fuzz::rig_model(arm), {}, clip_fuzz::params_of(trial)).swept_capsules(q_a, q_b));
+  shared_kinematics::OtherBody loose;
+  for (int j = 0; j < 40; ++j) {
+    const Vector3d a(u(rng), u(rng), 0.6 + 0.6 * u(rng));
+    loose.push_back({a, a + 0.2 * Vector3d(u(rng), u(rng), u(rng)), 0.11 + 0.1 * u(rng)});
+  }
+  if (trial % 3 == 1) {
+    loose.push_back({Vector3d(5, 5, 5), Vector3d(5, 5, 6), 1e300});
+    loose.push_back({Vector3d(-5, 5, 5), Vector3d(-5, 5, 5), 0.5e300});
+  } else if (trial % 3 == 2) {
+    loose.push_back({Vector3d(nan, 0, 0), Vector3d(0, 0, 0), 0.1});
+    loose.push_back({Vector3d(0.5, 0, 0.5), Vector3d(0.5, 0, 0.6), inf});
+  }
+  s.others.push_back(loose);
+  return s;
+}
+
+// The least clearance of body b at the frames f to the capsules of `other`, over every capsule.
+double least_clearance(const std::vector<clip_fuzz::Frame>& f, const clip_fuzz::Part& b,
+                       const shared_kinematics::OtherBody& other) {
+  double least = std::numeric_limits<double>::infinity();
+  for (const shared_kinematics::WorldCapsule& w : other)
+    least = std::min(least, clip_fuzz::segment_distance(f[b.link].of(b.a), f[b.link].of(b.b), w.a, w.b) - b.radius -
+                                w.radius);
+  return least;
+}
+
+// O2 reads the capsules of another body through a bounding-sphere tree and starts from the capsule of the last value.
+// Along moves near swept capsules, capsules of 1e300 m and capsules that are not finite, each value is the least
+// clearance over every capsule, bit for bit.
+void o2_gives_the_least_clearance_over_every_capsule_of_another_body() {
+  const clip_fuzz::UrdfChain& urdf = clip_fuzz::franka_urdf();
+  const clip_fuzz::ArmShape& shape = clip_fuzz::fr3_shape();
+  const int bodies = static_cast<int>(shape.bodies.size());
+  std::mt19937 rng(5);
+  int compared = 0, deep = 0;
+  std::vector<clip_fuzz::Frame> f;
+  for (int trial = 0; trial < 12; ++trial) {
+    const clip_fuzz::Scene s = capsule_scene(trial, rng);
+    const clip_fuzz::Geometry geometry(urdf, shape, s);
+    const int first = geometry.count() - 2 * bodies;  // the checks of the other bodies come last, in body order
+    const VectorXd from = fr3::random_q(rng), to = fr3::random_q(rng);
+    for (int step = 0; step <= 50; ++step) {
+      const VectorXd q = from + (step / 50.0) * (to - from);
+      geometry.pose(q);
+      urdf.frames({}, q, f);
+      for (int k = first; k < geometry.count(); ++k) {
+        const int other = (k - first) / bodies;
+        check(geometry.name(k).rfind("other " + std::to_string(other) + " ", 0) == 0, "check " + geometry.name(k));
+        const double least = least_clearance(f, shape.bodies[(k - first) % bodies], s.others[other]);
+        const double v = geometry.value(k);
+        check(v == least, "trial " + std::to_string(trial) + ", " + geometry.name(k) + ": O2 reads " +
+                              std::to_string(v) + ", every capsule " + std::to_string(least));
+        ++compared;
+        deep += least < -1e200;
+      }
+    }
+  }
+  check(compared > 10000 && deep > 1000, "the test compares " + std::to_string(compared) + " values");
+}
+
+// Two second arms that sweep a move of 1e308 rad, so that most of their 1560 capsules are 1e304 to 1e306 m wide, and
+// a move of 6.6 rad inside 6 sides: the slowest input of a fuzz run. The bound keeps it far below the nightly fuzz
+// limit of one input, 30 s, and 120 s under ASan, where O2 runs about 30 times slower.
+void o2_checks_the_slowest_fuzz_input_in_under_2_s() {
+  const std::string hex =
+      "b13b131300b10000003b1300000000ff2d8000000013b10a85000a0a0a0a0a05050505050505050505050505050000000000"
+      "0000140505050505050505050505050585000a0a0a0a0a0505050505050505050505050505057a0505000505050505050005"
+      "05050505050505050a0a290a0a0a0a0a0a0a0a0a0a0a000a0a0a0af6f80a0a0a000000fd00696e6b3400000a0a0a0a0a0a00"
+      "0000000000ff0000137d23";
+  std::vector<std::uint8_t> bytes;
+  for (std::size_t i = 0; i < hex.size(); i += 2)
+    bytes.push_back(static_cast<std::uint8_t>(std::stoi(hex.substr(i, 2), nullptr, 16)));
+  const std::clock_t start = std::clock();
+  const auto findings = clip_fuzz::run(clip_fuzz::decode(bytes.data(), bytes.size()));
+  const double seconds = static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
+  check(findings.empty(), "the input gives" + listed(findings));
+  check(seconds < 2.0, "clip and O2 take " + std::to_string(seconds) + " s");
+}
+
 }  // namespace
 
 int main() {
@@ -623,6 +714,9 @@ int main() {
       {"o2_finds_second_arm_capsules_that_are_too_thin", o2_finds_second_arm_capsules_that_are_too_thin},
       {"o2_finds_second_arm_capsules_that_do_not_grow_between_samples",
        o2_finds_second_arm_capsules_that_do_not_grow_between_samples},
+      {"o2_gives_the_least_clearance_over_every_capsule_of_another_body",
+       o2_gives_the_least_clearance_over_every_capsule_of_another_body},
+      {"o2_checks_the_slowest_fuzz_input_in_under_2_s", o2_checks_the_slowest_fuzz_input_in_under_2_s},
   };
   int failed = 0;
   for (const auto& [name, test] : tests) {
