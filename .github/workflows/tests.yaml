@@ -64,10 +64,8 @@ jobs:
             tests/bench_guard.cpp -o bench_guard
           ./bench_guard
 
-  # libFuzzer needs clang. Each target (T1 clip, T2 scale) runs for 90 s on 4 workers: once under ASan and UBSan,
-  # and once with no sanitizer, which runs 10 to 30 times more inputs. The plain job starts from the seeds, the
-  # committed corpus and the corpus that the nightly run caches on main. The ASan job starts from the seeds and
-  # SAMPLE inputs of those corpora at random: it loads each start input before it fuzzes. It saves no cache.
+  # libFuzzer needs clang. Each target (T1 clip, T2 scale) runs for 90 s on 4 workers, under ASan and UBSan and
+  # with no sanitizer. It saves no cache: only main grows the cached corpus.
   fuzz:
     strategy:
       fail-fast: false
@@ -97,8 +95,9 @@ jobs:
           key: ${{ matrix.target }}-corpus-${{ github.sha }}
           restore-keys: ${{ matrix.target }}-corpus-
 
-      # A cache restores only into the path that it was saved from: the nightly run saves `cached-corpus`. One clip
-      # input takes at most about 0.5 s at -O2 and 4 s under ASan.
+      # A cache restores only into the path that it was saved from: the nightly run saves `cached-corpus`.
+      # The fuzzer runs each start input first, and one clip input takes up to 4 s under ASan (0.5 s at -O2). So the
+      # ASan job starts from the seeds and SAMPLE corpus inputs at random, and the plain job from the full corpus.
       - name: Fuzz the target for 90 s
         shell: bash
         env:
