@@ -73,7 +73,7 @@ jobs:
 
       # A cache restores only into the path that it was saved from, so each job and each run uses `cached-corpus`.
       # libFuzzer adds each new input to the first directory only. Fork mode goes on after a finding, so one run
-      # can find more than one defect. One clip input takes at most about 0.5 s at -O2 and 4 s under ASan. Both
+      # can find more than one defect. One clip input takes at most about 0.6 s at -O2 and 11 s under ASan. Both
       # targets read the seeds of make_seeds.
       - name: Fuzz the target
         shell: bash
