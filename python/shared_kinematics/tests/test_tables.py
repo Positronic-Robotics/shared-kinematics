@@ -118,3 +118,57 @@ def test_the_fr3_self_collision_table_is_the_franka_description_model():
 def test_only_the_fixed_base_link_of_the_fr3_stays_out_of_the_box_checks():
     table = sk.arm_table('fr3')
     assert {c.link for c in table.capsules if not c.in_planes} == {'link0'}
+
+
+YAM_URDF = (REPO / 'data' / 'yam.urdf').read_text()
+YAM_PARK = np.zeros(6)
+YAM_START = np.array([0.0, 1.047, 1.047, 0.0, 0.0, 0.0])
+
+
+@pytest.mark.parametrize('link', ['base', 'link1', 'link2', 'link3', 'link4', 'link5'])
+def test_the_yam_capsules_of_each_link_cover_its_mesh(link):
+    capsules = [c for c in sk.arm_table('yam').capsules if c.link == link]
+    assert capsules
+    xyz, rpy = fit_tool().YAM_LINKS[link]
+    mesh = trimesh.load(MESHES / 'yam' / f'{link}.stl')
+    pose = fit_tool().transform(xyz, rpy)
+    points = surface(mesh, seed=7) @ pose[:3, :3].T + pose[:3, 3]
+    assert outside(points, capsules).max() <= 0.0
+
+
+@pytest.mark.parametrize('opening', [0.0, 0.01, 0.0237, 0.04, 0.0475])
+def test_the_linear_4310_capsules_cover_its_meshes_over_the_finger_slide(opening):
+    tool = fit_tool()
+    table = sk.gripper_table('linear_4310')
+    body = [c for c in table.capsules if c.role == 'rigid']
+    housing = trimesh.load(MESHES / 'linear_4310' / 'gripper.stl')
+    pose = tool.transform(*tool.LINEAR_4310_HOUSING)
+    assert outside(surface(housing, seed=3) @ pose[:3, :3].T + pose[:3, 3], body).max() <= 0.0
+    for side in ('left', 'right'):
+        finger = [c for c in table.capsules if c.name == f'{side}_finger']
+        assert [c.role for c in finger] == ['pad']
+        assert outside(tool.linear_4310_finger(side, opening), finger).max() <= 0.0
+
+
+def test_only_the_fixed_base_of_the_yam_stays_out_of_the_box_checks():
+    assert {c.link for c in sk.arm_table('yam').capsules if not c.in_planes} == {'base'}
+
+
+@pytest.mark.parametrize('pose', [YAM_PARK, YAM_START])
+def test_each_yam_self_pair_keeps_its_clearance_at_the_park_and_the_start_pose(pose):
+    """Else the self check stops the park, or the move to the start pose."""
+    model = sk.load_arm(YAM_URDF, sk.arm_table('yam'), sk.gripper_table('linear_4310'), gripper_self_pairs=True)
+    guard = sk.guard(model)
+    names = [pair.name for pair in model.self_collision.pairs]
+    assert set(names) == {'base-link3', 'base-link4', 'base-link5', 'link1-link5'} | {
+        f'{link}-gripper' for link in ('base', 'link1', 'link2', 'link3')
+    }
+    for index, row in enumerate(guard.distances(pose).pairs):
+        assert row.clearance > guard.self_pair_limit(index), names[index]
+
+
+def test_a_yam_move_from_the_start_pose_to_the_park_pose_is_not_cut():
+    model = sk.load_arm(YAM_URDF, sk.arm_table('yam'), sk.gripper_table('linear_4310'), gripper_self_pairs=True)
+    result = sk.guard(model).clip(YAM_START, YAM_PARK)
+    assert not result.bound
+    np.testing.assert_array_equal(result.q, YAM_PARK)
