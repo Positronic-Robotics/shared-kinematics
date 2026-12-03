@@ -84,7 +84,7 @@ jobs:
           ./fuzz_clip -fork=4 -ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1 \
             -max_total_time=$((FUZZ_MINUTES * 60)) -max_len=2048 -timeout=${{ matrix.timeout }} -rss_limit_mb=2048 \
             -artifact_prefix=artifacts/ cached-corpus "${committed[@]}" seeds 2> fuzz.log || status=$?
-          # A slow-unit-* input is slow, not wrong: it is uploaded, but it does not fail the run.
+          # A slow-unit-* input is uploaded and does not fail the run.
           findings=$(find artifacts -type f ! -name 'slow-unit-*' | wc -l)
           {
             echo "### fuzz (${{ matrix.name }})"
