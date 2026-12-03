@@ -1,6 +1,5 @@
 // The oracles of the clip fuzz target. O1 checks the result with no geometry. O2 walks the committed move densely
-// with its own FK and its own segment distance. O2 reads its arm model from franka_description
-// (data/franka_description) and a hand-checked table, not from the core.
+// with its own FK, segment distance and arm model (fr3_shape).
 #pragma once
 
 #include <algorithm>

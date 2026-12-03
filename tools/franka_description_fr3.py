@@ -1,7 +1,7 @@
 """Write the FR3 self-collision files of franka_description that the clip fuzz oracle O2 reads.
 
-O2 takes its arm model from these files, not from the core. Run it again when franka_description changes, then
-review and commit the two files and the commit in data/franka_description/NOTICE:
+Run it again when franka_description changes, then review and commit the two files and the commit in
+data/franka_description/NOTICE:
 
     git clone https://github.com/frankaemika/franka_description /tmp/franka_description
     uv run --with xacro python tools/franka_description_fr3.py /tmp/franka_description
