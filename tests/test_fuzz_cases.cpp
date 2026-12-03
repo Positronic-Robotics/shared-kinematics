@@ -1,6 +1,7 @@
 // Checks the oracles of the clip fuzz target (tests/fuzz) and replays its seeds and its named finds.
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <ctime>
@@ -659,7 +660,9 @@ void o2_gives_the_least_clearance_over_every_capsule_of_another_body() {
         check(geometry.name(k).rfind("other " + std::to_string(other) + " ", 0) == 0, "check " + geometry.name(k));
         const double least = least_clearance(f, shape.bodies[(k - first) % bodies], s.others[other]);
         const double v = geometry.value(k);
-        const bool near = v == least || std::abs(v - least) <= 1e-12 * (1 + std::abs(least));
+        // A clearance that is not finite must match exactly: the tolerance of an infinite clearance is infinite.
+        const bool near = v == least || (std::isfinite(v) && std::isfinite(least) &&
+                                         std::abs(v - least) <= 1e-12 * (1 + std::abs(least)));
         check(near, "trial " + std::to_string(trial) + ", " + geometry.name(k) + ": O2 reads " + exact(v) +
                         ", every capsule " + exact(least));
         ++compared;
