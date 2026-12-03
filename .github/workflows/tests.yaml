@@ -43,14 +43,21 @@ jobs:
             -DSK_FUZZ_URDF="\"$PWD/data/fr3.urdf\"" tests/test_fuzz_cases.cpp -o test_fuzz_cases
           ./test_fuzz_cases
 
+      - name: Replay the committed corpus of the clip fuzz target
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            -DSK_FUZZ_URDF="\"$PWD/data/fr3.urdf\"" tests/fuzz/fuzz_clip.cpp tests/fuzz/replay_main.cpp -o replay_clip
+          ./replay_clip tests/fuzz/corpus/clip/*
+
       - name: Time clip and speed_scale
         run: |
           g++ -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
             tests/bench_guard.cpp -o bench_guard
           ./bench_guard
 
-  # libFuzzer needs clang. The target T1 runs clip from the seed corpus for 90 s on 4 workers: once under ASan and
-  # UBSan, and once with no sanitizer, which runs the oracles about 20 times faster.
+  # libFuzzer needs clang. The target T1 runs clip for 90 s on 4 workers: once under ASan and UBSan, and once with no
+  # sanitizer, which runs the oracles about 20 times faster. It starts from the corpus that the nightly run caches on
+  # main, the committed corpus and the seeds. It saves no cache: only main grows the cached corpus.
   fuzz:
     strategy:
       fail-fast: false
@@ -72,13 +79,26 @@ jobs:
           clang++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
             tests/fuzz/make_seeds.cpp -o make_seeds
 
+      - name: Restore the cached corpus
+        uses: actions/cache/restore@v4
+        with:
+          path: cached-corpus
+          key: clip-corpus-${{ github.sha }}
+          restore-keys: clip-corpus-
+
+      # A cache restores only into the path that it was saved from: the nightly run saves `cached-corpus`. O2 takes
+      # up to 3 s on one input at -O2 and about 10 times more under ASan, so the ASan job allows 120 s per input.
       - name: Fuzz clip for 90 s
         shell: bash
+        env:
+          FUZZ_TIMEOUT: ${{ contains(matrix.sanitize, 'address') && 120 || 30 }}
         run: |
-          mkdir -p corpus artifacts
-          ./make_seeds corpus
-          ./fuzz_clip -fork=4 -max_total_time=90 -max_len=2048 -timeout=30 -rss_limit_mb=2048 \
-            -artifact_prefix=artifacts/ corpus 2> fuzz.log || { tail -n 60 fuzz.log; exit 1; }
+          mkdir -p cached-corpus seeds artifacts
+          ./make_seeds seeds
+          echo "start corpus: $(ls cached-corpus | wc -l) cached, $(ls tests/fuzz/corpus/clip | wc -l) committed"
+          ./fuzz_clip -fork=4 -max_total_time=90 -max_len=2048 -timeout=$FUZZ_TIMEOUT \
+            -rss_limit_mb=2048 -artifact_prefix=artifacts/ cached-corpus tests/fuzz/corpus/clip seeds 2> fuzz.log \
+            || { tail -n 60 fuzz.log; exit 1; }
           { grep -E '^known' fuzz.log || true; } | sort -u
           { grep -E '^#[0-9]+: cov' fuzz.log || true; } | tail -n 1
           tail -n 2 fuzz.log
