@@ -262,17 +262,18 @@ struct Part {
   bool in_planes = true;  // false for a part that no joint moves
 };
 
-// Two groups of self capsules that keep the self clearance.
+// Two groups of self capsules that keep a clearance.
 struct PartPair {
   std::string name;
   std::vector<int> a, b;
+  double clearance = 0.0;  // m
+  bool gripper = false;    // the pair keeps GuardParams::gripper_clearance in place of `clearance`
 };
 
-// The arm model of O2: the self capsules, the self pairs and their least clearance, and the bounded bodies.
+// The arm model of O2: the self capsules (each named by its group), the self pairs, and the bounded bodies.
 struct ArmShape {
   std::vector<Part> self;
   std::vector<PartPair> pairs;
-  double clearance = 0.0;
   std::vector<Part> bodies;
 };
 
@@ -283,6 +284,8 @@ inline constexpr double kSelfClearance = 0.09;
 // The gripper of the C++ test model on the flange link8: a rigid capsule on the flange z axis from 0.01 m to 0.11 m,
 // 0.045 m in radius, and the pad point 0.155 m out, where the closed pads of a 2F-85 meet.
 inline constexpr const char* kFlange = "link8";
+// The gripper joins the self pairs as this group, as load_arm(..., gripper_self_pairs=True) does on a rig.
+inline constexpr const char* kGripperGroup = "gripper";
 inline constexpr double kGripperFrom = 0.01, kGripperTo = 0.11, kGripperRadius = 0.045, kPadPoint = 0.155;
 }  // namespace fr3_table
 
@@ -321,44 +324,71 @@ inline std::vector<Part> sc_capsules(const UrdfChain& urdf, const std::string& x
   return out;
 }
 
-// The self pairs of an SRDF: each pair of capsule groups that no disable_collisions row names.
-inline std::vector<PartPair> srdf_pairs(const std::vector<Part>& capsules, const std::string& srdf) {
-  std::set<std::pair<std::string, std::string>> skipped;
+// The link pairs that the disable_collisions rows of an SRDF name, each in name order.
+inline std::set<std::pair<std::string, std::string>> srdf_skipped(const std::string& srdf) {
+  std::set<std::pair<std::string, std::string>> out;
   for (const std::string& row : elements(without_comments(srdf), "disable_collisions")) {
     const std::string a = attribute(row, "disable_collisions", "link1"), b = attribute(row, "disable_collisions", "link2");
-    skipped.insert({std::min(a, b), std::max(a, b)});
+    out.insert({std::min(a, b), std::max(a, b)});
   }
+  return out;
+}
+
+// Every pair of self groups with two or more joints between them, each checked on its own. A pair with the gripper
+// keeps the gripper clearance. An arm pair that the SRDF does not skip keeps `clearance`; any other arm pair keeps 0,
+// so its capsules may not meet.
+inline std::vector<PartPair> every_pair(const UrdfChain& urdf, const std::vector<Part>& parts,
+                                        const std::set<std::pair<std::string, std::string>>& skipped,
+                                        double clearance) {
   std::vector<std::string> groups;
-  for (const Part& p : capsules)
-    if (std::find(groups.begin(), groups.end(), p.name) == groups.end()) groups.push_back(p.name);
+  std::vector<int> link;
+  for (const Part& p : parts)
+    if (std::find(groups.begin(), groups.end(), p.name) == groups.end()) groups.push_back(p.name), link.push_back(p.link);
+  const auto joints_between = [&](int a, int b) {
+    const auto &x = urdf.moving()[a], &y = urdf.moving()[b];
+    int n = 0;
+    for (int j : x) n += std::find(y.begin(), y.end(), j) == y.end();
+    for (int j : y) n += std::find(x.begin(), x.end(), j) == x.end();
+    return n;
+  };
   std::vector<PartPair> out;
   for (std::size_t i = 0; i < groups.size(); ++i)
     for (std::size_t j = i + 1; j < groups.size(); ++j) {
-      if (skipped.count({std::min(groups[i], groups[j]), std::max(groups[i], groups[j])})) continue;
-      PartPair pair{groups[i] + "-" + groups[j], {}, {}};
-      for (int k = 0; k < static_cast<int>(capsules.size()); ++k) {
-        if (capsules[k].name == groups[i]) pair.a.push_back(k);
-        if (capsules[k].name == groups[j]) pair.b.push_back(k);
+      if (joints_between(link[i], link[j]) < 2) continue;
+      PartPair pair{groups[i] + "-" + groups[j], {}, {}, 0.0, false};
+      if (groups[i] == fr3_table::kGripperGroup || groups[j] == fr3_table::kGripperGroup)
+        pair.gripper = true;
+      else if (!skipped.count({std::min(groups[i], groups[j]), std::max(groups[i], groups[j])}))
+        pair.clearance = clearance;
+      for (int k = 0; k < static_cast<int>(parts.size()); ++k) {
+        if (parts[k].name == groups[i]) pair.a.push_back(k);
+        if (parts[k].name == groups[j]) pair.b.push_back(k);
       }
       out.push_back(pair);
     }
   return out;
 }
 
-// The FR3 model of O2: the capsules of the franka_description <link>_sc links, the pairs of its SRDF, and the
-// table above. The bodies are the self capsules and the gripper of the table, as the C++ test model has them.
+// The FR3 model of O2: the capsules of the franka_description <link>_sc links, the skipped pairs of its SRDF, and the
+// table above. The bodies are the self capsules and the gripper of the table, as the C++ test model has them. The
+// gripper also joins the self pairs.
 inline ArmShape fr3_shape(const UrdfChain& urdf, const std::string& urdf_xml, const std::string& srdf_xml) {
   using namespace fr3_table;
   ArmShape out;
   out.self = sc_capsules(urdf, without_comments(urdf_xml));
-  out.pairs = srdf_pairs(out.self, srdf_xml);
-  out.clearance = kSelfClearance;
   out.bodies = out.self;
   const int flange = urdf.index_of(kFlange);
   if (flange < 0) throw std::runtime_error(std::string("the chain has no link ") + kFlange);
-  out.bodies.push_back({"gripper", flange, kGripperFrom * Vector3d::UnitZ(), kGripperTo * Vector3d::UnitZ(),
-                        kGripperRadius, false, true});
-  out.bodies.push_back({"pads", flange, kPadPoint * Vector3d::UnitZ(), kPadPoint * Vector3d::UnitZ(), 0.0, true, true});
+  const Part gripper{"gripper", flange, kGripperFrom * Vector3d::UnitZ(), kGripperTo * Vector3d::UnitZ(),
+                     kGripperRadius, false, true};
+  const Part pads{"pads", flange, kPadPoint * Vector3d::UnitZ(), kPadPoint * Vector3d::UnitZ(), 0.0, true, true};
+  out.bodies.push_back(gripper);
+  out.bodies.push_back(pads);
+  for (Part part : {gripper, pads}) {
+    part.name = kGripperGroup;
+    out.self.push_back(part);
+  }
+  out.pairs = every_pair(urdf, out.self, srdf_skipped(srdf_xml), kSelfClearance);
   return out;
 }
 
@@ -413,7 +443,7 @@ class Geometry {
       return End{p.link, p.a, p.b, p.radius, urdf.reach(p.link, std::max(p.a.norm(), p.b.norm()))};
     };
     for (const PartPair& pair : shape.pairs) {
-      Check k{kSelf, shape.clearance, {}, {}, -1};
+      Check k{kSelf, pair.gripper ? scene.params.gripper_clearance : pair.clearance, {}, {}, -1, "self " + pair.name};
       for (int i : pair.a) k.a.push_back(end_of(shape.self[i]));
       for (int j : pair.b) k.b.push_back(end_of(shape.self[j]));
       checks_.push_back(k);
@@ -424,7 +454,7 @@ class Geometry {
       for (const Part& b : shape.bodies) {
         if (!b.in_planes) continue;
         const double limit = -(b.pad ? p.pad_allowance : p.rigid_allowance);
-        checks_.push_back({kPlane, limit, {end_of(b)}, {}, static_cast<int>(planes_.size()) - 1});
+        checks_.push_back({kPlane, limit, {end_of(b)}, {}, static_cast<int>(planes_.size()) - 1, p.name + " " + b.name});
       }
     }
     for (const OtherBody& other : scene.others) {
@@ -433,12 +463,15 @@ class Geometry {
         balls.push_back({w.a, w.b, w.radius, 0.5 * (w.a + w.b), 0.5 * (w.b - w.a).stableNorm() + w.radius});
       others_.push_back(balls);
       for (const Part& b : shape.bodies)
-        checks_.push_back({kOther, scene.params.other_clearance, {end_of(b)}, {}, static_cast<int>(others_.size()) - 1});
+        checks_.push_back({kOther, scene.params.other_clearance, {end_of(b)}, {}, static_cast<int>(others_.size()) - 1,
+                           "other " + std::to_string(others_.size() - 1) + " " + b.name});
     }
   }
 
   int count() const { return static_cast<int>(checks_.size()); }
   double limit(int k) const { return checks_[k].limit; }
+  // "self <pair>", "<side> <body>" or "other <index> <body>".
+  const std::string& name(int k) const { return checks_[k].name; }
 
   // The most that check k changes per unit of the move fraction on the move dq: on each side, the fastest point.
   double rate(int k, const VectorXd& dq) const {
@@ -495,6 +528,7 @@ class Geometry {
     double limit;
     std::vector<End> a, b;  // b is empty for a plane or another body
     int index;              // the plane or the other body
+    std::string name;
   };
   struct Ball {
     Vector3d a, b;
@@ -527,6 +561,7 @@ struct Sweep {
   double worst = std::numeric_limits<double>::infinity();      // the least value - floor over the samples
   double worst_at = 0.0;                                       // the move fraction of that sample
   double certified = std::numeric_limits<double>::infinity();  // a lower bound of value - floor on the whole move
+  std::vector<double> least, least_at;                         // per check: the least value - floor, and where
 };
 
 // Walks the straight move from q_from to q_to and reads each check again after its sample_step.
@@ -537,6 +572,8 @@ Sweep sweep(const Checks& g, const VectorXd& q_from, const VectorXd& q_to, doubl
   if (n == 0) return out;
   const VectorXd dq = q_to - q_from;
   std::vector<double> floors(n), rates(n), next(n, 0.0);
+  out.least.assign(n, std::numeric_limits<double>::infinity());
+  out.least_at.assign(n, 0.0);
   g.pose(q_from);
   for (int k = 0; k < n; ++k) {
     floors[k] = std::min(g.value(k), g.limit(k));
@@ -554,6 +591,10 @@ Sweep sweep(const Checks& g, const VectorXd& q_from, const VectorXd& q_to, doubl
         return out;
       }
       const double margin = v - floors[k];
+      if (margin < out.least[k]) {
+        out.least[k] = margin;
+        out.least_at[k] = s;
+      }
       if (margin < out.worst) {
         out.worst = margin;
         out.worst_at = s;
@@ -658,6 +699,9 @@ inline std::string text(const VectorXd& q) {
 // The core may read a check up to this much higher than the oracle: the #32 parallel test of the FR3 pairs.
 inline constexpr double kSlack = 1e-4;
 
+// The O2 checks that a named case in tests/test_fuzz_cases.cpp records as a known defect.
+inline const std::vector<std::string> kKnownChecks = {"self link1-link3", "self link5-link7"};
+
 // O1 and O2 on one clip result.
 inline std::vector<Finding> check(const Guard& guard, const Scene& s, const ClipResult& r) {
   std::vector<Finding> out;
@@ -704,11 +748,13 @@ inline std::vector<Finding> check(const Guard& guard, const Scene& s, const Clip
     return out;
   }
   const double deepest = -s.params.path_tolerance - kSlack;
-  if (committed.worst < deepest) {
+  for (int k = 0; k < geometry.count(); ++k) {
+    if (!(committed.least[k] < deepest)) continue;
     std::ostringstream what;
-    what << "the committed move goes " << -committed.worst * 1e3 << " mm below a floor at fraction "
-         << committed.worst_at;
-    out.push_back({Oracle::kO2, what.str()});
+    what << geometry.name(k) << ": the committed move goes " << -committed.least[k] * 1e3
+         << " mm below a floor at fraction " << committed.least_at[k];
+    const bool known = std::find(kKnownChecks.begin(), kKnownChecks.end(), geometry.name(k)) != kKnownChecks.end();
+    out.push_back({Oracle::kO2, what.str(), known});
   }
   // Every check stays above its floor on the committed move, so a walk of clip on any part of it cannot stop.
   if (committed.certified > kSlack) {
@@ -741,7 +787,7 @@ inline std::vector<Finding> run(const Case& c) {
   std::optional<Guard> guard;
   try {
     s = scene_of(c);
-    guard.emplace(fr3::model(s.base_pose), s.planes, s.params);
+    guard.emplace(rig_model(s.base_pose), s.planes, s.params);
   } catch (const std::invalid_argument&) {
     return {};
   }
