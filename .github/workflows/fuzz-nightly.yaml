@@ -78,17 +78,19 @@ jobs:
           ./fuzz_clip -fork=4 -ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1 \
             -max_total_time=$((FUZZ_MINUTES * 60)) -max_len=2048 -timeout=30 -rss_limit_mb=2048 \
             -artifact_prefix=artifacts/ corpus "${committed[@]}" seeds 2> fuzz.log || status=$?
+          # A slow-unit-* input is slow, not wrong: it is uploaded, but it does not fail the run.
+          findings=$(find artifacts -type f ! -name 'slow-unit-*' | wc -l)
           {
             echo "### fuzz (${{ matrix.name }})"
             echo '```'
             { grep -E '^#[0-9]+: cov' fuzz.log || true; } | tail -n 1
             echo "end corpus: $(ls corpus | wc -l) inputs, $(du -sh corpus | cut -f1)"
-            echo "findings: $(ls artifacts | wc -l)"
+            echo "findings: $findings, slow inputs: $(find artifacts -type f -name 'slow-unit-*' | wc -l)"
             echo "exit status: $status"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
           tail -n 40 fuzz.log
-          if [ "$(ls artifacts | wc -l)" -gt 0 ] || [ "$status" -ne 0 ]; then
+          if [ "$findings" -gt 0 ] || [ "$status" -ne 0 ]; then
             ls -l artifacts
             exit 1
           fi
@@ -101,9 +103,10 @@ jobs:
           retention-days: 7
 
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: ${{ !cancelled() }}
         with:
           name: clip-findings-${{ matrix.name }}
+          if-no-files-found: ignore
           path: |
             artifacts/
             fuzz.log
