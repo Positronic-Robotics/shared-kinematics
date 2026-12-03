@@ -187,7 +187,7 @@ gripper from a hand-checked table in `tests/fuzz/oracle.hpp`. O2 checks every pa
 on its own: a pair that the SRDF does not skip keeps 0.09 m, a pair with the gripper keeps `gripper_clearance`, and a
 skipped pair keeps 0 from a start inside the joint limits. The target runs the test model with the gripper self pairs on, as a rig runs it. For a second arm, O2 places that arm with its own FK
 along its move, at most 1 mm of travel apart, and checks that one capsule of `swept_capsules` holds each body at each
-sample. The input picks one of four parameter sets, and can set `joint_limit_margin`, `gripper_clearance`,
+sample. It skips a sample only where a bound on the travel shows that each body stays in the capsule that held it. The input picks one of four parameter sets, and can set `joint_limit_margin`, `gripper_clearance`,
 `approach_gain` and `touch_speed` on top, valid or not. The check P1 asks the guard to take each valid set and to
 refuse each other one with `std::invalid_argument`. The PR job runs the target for 90 s. A local build needs clang:
 

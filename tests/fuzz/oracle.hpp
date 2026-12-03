@@ -648,38 +648,75 @@ struct Cover {
   std::string body;
 };
 
+// The later samples at which a capsule surely still holds a body that reaches `held` out of it now; each sample moves a
+// point of the body at most `travel`. Half of the tolerance and half of the room absorb rounding.
+inline int samples_held(double held, double travel, int steps) {
+  const double room = 0.5 * kCoverTolerance - held;
+  if (!(room > 0)) return 0;
+  if (!(travel > 0)) return steps;
+  return static_cast<int>(std::min(0.5 * room / travel, static_cast<double>(steps)));
+}
+
+// Lowers `least` to the least excess of [a, b] grown by `radius` over the capsules [from, to), and sets `holder` to
+// that capsule. Stops once `least` is at most `enough`.
+inline void find_holder(const Vector3d& a, const Vector3d& b, double radius, const OtherBody& capsules,
+                        std::size_t from, std::size_t to, double enough, double& least, std::size_t& holder) {
+  for (std::size_t j = from; j < to && least > enough; ++j) {
+    const double e = outside(a, b, radius, capsules[j]);
+    if (e < least) {
+      least = e;
+      holder = j;
+    }
+  }
+}
+
+// A body whose holder is known to hold it for fewer samples than this looks for a roomier holder.
+inline constexpr int kShortHold = 64;
+// The swept capsules come in move order, so cover looks for a roomier holder this many list places either side.
+inline constexpr int kNearHolders = 16;
+
 // How far the bodies of the second arm reach out of `capsules` over the arm's move, from the O2 FK and model: at each
-// sample, each body must lie in one capsule.
+// sample, each body must lie in one capsule. Cover skips each sample at which samples_held shows that every body stays
+// in its holder; a body that no capsule holds is never skipped, so the result is that of a check of every sample.
 inline Cover cover(const UrdfChain& urdf, const ArmShape& shape, const ArmMove& move, const OtherBody& capsules) {
+  constexpr double kNone = std::numeric_limits<double>::infinity();
   Cover out;
   const VectorXd dq = move.q_b - move.q_a;
   if (!dq.allFinite()) return out;
+  std::vector<VectorXd> reach;
   double longest = 0.0;
-  for (const Part& b : shape.bodies)
-    longest = std::max(longest, urdf.reach(b.link, std::max(b.a.norm(), b.b.norm())).dot(dq.cwiseAbs()));
+  for (const Part& b : shape.bodies) {
+    reach.push_back(urdf.reach(b.link, std::max(b.a.norm(), b.b.norm())));
+    longest = std::max(longest, reach.back().dot(dq.cwiseAbs()));
+  }
   const int steps = static_cast<int>(std::clamp(std::ceil(longest / kArmSpacing), 1.0, kMostArmSamples));
+  std::vector<double> travel;  // per body, the most that a point moves from one sample to the next
+  for (const VectorXd& r : reach) travel.push_back(r.dot(dq.cwiseAbs() / steps));
   const Frame base{move.base_pose.linear(), move.base_pose.translation()};
   std::vector<int> links;
   for (const Part& b : shape.bodies) links.push_back(b.link);
   const std::vector<bool> moved = urdf.with_parents(links);
   std::vector<Frame> f;
   std::vector<std::size_t> holder(shape.bodies.size(), 0);  // the capsule that held each body at its last sample
-  for (int k = 0; k <= steps; ++k) {
+  std::vector<int> due(shape.bodies.size(), 0);            // per body, the first sample that its holder may not hold
+  for (int k = 0; k <= steps; k = *std::min_element(due.begin(), due.end())) {
     const double s = static_cast<double>(k) / steps;
     urdf.frames(base, move.q_a + s * dq, f, &moved);
     for (std::size_t i = 0; i < shape.bodies.size(); ++i) {
       const Part& b = shape.bodies[i];
       const Vector3d p0 = f[b.link].of(b.a), p1 = f[b.link].of(b.b);
-      if (holder[i] < capsules.size() && outside(p0, p1, b.radius, capsules[holder[i]]) <= kCoverTolerance) continue;
-      double least = std::numeric_limits<double>::infinity();
-      for (std::size_t j = 0; j < capsules.size() && least > kCoverTolerance; ++j) {
-        const double e = outside(p0, p1, b.radius, capsules[j]);
-        if (e < least) {
-          least = e;
-          holder[i] = j;
-        }
+      double held = holder[i] < capsules.size() ? outside(p0, p1, b.radius, capsules[holder[i]]) : kNone;
+      if (!(held <= kCoverTolerance)) {
+        held = kNone;
+        find_holder(p0, p1, b.radius, capsules, 0, capsules.size(), kCoverTolerance, held, holder[i]);
+        if (held > out.excess) out = {held, s, b.name};
       }
-      if (least > out.excess) out = {least, s, b.name};
+      if (held <= kCoverTolerance && due[i] <= k && samples_held(held, travel[i], steps) < kShortHold) {
+        const std::size_t last = holder[i], near = kNearHolders;
+        find_holder(p0, p1, b.radius, capsules, last > near ? last - near : 0, std::min(capsules.size(), last + near + 1),
+                    -kNone, held, holder[i]);
+      }
+      due[i] = std::max(due[i], k + 1 + samples_held(held, travel[i], steps));
     }
   }
   return out;
