@@ -190,11 +190,21 @@ class UrdfChain {
     return it == links_.end() ? -1 : static_cast<int>(it - links_.begin());
   }
 
-  // The rig-frame frame of each link, in link order.
-  void frames(const Frame& base, const VectorXd& q, std::vector<Frame>& out) const {
+  // Each link of `links` and the links above it.
+  std::vector<bool> with_parents(const std::vector<int>& links) const {
+    std::vector<bool> out(links_.size(), false);
+    for (int l : links)
+      for (; l >= 0 && !out[l]; l = joints_[l].parent) out[l] = true;
+    return out;
+  }
+
+  // The rig-frame frame of each link, in link order. With `only`, the other frames keep their old value.
+  void frames(const Frame& base, const VectorXd& q, std::vector<Frame>& out,
+              const std::vector<bool>* only = nullptr) const {
     out.resize(links_.size());
     out[0] = base;
     for (std::size_t i = 1; i < links_.size(); ++i) {
+      if (only && !(*only)[i]) continue;
       const Joint& j = joints_[i];
       Frame f = out[j.parent].then(j.origin);
       if (j.revolute >= 0) f.r = f.r * rodrigues(j.axis, q(j.revolute));
@@ -395,6 +405,10 @@ class Geometry {
   Geometry(const UrdfChain& urdf, const ArmShape& shape, const Scene& scene) : urdf_(urdf) {
     base_.r = scene.base_pose.linear();
     base_.t = scene.base_pose.translation();
+    std::vector<int> links;
+    for (const Part& p : shape.self) links.push_back(p.link);
+    for (const Part& p : shape.bodies) links.push_back(p.link);
+    moved_ = urdf.with_parents(links);
     const auto end_of = [&](const Part& p) {
       return End{p.link, p.a, p.b, p.radius, urdf.reach(p.link, std::max(p.a.norm(), p.b.norm()))};
     };
@@ -436,7 +450,7 @@ class Geometry {
     return fastest(checks_[k].a) + fastest(checks_[k].b);
   }
 
-  void pose(const VectorXd& q) const { urdf_.frames(base_, q, frames_); }
+  void pose(const VectorXd& q) const { urdf_.frames(base_, q, frames_, &moved_); }
 
   // The value of check k at the last pose.
   double value(int k) const {
@@ -490,6 +504,7 @@ class Geometry {
   };
 
   const UrdfChain& urdf_;
+  std::vector<bool> moved_;  // the links whose frames the checks read, and their parents
   Frame base_;
   std::vector<std::pair<Vector3d, double>> planes_;
   std::vector<std::vector<Ball>> others_;
@@ -553,6 +568,70 @@ Sweep sweep(const Checks& g, const VectorXd& q_from, const VectorXd& q_to, doubl
   return out;
 }
 
+// ---- The swept move of a second arm ------------------------------------------------------------------------
+
+// O2 places the second arm at samples of its move where no point moves farther than this between two samples, m.
+inline constexpr double kArmSpacing = 0.001;
+// A longer move gets fewer samples than its spacing asks: each sample check stays sound, only sparser.
+inline constexpr double kMostArmSamples = 100000;
+// A body of the second arm may reach this far out of the swept capsules, m: rounding.
+inline constexpr double kCoverTolerance = 1e-9;
+
+// How far a capsule [a, b] grown by `radius` reaches out of capsule w; 0 or less when w holds it. The distance to a
+// segment is convex, so the farthest point of [a, b] from w is an end.
+inline double outside(const Vector3d& a, const Vector3d& b, double radius, const WorldCapsule& w) {
+  const auto to_segment = [&](const Vector3d& p) {
+    const Vector3d ab = w.b - w.a;
+    const double len2 = ab.squaredNorm();
+    const double t = len2 > 0 ? std::clamp((p - w.a).dot(ab) / len2, 0.0, 1.0) : 0.0;
+    return (w.a + t * ab - p).norm();
+  };
+  return std::max(to_segment(a), to_segment(b)) + radius - w.radius;
+}
+
+struct Cover {
+  double excess = -std::numeric_limits<double>::infinity();  // the farthest that a body reaches out of the capsules
+  double at = 0.0;                                           // the move fraction of that sample
+  std::string body;
+};
+
+// How far the bodies of the second arm reach out of `capsules` over the arm's move, from the O2 FK and model: at each
+// sample, each body must lie in one capsule.
+inline Cover cover(const UrdfChain& urdf, const ArmShape& shape, const ArmMove& move, const OtherBody& capsules) {
+  Cover out;
+  const VectorXd dq = move.q_b - move.q_a;
+  if (!dq.allFinite()) return out;
+  double longest = 0.0;
+  for (const Part& b : shape.bodies)
+    longest = std::max(longest, urdf.reach(b.link, std::max(b.a.norm(), b.b.norm())).dot(dq.cwiseAbs()));
+  const int steps = static_cast<int>(std::clamp(std::ceil(longest / kArmSpacing), 1.0, kMostArmSamples));
+  const Frame base{move.base_pose.linear(), move.base_pose.translation()};
+  std::vector<int> links;
+  for (const Part& b : shape.bodies) links.push_back(b.link);
+  const std::vector<bool> moved = urdf.with_parents(links);
+  std::vector<Frame> f;
+  std::vector<std::size_t> holder(shape.bodies.size(), 0);  // the capsule that held each body at its last sample
+  for (int k = 0; k <= steps; ++k) {
+    const double s = static_cast<double>(k) / steps;
+    urdf.frames(base, move.q_a + s * dq, f, &moved);
+    for (std::size_t i = 0; i < shape.bodies.size(); ++i) {
+      const Part& b = shape.bodies[i];
+      const Vector3d p0 = f[b.link].of(b.a), p1 = f[b.link].of(b.b);
+      if (holder[i] < capsules.size() && outside(p0, p1, b.radius, capsules[holder[i]]) <= kCoverTolerance) continue;
+      double least = std::numeric_limits<double>::infinity();
+      for (std::size_t j = 0; j < capsules.size() && least > kCoverTolerance; ++j) {
+        const double e = outside(p0, p1, b.radius, capsules[j]);
+        if (e < least) {
+          least = e;
+          holder[i] = j;
+        }
+      }
+      if (least > out.excess) out = {least, s, b.name};
+    }
+  }
+  return out;
+}
+
 // ---- The run ------------------------------------------------------------------------------------------------
 
 enum class Oracle { kO1, kO2 };
@@ -607,6 +686,17 @@ inline std::vector<Finding> check(const Guard& guard, const Scene& s, const Clip
   }
   if (!inside_limits(r.q, lowest, highest)) out.push_back({Oracle::kO1, "the target is past a joint limit: " + text(r.q)});
 
+  // The capsules of a second arm hold its whole move, so a clearance to them is a clearance to the arm.
+  for (std::size_t k = 0; k < s.moves.size(); ++k) {
+    if (!s.moves[k]) continue;
+    const Cover c = cover(franka_urdf(), fr3_shape(), *s.moves[k], s.others[k]);
+    if (c.excess > kCoverTolerance) {
+      std::ostringstream what;
+      what << "the swept capsules of other body " << k << " leave " << c.body << " of the second arm out by "
+           << c.excess * 1e3 << " mm at fraction " << c.at;
+      out.push_back({Oracle::kO2, what.str()});
+    }
+  }
   const Geometry geometry(franka_urdf(), fr3_shape(), s);
   const Sweep committed = sweep(geometry, s.q_from, r.q, s.params.path_tolerance);
   if (!committed.finite) {
