@@ -40,9 +40,11 @@ jobs:
           - name: asan-ubsan
             sanitize: fuzzer,address,undefined
             optimize: -O1
+            timeout: 120
           - name: plain
             sanitize: fuzzer
             optimize: -O2
+            timeout: 30
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
@@ -68,7 +70,8 @@ jobs:
 
       # A cache restores only into the path that it was saved from, so each job and each run uses `cached-corpus`.
       # libFuzzer adds each new input to the first directory only. Fork mode goes on after a finding, so one run
-      # can find more than one defect.
+      # can find more than one defect. O2 takes up to 3 s on one input at -O2 and about 10 times more under ASan,
+      # so the ASan job allows 120 s before an input counts as a timeout.
       - name: Fuzz clip
         shell: bash
         run: |
@@ -79,7 +82,7 @@ jobs:
           echo "start corpus: $(ls cached-corpus | wc -l) cached, $(ls tests/fuzz/corpus/clip 2>/dev/null | wc -l) committed"
           status=0
           ./fuzz_clip -fork=4 -ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1 \
-            -max_total_time=$((FUZZ_MINUTES * 60)) -max_len=2048 -timeout=30 -rss_limit_mb=2048 \
+            -max_total_time=$((FUZZ_MINUTES * 60)) -max_len=2048 -timeout=${{ matrix.timeout }} -rss_limit_mb=2048 \
             -artifact_prefix=artifacts/ cached-corpus "${committed[@]}" seeds 2> fuzz.log || status=$?
           # A slow-unit-* input is slow, not wrong: it is uploaded, but it does not fail the run.
           findings=$(find artifacts -type f ! -name 'slow-unit-*' | wc -l)
