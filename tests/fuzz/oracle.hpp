@@ -1,12 +1,14 @@
 // The oracles of the clip fuzz target. O1 checks the result with no geometry. O2 walks the committed move densely
-// with its own FK, read from the URDF, and its own segment distance; it shares only the capsule table with the core.
+// with its own FK, segment distance and arm model (fr3_shape).
 #pragma once
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <limits>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -24,13 +26,81 @@
 namespace clip_fuzz {
 
 using Eigen::Matrix3d;
-using shared_kinematics::ArmModel;
-using shared_kinematics::Capsule;
 using shared_kinematics::ClipResult;
 using shared_kinematics::Guard;
-using shared_kinematics::Role;
 
-// ---- FK from the URDF ---------------------------------------------------------------------------------------
+// ---- XML ----------------------------------------------------------------------------------------------------
+
+inline std::string read_file(const std::string& path) {
+  std::ifstream file(path);
+  if (!file) throw std::runtime_error("cannot read " + path);
+  std::stringstream text;
+  text << file.rdbuf();
+  return text.str();
+}
+
+// A file of data/, the directory of SK_FUZZ_URDF.
+inline std::string data_file(const std::string& name) {
+  const std::string urdf = SK_FUZZ_URDF;
+  return urdf.substr(0, urdf.find_last_of('/') + 1) + name;
+}
+
+inline std::string without_comments(std::string xml) {
+  for (std::size_t at = xml.find("<!--"); at != std::string::npos; at = xml.find("<!--", at)) {
+    const std::size_t end = xml.find("-->", at);
+    if (end == std::string::npos) throw std::runtime_error("an XML comment has no end");
+    xml.erase(at, end + 3 - at);
+  }
+  return xml;
+}
+
+// Each element <tag ...>...</tag> or <tag .../> of `xml`, in file order. Two elements of one tag do not nest.
+inline std::vector<std::string> elements(const std::string& xml, const std::string& tag) {
+  std::vector<std::string> out;
+  const std::string open = "<" + tag, close = "</" + tag + ">";
+  for (std::size_t at = xml.find(open); at != std::string::npos; at = xml.find(open, at + 1)) {
+    const char after = xml[at + open.size()];
+    if (!std::isspace(static_cast<unsigned char>(after)) && after != '>' && after != '/') continue;
+    const std::size_t head = xml.find('>', at);
+    if (head == std::string::npos) throw std::runtime_error("a <" + tag + " tag has no end");
+    std::size_t end = head + 1;
+    if (xml[head - 1] != '/') {
+      const std::size_t closing = xml.find(close, head);
+      if (closing == std::string::npos) throw std::runtime_error("a <" + tag + "> element has no " + close);
+      end = closing + close.size();
+    }
+    out.push_back(xml.substr(at, end - at));
+  }
+  return out;
+}
+
+// The value of attribute `name` in the first tag `tag` of `xml`, or "".
+inline std::string attribute(const std::string& xml, const std::string& tag, const std::string& name) {
+  const std::size_t open = xml.find("<" + tag + " ");
+  if (open == std::string::npos) return "";
+  const std::string element = xml.substr(open, xml.find('>', open) - open);
+  const std::size_t at = element.find(" " + name + "=\"");
+  if (at == std::string::npos) return "";
+  const std::size_t from = at + name.size() + 3;
+  return element.substr(from, element.find('"', from) - from);
+}
+
+inline double number(const std::string& text, const std::string& what) {
+  std::istringstream in(text);
+  double x = 0;
+  if (!(in >> x)) throw std::runtime_error(what + " is not a number: '" + text + "'");
+  return x;
+}
+
+inline Vector3d triple(const std::string& text, const Vector3d& absent) {
+  if (text.empty()) return absent;
+  std::istringstream in(text);
+  Vector3d v;
+  if (!(in >> v.x() >> v.y() >> v.z())) throw std::runtime_error("not three numbers: '" + text + "'");
+  return v;
+}
+
+// ---- FK from a URDF -----------------------------------------------------------------------------------------
 
 struct Frame {
   Matrix3d r = Matrix3d::Identity();
@@ -56,57 +126,63 @@ inline Matrix3d rodrigues(const Vector3d& axis, double angle) {
   return Matrix3d::Identity() + std::sin(angle) * k + (1 - std::cos(angle)) * k * k;
 }
 
-// The value of attribute `name` in the first tag `tag` of `xml`, or "".
-inline std::string attribute(const std::string& xml, const std::string& tag, const std::string& name) {
-  const std::size_t open = xml.find("<" + tag + " ");
-  if (open == std::string::npos) return "";
-  const std::string element = xml.substr(open, xml.find('>', open) - open);
-  const std::size_t at = element.find(" " + name + "=\"");
-  if (at == std::string::npos) return "";
-  const std::size_t from = at + name.size() + 3;
-  return element.substr(from, element.find('"', from) - from);
+// The origin of the first <origin> tag of `xml`: translation xyz, then fixed-axis roll, pitch, yaw.
+inline Frame origin_of(const std::string& xml) {
+  const Vector3d angles = triple(attribute(xml, "origin", "rpy"), Vector3d::Zero());
+  return {rpy(angles.x(), angles.y(), angles.z()), triple(attribute(xml, "origin", "xyz"), Vector3d::Zero())};
 }
 
-inline Vector3d triple(const std::string& text, const Vector3d& absent) {
-  if (text.empty()) return absent;
-  std::istringstream in(text);
-  Vector3d v;
-  in >> v.x() >> v.y() >> v.z();
-  return v;
-}
-
-// The serial chain of a URDF: each joint after its parent, the revolute joints numbered in file order.
+// The link tree of a URDF from its root, each link after its parent. The revolute joints are numbered in that order.
 class UrdfChain {
  public:
-  explicit UrdfChain(const std::string& path) {
-    std::ifstream file(path);
-    if (!file) throw std::runtime_error("cannot read " + path);
-    std::stringstream text;
-    text << file.rdbuf();
-    const std::string xml = text.str();
-    links_ = {"base"};
-    moving_ = {{}};
-    for (std::size_t at = xml.find("<joint "); at != std::string::npos; at = xml.find("<joint ", at + 1)) {
-      const std::string block = xml.substr(at, xml.find("</joint>", at) - at);
-      Joint j;
-      const std::string parent = attribute(block, "parent", "link");
-      j.parent = index_of(parent);
-      if (j.parent < 0) throw std::runtime_error("joint before its parent link " + parent);
-      links_.push_back(attribute(block, "child", "link"));
-      const Vector3d xyz = triple(attribute(block, "origin", "xyz"), Vector3d::Zero());
-      const Vector3d angles = triple(attribute(block, "origin", "rpy"), Vector3d::Zero());
-      j.origin = {rpy(angles.x(), angles.y(), angles.z()), xyz};
-      moving_.push_back(moving_[j.parent]);
+  explicit UrdfChain(const std::string& text) {
+    const std::string xml = without_comments(text);
+    struct Raw {
+      std::string name, parent, child;
+      Joint joint;
+    };
+    std::vector<Raw> raws;
+    std::set<std::string> children;
+    for (const std::string& block : elements(xml, "joint")) {
+      Raw raw{attribute(block, "joint", "name"), attribute(block, "parent", "link"), attribute(block, "child", "link"),
+              {}};
+      raw.joint.origin = origin_of(block);
       if (attribute(block, "joint", "type") == "revolute") {
-        j.revolute = revolute_++;
-        j.axis = triple(attribute(block, "axis", "xyz"), Vector3d::UnitX()).normalized();
-        moving_.back().push_back(j.revolute);
+        raw.joint.axis = triple(attribute(block, "axis", "xyz"), Vector3d::UnitX()).normalized();
+        raw.joint.revolute = 0;  // numbered below, in link order
       }
-      joints_.push_back(j);
+      if (!children.insert(raw.child).second) throw std::runtime_error("link " + raw.child + " has two parents");
+      raws.push_back(raw);
     }
+    std::vector<std::string> roots;
+    for (const std::string& block : elements(xml, "link")) {
+      const std::string name = attribute(block, "link", "name");
+      if (!children.count(name)) roots.push_back(name);
+    }
+    if (roots.size() != 1) throw std::runtime_error("the URDF has " + std::to_string(roots.size()) + " root links");
+    links_ = {roots[0]};
+    joints_ = {Joint{}};
+    moving_ = {{}};
+    for (std::size_t at = 0; at < links_.size(); ++at)
+      for (const Raw& raw : raws) {
+        if (raw.parent != links_[at]) continue;
+        Joint j = raw.joint;
+        j.parent = static_cast<int>(at);
+        moving_.push_back(moving_[at]);
+        if (j.revolute >= 0) {
+          j.revolute = static_cast<int>(names_.size());
+          names_.push_back(raw.name);
+          moving_.back().push_back(j.revolute);
+        }
+        links_.push_back(raw.child);
+        joints_.push_back(j);
+      }
+    if (links_.size() != raws.size() + 1) throw std::runtime_error("a joint of the URDF is not under its root");
   }
 
-  int joint_count() const { return revolute_; }
+  int joint_count() const { return static_cast<int>(names_.size()); }
+  // The revolute joints in their number order.
+  const std::vector<std::string>& joint_names() const { return names_; }
   // The revolute joints that move each link.
   const std::vector<std::vector<int>>& moving() const { return moving_; }
   int index_of(const std::string& link) const {
@@ -118,27 +194,27 @@ class UrdfChain {
   void frames(const Frame& base, const VectorXd& q, std::vector<Frame>& out) const {
     out.resize(links_.size());
     out[0] = base;
-    for (std::size_t i = 0; i < joints_.size(); ++i) {
+    for (std::size_t i = 1; i < links_.size(); ++i) {
       const Joint& j = joints_[i];
       Frame f = out[j.parent].then(j.origin);
       if (j.revolute >= 0) f.r = f.r * rodrigues(j.axis, q(j.revolute));
-      out[i + 1] = f;
+      out[i] = f;
     }
   }
 
-  // For each revolute joint, a bound on how far a point within `extent` of its link origin is from the joint.
-  VectorXd reach(double extent) const {
-    VectorXd out = VectorXd::Zero(revolute_);
-    for (std::size_t i = 0; i < joints_.size(); ++i) {
-      if (joints_[i].revolute < 0) continue;
-      double r = extent;
-      for (std::size_t k = i + 1; k < joints_.size(); ++k) r += joints_[k].origin.t.norm();
-      out(joints_[i].revolute) = r;
+  // For each revolute joint, a bound on the distance from its axis of a point of `link` within `extent` of the link
+  // origin; 0 for a joint that does not move the link.
+  VectorXd reach(int link, double extent) const {
+    VectorXd out = VectorXd::Zero(joint_count());
+    for (int l = link; l > 0; l = joints_[l].parent) {
+      if (joints_[l].revolute >= 0) out(joints_[l].revolute) = extent;
+      extent += joints_[l].origin.t.norm();
     }
     return out;
   }
 
  private:
+  // The joint above a link.
   struct Joint {
     int parent = -1;
     Frame origin;
@@ -147,14 +223,139 @@ class UrdfChain {
   };
 
   std::vector<std::string> links_;
-  std::vector<std::vector<int>> moving_;
   std::vector<Joint> joints_;
-  int revolute_ = 0;
+  std::vector<std::vector<int>> moving_;
+  std::vector<std::string> names_;
 };
 
+// The URDF that the FR3 driver reports, as the core reads it.
 inline const UrdfChain& fr3_urdf() {
-  static const UrdfChain chain(SK_FUZZ_URDF);
+  static const UrdfChain chain(read_file(SK_FUZZ_URDF));
   return chain;
+}
+
+// The FR3 arm of franka_description with its self-collision links <link>_sc. O2 reads its FK from it.
+inline const UrdfChain& franka_urdf() {
+  static const UrdfChain chain(read_file(data_file("franka_description/fr3_sc.urdf")));
+  return chain;
+}
+
+// ---- The arm model of O2 ------------------------------------------------------------------------------------
+
+// A capsule on a link of the O2 chain: the segment [a, b] in link axes, grown by `radius`.
+struct Part {
+  std::string name;
+  int link = 0;
+  Vector3d a = Vector3d::Zero(), b = Vector3d::Zero();
+  double radius = 0.0;
+  bool pad = false;       // a pad may pass a side by the pad allowance of that side
+  bool in_planes = true;  // false for a part that no joint moves
+};
+
+// Two groups of self capsules that keep the self clearance.
+struct PartPair {
+  std::string name;
+  std::vector<int> a, b;
+};
+
+// The arm model of O2: the self capsules, the self pairs and their least clearance, and the bounded bodies.
+struct ArmShape {
+  std::vector<Part> self;
+  std::vector<PartPair> pairs;
+  double clearance = 0.0;
+  std::vector<Part> bodies;
+};
+
+// The hand-checked part of the O2 model: what franka_description does not hold.
+namespace fr3_table {
+// The least clearance of an FR3 self pair, m: positronic-franka 0.12.3. The FR3 reflex stopped moves at 0.064 m.
+inline constexpr double kSelfClearance = 0.09;
+// The gripper of the C++ test model on the flange link8: a rigid capsule on the flange z axis from 0.01 m to 0.11 m,
+// 0.045 m in radius, and the pad point 0.155 m out, where the closed pads of a 2F-85 meet.
+inline constexpr const char* kFlange = "link8";
+inline constexpr double kGripperFrom = 0.01, kGripperTo = 0.11, kGripperRadius = 0.045, kPadPoint = 0.155;
+}  // namespace fr3_table
+
+// The self capsules of each link <name>_sc of franka_description: a cylinder and its two end spheres each.
+inline std::vector<Part> sc_capsules(const UrdfChain& urdf, const std::string& xml) {
+  std::vector<Part> out;
+  const std::string suffix = "_sc";
+  for (const std::string& link : elements(xml, "link")) {
+    const std::string name = attribute(link, "link", "name");
+    if (name.size() <= suffix.size() || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0)
+      continue;
+    const std::string owner = name.substr(0, name.size() - suffix.size());
+    const std::vector<std::string> solids = elements(link, "collision");
+    if (solids.size() % 3 != 0) throw std::runtime_error(name + " does not hold a cylinder and two spheres per capsule");
+    for (std::size_t i = 0; i < solids.size(); i += 3) {
+      const std::string what = name + " capsule " + std::to_string(i / 3);
+      const std::string &cylinder = solids[i], &first = solids[i + 1], &second = solids[i + 2];
+      if (attribute(cylinder, "cylinder", "radius").empty() || attribute(first, "sphere", "radius").empty() ||
+          attribute(second, "sphere", "radius").empty())
+        throw std::runtime_error(what + " is not a cylinder and two spheres");
+      const double radius = number(attribute(cylinder, "cylinder", "radius"), what + " radius");
+      const double length = number(attribute(cylinder, "cylinder", "length"), what + " length");
+      const Frame axes = origin_of(cylinder);
+      Part part{owner, urdf.index_of(name), origin_of(first).t, origin_of(second).t, radius};
+      if (part.link < 0) throw std::runtime_error("the chain has no link " + name);
+      const Vector3d along = part.b - part.a;
+      const bool fits = number(attribute(first, "sphere", "radius"), what) == radius &&
+                        number(attribute(second, "sphere", "radius"), what) == radius &&
+                        std::abs(along.norm() - length) < 1e-9 && (0.5 * (part.a + part.b) - axes.t).norm() < 1e-9 &&
+                        along.cross(axes.r.col(2)).norm() < 1e-9;
+      if (!fits) throw std::runtime_error(what + ": the spheres are not the ends of the cylinder");
+      part.in_planes = !urdf.moving()[part.link].empty();
+      out.push_back(part);
+    }
+  }
+  return out;
+}
+
+// The self pairs of an SRDF: each pair of capsule groups that no disable_collisions row names.
+inline std::vector<PartPair> srdf_pairs(const std::vector<Part>& capsules, const std::string& srdf) {
+  std::set<std::pair<std::string, std::string>> skipped;
+  for (const std::string& row : elements(without_comments(srdf), "disable_collisions")) {
+    const std::string a = attribute(row, "disable_collisions", "link1"), b = attribute(row, "disable_collisions", "link2");
+    skipped.insert({std::min(a, b), std::max(a, b)});
+  }
+  std::vector<std::string> groups;
+  for (const Part& p : capsules)
+    if (std::find(groups.begin(), groups.end(), p.name) == groups.end()) groups.push_back(p.name);
+  std::vector<PartPair> out;
+  for (std::size_t i = 0; i < groups.size(); ++i)
+    for (std::size_t j = i + 1; j < groups.size(); ++j) {
+      if (skipped.count({std::min(groups[i], groups[j]), std::max(groups[i], groups[j])})) continue;
+      PartPair pair{groups[i] + "-" + groups[j], {}, {}};
+      for (int k = 0; k < static_cast<int>(capsules.size()); ++k) {
+        if (capsules[k].name == groups[i]) pair.a.push_back(k);
+        if (capsules[k].name == groups[j]) pair.b.push_back(k);
+      }
+      out.push_back(pair);
+    }
+  return out;
+}
+
+// The FR3 model of O2: the capsules of the franka_description <link>_sc links, the pairs of its SRDF, and the
+// table above. The bodies are the self capsules and the gripper of the table, as the C++ test model has them.
+inline ArmShape fr3_shape(const UrdfChain& urdf, const std::string& urdf_xml, const std::string& srdf_xml) {
+  using namespace fr3_table;
+  ArmShape out;
+  out.self = sc_capsules(urdf, without_comments(urdf_xml));
+  out.pairs = srdf_pairs(out.self, srdf_xml);
+  out.clearance = kSelfClearance;
+  out.bodies = out.self;
+  const int flange = urdf.index_of(kFlange);
+  if (flange < 0) throw std::runtime_error(std::string("the chain has no link ") + kFlange);
+  out.bodies.push_back({"gripper", flange, kGripperFrom * Vector3d::UnitZ(), kGripperTo * Vector3d::UnitZ(),
+                        kGripperRadius, false, true});
+  out.bodies.push_back({"pads", flange, kPadPoint * Vector3d::UnitZ(), kPadPoint * Vector3d::UnitZ(), 0.0, true, true});
+  return out;
+}
+
+inline const ArmShape& fr3_shape() {
+  static const ArmShape shape = fr3_shape(franka_urdf(), read_file(data_file("franka_description/fr3_sc.urdf")),
+                                          read_file(data_file("franka_description/fr3.srdf")));
+  return shape;
 }
 
 // ---- Distances ----------------------------------------------------------------------------------------------
@@ -187,49 +388,29 @@ inline double segment_distance(const Vector3d& p0d, const Vector3d& p1d, const V
 
 // ---- O2 -----------------------------------------------------------------------------------------------------
 
-// The checks of the guard in rig-frame geometry from the URDF FK: self pairs, part-side pairs, part-other pairs.
+// The checks of the guard in rig-frame geometry from the O2 FK and model: self pairs, part-side pairs, part-other
+// pairs.
 class Geometry {
  public:
-  Geometry(const UrdfChain& urdf, const ArmModel& model, const Scene& scene) : urdf_(urdf) {
+  Geometry(const UrdfChain& urdf, const ArmShape& shape, const Scene& scene) : urdf_(urdf) {
     base_.r = scene.base_pose.linear();
     base_.t = scene.base_pose.translation();
-    double extent = 0.0;
-    const auto link_of = [&](const Capsule& c) {
-      extent = std::max({extent, c.a.norm(), c.b.norm()});
-      const std::string& name = model.chain.link(c.link).name;
-      const int i = urdf.index_of(name);
-      if (i < 0) throw std::runtime_error("the URDF has no link " + name);
-      return i;
+    const auto end_of = [&](const Part& p) {
+      return End{p.link, p.a, p.b, p.radius, urdf.reach(p.link, std::max(p.a.norm(), p.b.norm()))};
     };
-    std::vector<int> self_links, body_links;
-    for (const Capsule& c : model.self.capsules) self_links.push_back(link_of(c));
-    for (const auto& b : model.bodies) body_links.push_back(link_of(b.capsule));
-    reach_ = urdf.reach(extent);
-    const auto joints_of = [&](std::vector<int> links) {
-      std::vector<int> out;
-      for (int link : links) out.insert(out.end(), urdf.moving()[link].begin(), urdf.moving()[link].end());
-      std::sort(out.begin(), out.end());
-      out.erase(std::unique(out.begin(), out.end()), out.end());
-      return out;
-    };
-    const auto ends = [&](int link, const Capsule& c) { return End{link, c.a, c.b, c.radius}; };
-    for (const auto& pair : model.self.pairs) {
-      Check k{kSelf, model.self.clearance, 2.0, {}, {}, {}, -1};
-      std::vector<int> links;
-      for (int i : pair.a) k.a.push_back(ends(self_links[i], model.self.capsules[i])), links.push_back(self_links[i]);
-      for (int j : pair.b) k.b.push_back(ends(self_links[j], model.self.capsules[j])), links.push_back(self_links[j]);
-      k.joints = joints_of(links);
+    for (const PartPair& pair : shape.pairs) {
+      Check k{kSelf, shape.clearance, {}, {}, -1};
+      for (int i : pair.a) k.a.push_back(end_of(shape.self[i]));
+      for (int j : pair.b) k.b.push_back(end_of(shape.self[j]));
       checks_.push_back(k);
     }
     for (const Plane& p : scene.planes) {
       const double norm = p.n.norm();
       planes_.push_back({p.n / norm, p.d / norm});
-      for (std::size_t i = 0; i < model.bodies.size(); ++i) {
-        const auto& b = model.bodies[i];
+      for (const Part& b : shape.bodies) {
         if (!b.in_planes) continue;
-        const double limit = -(b.role == Role::kPad ? p.pad_allowance : p.rigid_allowance);
-        checks_.push_back({kPlane, limit, 1.0, {ends(body_links[i], b.capsule)}, {}, joints_of({body_links[i]}),
-                           static_cast<int>(planes_.size()) - 1});
+        const double limit = -(b.pad ? p.pad_allowance : p.rigid_allowance);
+        checks_.push_back({kPlane, limit, {end_of(b)}, {}, static_cast<int>(planes_.size()) - 1});
       }
     }
     for (const OtherBody& other : scene.others) {
@@ -237,20 +418,22 @@ class Geometry {
       for (const WorldCapsule& w : other)
         balls.push_back({w.a, w.b, w.radius, 0.5 * (w.a + w.b), 0.5 * (w.b - w.a).stableNorm() + w.radius});
       others_.push_back(balls);
-      for (std::size_t i = 0; i < model.bodies.size(); ++i)
-        checks_.push_back({kOther, scene.params.other_clearance, 1.0, {ends(body_links[i], model.bodies[i].capsule)},
-                           {}, joints_of({body_links[i]}), static_cast<int>(others_.size()) - 1});
+      for (const Part& b : shape.bodies)
+        checks_.push_back({kOther, scene.params.other_clearance, {end_of(b)}, {}, static_cast<int>(others_.size()) - 1});
     }
   }
 
   int count() const { return static_cast<int>(checks_.size()); }
   double limit(int k) const { return checks_[k].limit; }
 
-  // The most that check k changes per unit of the move fraction on the move dq.
+  // The most that check k changes per unit of the move fraction on the move dq: on each side, the fastest point.
   double rate(int k, const VectorXd& dq) const {
-    double r = 0.0;
-    for (int j : checks_[k].joints) r += reach_(j) * std::abs(dq(j));
-    return checks_[k].factor * r;
+    const auto fastest = [&](const std::vector<End>& side) {
+      double r = 0.0;
+      for (const End& e : side) r = std::max(r, e.reach.dot(dq.cwiseAbs()));
+      return r;
+    };
+    return fastest(checks_[k].a) + fastest(checks_[k].b);
   }
 
   void pose(const VectorXd& q) const { urdf_.frames(base_, q, frames_); }
@@ -291,14 +474,13 @@ class Geometry {
     int link;
     Vector3d a, b;
     double radius;
+    VectorXd reach;  // per joint, the farthest of a and b from the joint axis
   };
   struct Check {
     Kind kind;
     double limit;
-    double factor;  // 2 when both sides of the check move
-    std::vector<End> a, b;
-    std::vector<int> joints;
-    int index;  // the plane or the other body
+    std::vector<End> a, b;  // b is empty for a plane or another body
+    int index;              // the plane or the other body
   };
   struct Ball {
     Vector3d a, b;
@@ -309,7 +491,6 @@ class Geometry {
 
   const UrdfChain& urdf_;
   Frame base_;
-  VectorXd reach_;
   std::vector<std::pair<Vector3d, double>> planes_;
   std::vector<std::vector<Ball>> others_;
   std::vector<Check> checks_;
@@ -426,7 +607,7 @@ inline std::vector<Finding> check(const Guard& guard, const Scene& s, const Clip
   }
   if (!inside_limits(r.q, lowest, highest)) out.push_back({Oracle::kO1, "the target is past a joint limit: " + text(r.q)});
 
-  const Geometry geometry(fr3_urdf(), guard.model(), s);
+  const Geometry geometry(franka_urdf(), fr3_shape(), s);
   const Sweep committed = sweep(geometry, s.q_from, r.q, s.params.path_tolerance);
   if (!committed.finite) {
     out.push_back({Oracle::kO2, "a check of an accepted scene is not finite"});
@@ -442,7 +623,8 @@ inline std::vector<Finding> check(const Guard& guard, const Scene& s, const Clip
   // Every check stays above its floor on the committed move, so a walk of clip on any part of it cannot stop.
   if (committed.certified > kSlack) {
     for (double u : {1.0, s.cut}) {
-      const VectorXd part = s.q_from + u * (r.q - s.q_from);
+      // Rounding can put a point of the move 1 ulp past a joint limit, where clip clamps it.
+      const VectorXd part = (s.q_from + u * (r.q - s.q_from)).cwiseMax(lowest).cwiseMin(highest);
       if (guard.clip(s.q_from, part, s.others).q != part)
         out.push_back({Oracle::kO1, "clip cuts the committed move again at fraction " + std::to_string(u)});
     }
