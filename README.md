@@ -218,6 +218,9 @@ Each fuzz run starts from three sets of inputs:
   run;
 - the cached corpus `<target>-corpus-*`, which a run on `main` saves and which grows from run to run.
 
+The ASan job of a PR loads each start input before it fuzzes, so it starts from the seeds and 50 inputs of the two
+corpora at random.
+
 The C++ job replays the committed corpus of each target, so a change to the core that breaks a found input fails the
 PR.
 
