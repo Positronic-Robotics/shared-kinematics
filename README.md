@@ -184,8 +184,8 @@ checks it with no geometry, and O2 walks the committed move with its own FK and 
 the arm model of the guard. It reads the self capsules, the self pairs and the FK from franka_description
 (`data/franka_description`, written by `tools/franka_description_fr3.py`), and the self clearance and the test
 gripper from a hand-checked table in `tests/fuzz/oracle.hpp`. O2 checks every pair of parts two or more joints apart
-on its own: a pair that the SRDF does not skip keeps 0.09 m, a pair with the gripper keeps `gripper_clearance`, and any
-other pair keeps 0. The target runs the test model with the gripper self pairs on, as a rig runs it. For a second arm, O2 places that arm with its own FK
+on its own: a pair that the SRDF does not skip keeps 0.09 m, a pair with the gripper keeps `gripper_clearance`, and a
+skipped pair keeps 0 from a start inside the joint limits. The target runs the test model with the gripper self pairs on, as a rig runs it. For a second arm, O2 places that arm with its own FK
 along its move, at most 1 mm of travel apart, and checks that one capsule of `swept_capsules` holds each body at each
 sample. The PR job runs the target for 90 s. A local build needs clang:
 
