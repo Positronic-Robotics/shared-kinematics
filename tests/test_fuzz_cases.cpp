@@ -331,6 +331,60 @@ void o1_takes_a_move_that_ends_on_a_joint_limit() {
   check(findings.empty(), "the move gives" + listed(findings));
 }
 
+// The swept capsules of the core hold the second arm at every O2 sample of its move, for each parameter set.
+void the_swept_capsules_of_the_core_hold_the_second_arm() {
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  for (int trial = 0; trial < 40; ++trial) {
+    clip_fuzz::ArmMove move;
+    move.base_pose.translation() = Vector3d(2 * u(rng), 2 * u(rng), 0.0);
+    move.base_pose.linear() = clip_fuzz::turn(3 * u(rng), 0.0, 0.0);
+    move.q_a = fr3::random_q(rng);
+    move.q_b = trial % 2 ? fr3::random_q(rng) : VectorXd(move.q_a + 0.05 * VectorXd::Random(7));
+    const shared_kinematics::GuardParams params = clip_fuzz::params_of(trial);
+    const auto swept = Guard(fr3::model(move.base_pose), {}, params).swept_capsules(move.q_a, move.q_b);
+    const clip_fuzz::Cover c = clip_fuzz::cover(clip_fuzz::franka_urdf(), clip_fuzz::fr3_shape(), move, swept);
+    check(c.excess <= clip_fuzz::kCoverTolerance, "trial " + std::to_string(trial) + ": " + c.body + " reaches " +
+                                                     std::to_string(c.excess * 1e3) + " mm out at " +
+                                                     std::to_string(c.at));
+  }
+}
+
+// A fault in the swept capsules of the second arm: clip keeps its clearance to them, O2 with the old checks takes the
+// move, and the cover check of O2 finds the fault.
+void only_the_cover_finds(const std::function<void(clip_fuzz::Scene&)>& fault) {
+  clip_fuzz::Scene s = clip_fuzz::scene_of(seed("other_arm_crosses"));
+  fault(s);
+  const Guard guard(fr3::model(s.base_pose), s.planes, s.params);
+  const ClipResult r = guard.clip(s.q_from, s.q_to, s.others);
+  const clip_fuzz::Geometry geometry(clip_fuzz::franka_urdf(), clip_fuzz::fr3_shape(), s);
+  const clip_fuzz::Sweep walk = clip_fuzz::sweep(geometry, s.q_from, r.q, s.params.path_tolerance);
+  check(walk.worst >= -s.params.path_tolerance - clip_fuzz::kSlack, "the walk finds the move below a floor");
+  const auto findings = clip_fuzz::check(guard, s, r);
+  check(has(findings, clip_fuzz::Oracle::kO2, "of the second arm out by"), "O2 takes the swept capsules:" + listed(findings));
+}
+
+void o2_finds_second_arm_capsules_that_are_too_thin() {
+  only_the_cover_finds([](clip_fuzz::Scene& s) {
+    for (auto& w : s.others[0]) w.radius = std::max(0.0, w.radius - 0.01);
+  });
+}
+
+// The capsule sets of the core at its own samples, with no growth for the move between them.
+void o2_finds_second_arm_capsules_that_do_not_grow_between_samples() {
+  only_the_cover_finds([](clip_fuzz::Scene& s) {
+    const clip_fuzz::ArmMove& move = *s.moves[0];
+    const Guard arm(fr3::model(move.base_pose), {}, s.params);
+    const int steps = static_cast<int>(s.others[0].size() / arm.capsules_at(move.q_a).size()) - 1;
+    shared_kinematics::OtherBody bare;
+    for (int k = 0; k <= steps; ++k) {
+      const auto at = arm.capsules_at(move.q_a + (static_cast<double>(k) / steps) * (move.q_b - move.q_a));
+      bare.insert(bare.end(), at.begin(), at.end());
+    }
+    s.others[0] = bare;
+  });
+}
+
 }  // namespace
 
 int main() {
@@ -351,6 +405,10 @@ int main() {
       {"o2_finds_a_self_capsule_that_the_model_of_the_guard_makes_too_thin",
        o2_finds_a_self_capsule_that_the_model_of_the_guard_makes_too_thin},
       {"o1_takes_a_move_that_ends_on_a_joint_limit", o1_takes_a_move_that_ends_on_a_joint_limit},
+      {"the_swept_capsules_of_the_core_hold_the_second_arm", the_swept_capsules_of_the_core_hold_the_second_arm},
+      {"o2_finds_second_arm_capsules_that_are_too_thin", o2_finds_second_arm_capsules_that_are_too_thin},
+      {"o2_finds_second_arm_capsules_that_do_not_grow_between_samples",
+       o2_finds_second_arm_capsules_that_do_not_grow_between_samples},
   };
   int failed = 0;
   for (const auto& [name, test] : tests) {

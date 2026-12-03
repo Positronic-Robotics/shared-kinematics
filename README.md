@@ -183,7 +183,9 @@ to each recorded result.
 checks it with no geometry, and O2 walks the committed move with its own FK and its own arm model. O2 does not read
 the arm model of the guard. It reads the self capsules, the self pairs and the FK from franka_description
 (`data/franka_description`, written by `tools/franka_description_fr3.py`), and the self clearance and the test
-gripper from a hand-checked table in `tests/fuzz/oracle.hpp`. The PR job runs the target for 90 s. A local build needs clang:
+gripper from a hand-checked table in `tests/fuzz/oracle.hpp`. For a second arm, O2 places that arm with its own FK
+along its move, at most 1 mm of travel apart, and checks that one capsule of `swept_capsules` holds each body at each
+sample. The PR job runs the target for 90 s. A local build needs clang:
 
 ```bash
 clang++ -std=c++17 -O1 -g -fsanitize=fuzzer,address,undefined -I include -I tests -isystem /usr/include/eigen3 \
