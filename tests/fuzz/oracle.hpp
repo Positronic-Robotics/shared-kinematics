@@ -717,7 +717,7 @@ inline const std::vector<std::string> kKnownChecks = {"self link1-link3", "self 
 // O1 and O2 on one clip result.
 inline std::vector<Finding> check(const Guard& guard, const Scene& s, const ClipResult& r) {
   std::vector<Finding> out;
-  // The joint limits of the URDF that the driver reports, not of the guard model.
+  // The joint limits of the URDF that the driver reports.
   const VectorXd lower = fr3_urdf().lower_limits(), upper = fr3_urdf().upper_limits();
   if (r.q.size() != s.q_from.size() || !r.q.allFinite()) return {{Oracle::kO1, "the target is not 7 finite joints"}};
   if (!(r.fraction >= 0.0 && r.fraction <= 1.0)) out.push_back({Oracle::kO1, "fraction is outside [0, 1]"});
