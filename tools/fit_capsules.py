@@ -86,15 +86,15 @@ def fit_one(points: np.ndarray) -> Fit:
     return capsule_on_line(points, *unpack(best.x))
 
 
-def covering(fit: Fit, points: np.ndarray) -> Fit:
-    """`fit` rounded to 0.1 mm, its radius grown to hold every point."""
+def covering(fit: Fit, points: np.ndarray, grow: float = GROW) -> Fit:
+    """`fit` rounded to 0.1 mm, its radius grown by `grow` past every point."""
     a, b = np.round(fit.a, 4), np.round(fit.b, 4)
-    radius = np.ceil((distance_to_segment(points, a, b).max() + GROW) * 1e4) / 1e4
+    radius = np.ceil((distance_to_segment(points, a, b).max() + grow) * 1e4) / 1e4
     return Fit(a, b, float(radius))
 
 
-def fit(points: np.ndarray) -> list[Fit]:
-    one = covering(fit_one(points), points)
+def fit(points: np.ndarray, grow: float = GROW) -> list[Fit]:
+    one = covering(fit_one(points), points, grow)
     center = points.mean(axis=0)
     main = np.linalg.svd(points - center, full_matrices=False)[2][0]
     t = (points - center) @ main
@@ -103,7 +103,7 @@ def fit(points: np.ndarray) -> list[Fit]:
         parts = [points[t <= cut], points[t > cut]]
         if min(len(p) for p in parts) < 4:
             continue
-        two = [covering(fit_one(p), p) for p in parts]
+        two = [covering(fit_one(p), p, grow) for p in parts]
         if sum(f.volume for f in two) < min(TWO_CAPSULES_IF_BELOW * one.volume, sum(f.volume for f in best)):
             best = two
     return best
@@ -209,6 +209,59 @@ def robotiq_2f85_capsules() -> list[dict]:
     return out
 
 
+# The YAM links and the visual origin of each mesh in its link (data/yam.urdf). The base is fixed to the mount.
+YAM_LINKS = {
+    'base': ((0.0374957408313106, 0.0464006377298596, 0.187501137731438), (0.0, 1.5708, 3.1415963267949)),
+    'link1': ((-0.119501, -0.0464, -0.0374968), (0.0, 0.0, 0.0)),
+    'link2': ((-0.0740001, -0.08025, -0.0174977), (0.0, 0.0, 0.0)),
+    'link3': ((-0.0740003, -0.0813, -0.281499), (0.0, 0.0, 0.0)),
+    'link4': ((-0.0140003, -0.0125, -0.0364989), (0.0, 0.0, 0.0)),
+    'link5': ((0.0265, -0.0463995, 0.0375), (0.0, 0.0, 0.0)),
+}
+# The linear_4310 gripper on the YAM flange link6 (data/yam.urdf): the housing, and each finger as (slide joint origin,
+# visual origin). A finger slides along -z of its joint frame, from 0 (closed) to LINEAR_4310_TRAVEL (open).
+LINEAR_4310_HOUSING = ((-0.014, -0.0463995, 0.0731), (0.0, 0.0, 0.0))
+LINEAR_4310_FINGERS = {
+    'left': (
+        ((-0.0238981, 0.0450619, -0.0545599), (1.570794327, -1.570792327, 3.141590654)),
+        ((0.129783, 0.00999321, -0.0914614), (1.570800327, -8.000045071e-12, 1.570800327)),
+    ),
+    'right': (
+        ((0.0238981, -0.0450619, -0.0545599), (1.570800569, 0.0, 0.0)),
+        ((-0.0379932, 0.129783, 0.00133753), (-1.570800569, 0.0, 0.0)),
+    ),
+}
+LINEAR_4310_TRAVEL = 0.0475
+
+# The YAM grow: on a link of two capsules, the surface between the samples at the cut stays inside
+YAM_GROW = 0.001
+
+
+def yam_capsules() -> list[dict]:
+    out = []
+    for link, (xyz, rpy) in YAM_LINKS.items():
+        points = moved(trimesh.load(MESHES / 'yam' / f'{link}.stl'), transform(xyz, rpy))
+        out += rows(link, link, fit(points, YAM_GROW), 'rigid', in_planes=link != 'base')
+    return out
+
+
+def linear_4310_finger(side: str, opening: float) -> np.ndarray:
+    """The mesh points of one linear_4310 finger in the flange frame, `opening` m from closed."""
+    (joint_xyz, joint_rpy), (xyz, rpy) = LINEAR_4310_FINGERS[side]
+    pose = transform(joint_xyz, joint_rpy) @ transform((0.0, 0.0, -opening), (0.0, 0.0, 0.0)) @ transform(xyz, rpy)
+    return moved(trimesh.load(MESHES / 'linear_4310' / f'tip_{side}.stl'), pose)
+
+
+def linear_4310_capsules() -> list[dict]:
+    housing = moved(trimesh.load(MESHES / 'linear_4310' / 'gripper.stl'), transform(*LINEAR_4310_HOUSING))
+    out = rows('body', None, fit(housing), 'rigid', True)
+    for side in LINEAR_4310_FINGERS:
+        openings = np.linspace(0.0, LINEAR_4310_TRAVEL, GRIP_STEPS)
+        points = np.vstack([linear_4310_finger(side, o) for o in openings])
+        out += rows(f'{side}_finger', None, [covering(fit_one(points), points)], 'pad', True)
+    return out
+
+
 def update(path: Path, capsules: list[dict]) -> None:
     table = json.loads(path.read_text())
     table['capsules'] = capsules
@@ -221,6 +274,8 @@ def update(path: Path, capsules: list[dict]) -> None:
 def main() -> None:
     update(TABLES / 'arms' / 'fr3.json', fr3_capsules())
     update(TABLES / 'grippers' / 'robotiq_2f85.json', robotiq_2f85_capsules())
+    update(TABLES / 'arms' / 'yam.json', yam_capsules())
+    update(TABLES / 'grippers' / 'linear_4310.json', linear_4310_capsules())
     for grip in (0.0, 1.0):
         parts = robotiq_2f85_parts(grip)
         tips = np.vstack([parts[f'{side}_silicone_pad'] for side in ('left', 'right')])

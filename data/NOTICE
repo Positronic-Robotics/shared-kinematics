@@ -1,1 +1,3 @@
 fr3.urdf comes from the positronic repository (positronic/drivers/roboarm/fr3.urdf). The tests read it.
+yam.urdf comes from the positronic repository (positronic/assets/i2rt_yam/yam.urdf), which takes it from i2rt
+(robot_models/arm/yam/yam.urdf, MIT License) with the fingertips of the linear_4310 gripper. The tests read it.

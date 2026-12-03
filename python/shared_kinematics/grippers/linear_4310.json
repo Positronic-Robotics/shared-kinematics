@@ -1,0 +1,54 @@
+{
+  "gripper": "linear_4310",
+  "mount": "The i2rt linear_4310 gripper on the YAM flange link6, as data/yam.urdf mounts it.",
+  "capsules": [
+    {
+      "name": "body",
+      "a": [
+        -0.0,
+        -0.0198,
+        -0.0319
+      ],
+      "b": [
+        -0.0,
+        0.0203,
+        -0.0313
+      ],
+      "radius": 0.0504,
+      "role": "rigid",
+      "in_planes": true
+    },
+    {
+      "name": "left_finger",
+      "a": [
+        -0.0029,
+        -0.0325,
+        -0.0931
+      ],
+      "b": [
+        -0.014,
+        0.0138,
+        -0.0916
+      ],
+      "radius": 0.0554,
+      "role": "pad",
+      "in_planes": true
+    },
+    {
+      "name": "right_finger",
+      "a": [
+        0.0025,
+        0.0314,
+        -0.093
+      ],
+      "b": [
+        0.0183,
+        -0.0124,
+        -0.0921
+      ],
+      "radius": 0.0559,
+      "role": "pad",
+      "in_planes": true
+    }
+  ]
+}

@@ -39,13 +39,15 @@ class SelfCapsule(_Frozen):
 class SelfCollisionTable(_Frozen):
     """Capsules grouped by link, and the link pairs that keep `clearance` apart.
 
-    No capsules: the arm capsules. No pairs: every pair of links two or more joints apart.
+    No capsules: the arm capsules. No pairs: every pair of links two or more joints apart. No gripper pairs: the gripper
+    pairs with each link two or more joints from the flange.
     """
 
     source: str
     clearance: Length
     capsules: list[SelfCapsule] | None = None
     pairs: list[tuple[str, str]] | None = None
+    gripper_pairs: list[str] | None = None  # the groups that the gripper keeps clear of with `gripper_self_pairs`
     parallel_test: Literal['angle', 'franka32'] = 'angle'  # how the pairs of this table test parallel axes
 
 
