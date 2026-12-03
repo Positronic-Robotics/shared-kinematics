@@ -180,8 +180,10 @@ to each recorded result.
 ### Fuzzing
 
 `tests/fuzz/fuzz_clip.cpp` is a libFuzzer target on `Guard::clip` for the FR3. Two oracles check each result: O1
-checks it with no geometry, and O2 walks the committed move with its own FK from `data/fr3.urdf`. The PR job runs the
-target for 90 s. A local build needs clang:
+checks it with no geometry, and O2 walks the committed move with its own FK and its own arm model. O2 does not read
+the arm model of the guard. It reads the self capsules, the self pairs and the FK from franka_description
+(`data/franka_description`, written by `tools/franka_description_fr3.py`), and the self clearance and the test
+gripper from a hand-checked table in `tests/fuzz/oracle.hpp`. The PR job runs the target for 90 s. A local build needs clang:
 
 ```bash
 clang++ -std=c++17 -O1 -g -fsanitize=fuzzer,address,undefined -I include -I tests -isystem /usr/include/eigen3 \
