@@ -195,8 +195,32 @@ refuse each other one with `std::invalid_argument`. The PR job runs the target f
 clang++ -std=c++17 -O1 -g -fsanitize=fuzzer,address,undefined -I include -I tests -isystem /usr/include/eigen3 \
   -DSK_FUZZ_URDF="\"$PWD/data/fr3.urdf\"" tests/fuzz/fuzz_clip.cpp -o fuzz_clip
 clang++ -std=c++17 -O2 -I include -I tests -isystem /usr/include/eigen3 tests/fuzz/make_seeds.cpp -o make_seeds
-mkdir -p corpus && ./make_seeds corpus && ./fuzz_clip -max_len=2048 corpus
+mkdir -p corpus seeds && ./make_seeds seeds && ./fuzz_clip -max_len=2048 corpus tests/fuzz/corpus/clip seeds
 ```
+
+Each fuzz run starts from three sets of inputs:
+
+- the seeds that `tests/fuzz/make_seeds.cpp` writes;
+- the committed corpus `tests/fuzz/corpus/clip`, a small set of found inputs that keeps the coverage of a long run;
+- the cached corpus `clip-corpus-*`, which a run on `main` saves and which grows from run to run.
+
+The C++ job replays the committed corpus, so a change to the core that breaks a found input fails the PR.
+
+To refresh the committed corpus, keep the least set of inputs that gives the same coverage. Use a build with no
+sanitizer: `-timeout=5` then drops an input that runs longer than 5 s, so the PR replay stays short. The seeds go into
+the new set first and come out after, because `make_seeds` writes them on each run.
+
+```bash
+clang++ -std=c++17 -O2 -g -fsanitize=fuzzer -I include -I tests -isystem /usr/include/eigen3 \
+  -DSK_FUZZ_URDF="\"$PWD/data/fr3.urdf\"" tests/fuzz/fuzz_clip.cpp -o fuzz_clip_plain
+mkdir -p minimal && cp seeds/* minimal/
+./fuzz_clip_plain -set_cover_merge=1 -max_len=2048 -timeout=5 minimal corpus tests/fuzz/corpus/clip
+(cd seeds && rm -f $(printf '../minimal/%s ' *))
+rm -r tests/fuzz/corpus/clip && mv minimal tests/fuzz/corpus/clip
+```
+
+A change to the input codec in `tests/fuzz/clip_case.hpp` gives each saved input another meaning: after such a change,
+refresh the committed corpus from a new run.
 
 With g++, build `fuzz_clip.cpp` with `tests/fuzz/replay_main.cpp` to replay saved inputs.
 

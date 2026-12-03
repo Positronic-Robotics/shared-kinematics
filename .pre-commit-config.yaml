@@ -1,3 +1,6 @@
+# The fuzz corpus holds raw input bytes: no hook may change them.
+exclude: ^tests/fuzz/corpus/
+
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.15.2
