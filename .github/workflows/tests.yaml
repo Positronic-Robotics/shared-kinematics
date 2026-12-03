@@ -110,7 +110,9 @@ jobs:
           echo "start corpus: $(ls cached-corpus | wc -l) cached, $(ls "$COMMITTED" | wc -l) committed"
           start=(cached-corpus "$COMMITTED" seeds)
           if [ "$SAMPLE" -gt 0 ]; then
-            find cached-corpus "$COMMITTED" -type f -exec cp -t pool {} +
+            # A corpus file is named by its content hash, so an input in both the cache and the commit has one name.
+            # Plain cp exits 1 on the second copy of a name; --update=none skips it.
+            find cached-corpus "$COMMITTED" -type f -exec cp --update=none -t pool {} +
             find pool -type f | shuf -n "$SAMPLE" | xargs -r mv -t sample
             start=(sample seeds)
             echo "fuzz from: $(ls sample | wc -l) corpus inputs at random, $(ls seeds | wc -l) seeds"
