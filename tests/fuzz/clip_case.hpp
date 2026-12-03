@@ -27,6 +27,38 @@ using shared_kinematics::Plane;
 using shared_kinematics::SideKind;
 using shared_kinematics::WorldCapsule;
 
+// The FR3 test model as a rig runs it: the gripper bodies join the self pairs as the group "gripper", against each
+// link two or more joints from the flange, as load_arm(..., gripper_self_pairs=True) builds them.
+inline shared_kinematics::ArmModel rig_model(const Eigen::Isometry3d& base_pose = Eigen::Isometry3d::Identity()) {
+  shared_kinematics::ArmModel m = fr3::model(base_pose);
+  const int arm = static_cast<int>(m.self.capsules.size());
+  std::vector<int> gripper;
+  for (const shared_kinematics::Body& b : m.bodies)
+    if (b.capsule.link == fr3::kFlange) {
+      shared_kinematics::Capsule c = b.capsule;
+      c.name = "gripper";
+      gripper.push_back(static_cast<int>(m.self.capsules.size()));
+      m.self.capsules.push_back(c);
+    }
+  const std::vector<int>& flange = m.chain.moving_joints(fr3::kFlange);
+  std::vector<std::string> groups;
+  for (int i = 0; i < arm; ++i) {
+    const shared_kinematics::Capsule& c = m.self.capsules[i];
+    if (std::find(groups.begin(), groups.end(), c.name) != groups.end()) continue;
+    groups.push_back(c.name);
+    const std::vector<int>& own = m.chain.moving_joints(c.link);
+    int apart = 0;
+    for (int j : flange) apart += std::find(own.begin(), own.end(), j) == own.end();
+    for (int j : own) apart += std::find(flange.begin(), flange.end(), j) == flange.end();
+    if (apart < 2) continue;
+    shared_kinematics::SelfPair pair{c.name + "-gripper", {}, gripper, shared_kinematics::ParallelTest::kAngle, true};
+    for (int k = 0; k < arm; ++k)
+      if (m.self.capsules[k].name == c.name) pair.a.push_back(k);
+    m.self.pairs.push_back(pair);
+  }
+  return m;
+}
+
 // A flag byte below kSpecials picks one of these values in place of the mapped value.
 inline constexpr int kSpecials = 16;
 
@@ -370,7 +402,7 @@ inline Scene scene_of(const Case& c) {
       Eigen::Isometry3d pose = Eigen::Isometry3d::Identity();
       pose.translation() = Vector3d(o.x, o.y, 0.0);
       pose.linear() = turn(o.yaw, 0.0, 0.0);
-      s.others.push_back(shared_kinematics::Guard(fr3::model(pose), {}, s.params).swept_capsules(o.q_a, o.q_b));
+      s.others.push_back(shared_kinematics::Guard(rig_model(pose), {}, s.params).swept_capsules(o.q_a, o.q_b));
       s.moves.push_back(ArmMove{pose, o.q_a, o.q_b});
     } else {
       OtherBody body;
