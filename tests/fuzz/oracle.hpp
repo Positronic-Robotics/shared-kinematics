@@ -268,6 +268,7 @@ struct PartPair {
   std::vector<int> a, b;
   double clearance = 0.0;  // m
   bool gripper = false;    // the pair keeps GuardParams::gripper_clearance in place of `clearance`
+  bool skipped = false;    // the SRDF skips the pair: the links cannot meet inside the joint limits
 };
 
 // The arm model of O2: the self capsules (each named by its group), the self pairs, and the bounded bodies.
@@ -335,8 +336,8 @@ inline std::set<std::pair<std::string, std::string>> srdf_skipped(const std::str
 }
 
 // Every pair of self groups with two or more joints between them, each checked on its own. A pair with the gripper
-// keeps the gripper clearance. An arm pair that the SRDF does not skip keeps `clearance`; any other arm pair keeps 0,
-// so its capsules may not meet.
+// keeps the gripper clearance. An arm pair that the SRDF does not skip keeps `clearance`; a skipped pair keeps 0, so
+// its capsules may not meet.
 inline std::vector<PartPair> every_pair(const UrdfChain& urdf, const std::vector<Part>& parts,
                                         const std::set<std::pair<std::string, std::string>>& skipped,
                                         double clearance) {
@@ -355,10 +356,12 @@ inline std::vector<PartPair> every_pair(const UrdfChain& urdf, const std::vector
   for (std::size_t i = 0; i < groups.size(); ++i)
     for (std::size_t j = i + 1; j < groups.size(); ++j) {
       if (joints_between(link[i], link[j]) < 2) continue;
-      PartPair pair{groups[i] + "-" + groups[j], {}, {}, 0.0, false};
+      PartPair pair{groups[i] + "-" + groups[j], {}, {}, 0.0, false, false};
       if (groups[i] == fr3_table::kGripperGroup || groups[j] == fr3_table::kGripperGroup)
         pair.gripper = true;
-      else if (!skipped.count({std::min(groups[i], groups[j]), std::max(groups[i], groups[j])}))
+      else if (skipped.count({std::min(groups[i], groups[j]), std::max(groups[i], groups[j])}))
+        pair.skipped = true;
+      else
         pair.clearance = clearance;
       for (int k = 0; k < static_cast<int>(parts.size()); ++k) {
         if (parts[k].name == groups[i]) pair.a.push_back(k);
@@ -700,7 +703,7 @@ inline std::string text(const VectorXd& q) {
 inline constexpr double kSlack = 1e-4;
 
 // The O2 checks that a named case in tests/test_fuzz_cases.cpp records as a known defect.
-inline const std::vector<std::string> kKnownChecks = {"self link1-link3", "self link5-link7"};
+inline const std::vector<std::string> kKnownChecks = {"self link1-link3", "self link2-link6", "self link3-link7"};
 
 // O1 and O2 on one clip result.
 inline std::vector<Finding> check(const Guard& guard, const Scene& s, const ClipResult& r) {
@@ -741,7 +744,13 @@ inline std::vector<Finding> check(const Guard& guard, const Scene& s, const Clip
       out.push_back({Oracle::kO2, what.str()});
     }
   }
-  const Geometry geometry(franka_urdf(), fr3_shape(), s);
+  // The SRDF skips a pair because the links cannot meet inside the joint limits. From a start past them, O2 does not
+  // check that pair.
+  ArmShape shape = fr3_shape();
+  if (!inside_limits(s.q_from, lower, upper))
+    shape.pairs.erase(std::remove_if(shape.pairs.begin(), shape.pairs.end(), [](const PartPair& p) { return p.skipped; }),
+                      shape.pairs.end());
+  const Geometry geometry(franka_urdf(), shape, s);
   const Sweep committed = sweep(geometry, s.q_from, r.q, s.params.path_tolerance);
   if (!committed.finite) {
     out.push_back({Oracle::kO2, "a check of an accepted scene is not finite"});

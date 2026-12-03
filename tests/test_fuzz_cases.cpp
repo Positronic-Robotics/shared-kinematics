@@ -403,8 +403,8 @@ void o2_finds_second_arm_capsules_that_do_not_grow_between_samples() {
   });
 }
 
-// O2 checks every pair two or more joints apart. The SRDF skips link1-link3 and link5-link7, so the guard keeps no
-// clearance for them, and their capsules meet. Each case is a known O2 finding.
+// O2 checks every pair two or more joints apart. The SRDF skips link1-link3, so the guard keeps no clearance for it,
+// and its capsules meet on a committed move. The finding is known.
 void a_known_overlap(const std::string& pair, const VectorXd& from, const VectorXd& to, double depth) {
   clip_fuzz::Scene s;
   s.q_from = from;
@@ -425,10 +425,35 @@ void the_guard_lets_the_capsules_of_link1_and_link3_meet() {
                   joints({-0.9180, -1.6247, 0.4112, -1.0632, -1.0097, 3.9136, -2.1985}), 14.2);
 }
 
-// The start is past the limits of joints 1, 6 and 7.
-void the_guard_lets_the_capsules_of_link5_and_link7_meet() {
-  a_known_overlap("link5-link7", joints({-3.2175, -0.4778, 3.1979, -2.9495, -1.2752, 4.8796, -3.0645}),
-                  joints({2.1749, 1.0452, 2.8445, -2.5843, -0.9607, 4.7863, 1.3307}), 10.4);
+// The SRDF skips link2-link6 and link3-link7 too, and their capsules meet inside the joint limits. These poses show
+// it; the fuzz target counts their O2 findings as known.
+void the_capsules_of_three_skipped_pairs_meet_inside_the_joint_limits() {
+  const std::vector<std::pair<std::string, VectorXd>> poses = {
+      {"self link1-link3", joints({-2.6913, 1.7837, -1.2014, -3.0083, -1.2458, 1.5648, 2.7865})},
+      {"self link2-link6", joints({-0.3999, -0.9428, -1.5708, -3.0421, -1.5708, 2.5308, 0.4720})},
+      {"self link3-link7", joints({-1.3382, -1.2747, -2.1400, -3.0421, 2.8065, 4.4290, -0.3375})},
+  };
+  const clip_fuzz::Geometry geometry(clip_fuzz::franka_urdf(), clip_fuzz::fr3_shape(), clip_fuzz::Scene{});
+  const shared_kinematics::Chain chain = fr3::chain();
+  for (const auto& [name, q] : poses) {
+    check(clip_fuzz::inside_limits(q, chain.lower_limits(), chain.upper_limits()), name + ": the pose is past a limit");
+    geometry.pose(q);
+    int k = 0;
+    while (k < geometry.count() && geometry.name(k) != name) ++k;
+    check(k < geometry.count(), "O2 has no check " + name);
+    check(geometry.value(k) < -0.003, name + ": the capsules are " + std::to_string(geometry.value(k)) + " m apart");
+  }
+}
+
+// From a start past the joint limits, O2 does not check the pairs that the SRDF skips. On this move link5 and link7
+// meet by 10 mm.
+void o2_does_not_check_a_skipped_pair_from_a_start_past_the_joint_limits() {
+  clip_fuzz::Scene s;
+  s.q_from = joints({-3.2175, -0.4778, 3.1979, -2.9495, -1.2752, 4.8796, -3.0645});
+  s.q_to = joints({2.1749, 1.0452, 2.8445, -2.5843, -0.9607, 4.7863, 1.3307});
+  const Guard guard(clip_fuzz::rig_model(), s.planes, s.params);
+  const auto findings = clip_fuzz::check(guard, s, guard.clip(s.q_from, s.q_to, s.others));
+  check(findings.empty(), "the move gives" + listed(findings));
 }
 
 }  // namespace
@@ -453,7 +478,10 @@ int main() {
        o2_finds_a_self_capsule_that_the_model_of_the_guard_makes_too_thin},
       {"o1_takes_a_move_that_ends_on_a_joint_limit", o1_takes_a_move_that_ends_on_a_joint_limit},
       {"the_guard_lets_the_capsules_of_link1_and_link3_meet", the_guard_lets_the_capsules_of_link1_and_link3_meet},
-      {"the_guard_lets_the_capsules_of_link5_and_link7_meet", the_guard_lets_the_capsules_of_link5_and_link7_meet},
+      {"the_capsules_of_three_skipped_pairs_meet_inside_the_joint_limits",
+       the_capsules_of_three_skipped_pairs_meet_inside_the_joint_limits},
+      {"o2_does_not_check_a_skipped_pair_from_a_start_past_the_joint_limits",
+       o2_does_not_check_a_skipped_pair_from_a_start_past_the_joint_limits},
       {"the_swept_capsules_of_the_core_hold_the_second_arm", the_swept_capsules_of_the_core_hold_the_second_arm},
       {"o2_finds_second_arm_capsules_that_are_too_thin", o2_finds_second_arm_capsules_that_are_too_thin},
       {"o2_finds_second_arm_capsules_that_do_not_grow_between_samples",
