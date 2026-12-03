@@ -171,6 +171,13 @@ class Guard {
   // For each joint, the most that a plane distance changes per radian of that joint.
   const Eigen::VectorXd& plane_rate_bounds() const { return plane_rate_; }
 
+  // The least clearance that clip keeps for self pair `pair`: gripper_clearance for a gripper pair, else the
+  // clearance of the self-collision model.
+  double self_pair_limit(int pair) const {
+    require::index(pair, static_cast<int>(model_.self.pairs.size()), "the self pair index");
+    return model_.self.pairs[pair].gripper ? params_.gripper_clearance : model_.self.clearance;
+  }
+
   // The target is q_to with each joint kept joint_limit_margin inside its limits, or at its value at q_from when
   // q_from is past that. The result is the point of the straight joint move from q_from to the target farthest
   // along it whose path keeps each check at its floor. The floor of a check is its limit, or its value at q_from
@@ -506,8 +513,7 @@ class Guard {
 
   double limit_of(const Context& ctx, int k) const {
     const Location at = locate(ctx, k);
-    if (at.kind == kSelf)
-      return model_.self.pairs[at.index].gripper ? params_.gripper_clearance : model_.self.clearance;
+    if (at.kind == kSelf) return self_pair_limit(at.index);
     if (at.kind == kPlane) return -allowance_of(planes_[at.index], model_.bodies[at.body].role);
     return params_.other_clearance;
   }

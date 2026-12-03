@@ -559,6 +559,28 @@ void a_negative_least_clearance_is_refused() {
   check(refused([&] { Guard{m}; }), "the guard takes a negative self-collision clearance");
 }
 
+// A gripper pair keeps gripper_clearance and every other self pair the model clearance; an index past the pairs
+// is refused.
+void self_pair_limit_gives_the_clearance_that_each_self_pair_keeps() {
+  shared_kinematics::ArmModel model = fr3::model();
+  model.self.pairs[1].gripper = true;
+  GuardParams p;
+  p.gripper_clearance = 0.02;
+  const Guard guard(model, {}, p);
+  const int count = static_cast<int>(model.self.pairs.size());
+  for (int k = 0; k < count; ++k)
+    check(guard.self_pair_limit(k) == (k == 1 ? 0.02 : 0.09), "self pair " + std::to_string(k) + " has a wrong limit");
+  for (int k : {-1, count}) {
+    bool refused = false;
+    try {
+      guard.self_pair_limit(k);
+    } catch (const std::invalid_argument&) {
+      refused = true;
+    }
+    check(refused, "self pair index " + std::to_string(k) + " is not refused");
+  }
+}
+
 // Each numeric input of the public API refuses each value that has no meaning for it, with an error that names it.
 void each_numeric_input_refuses_a_value_with_no_meaning() {
   using shared_kinematics::ArmModel;
@@ -835,6 +857,8 @@ int main() {
        a_strict_path_tolerance_never_lets_a_move_through_another_body},
       {"a_small_swept_spacing_gives_the_most_swept_samples", a_small_swept_spacing_gives_the_most_swept_samples},
       {"a_large_finite_direction_gives_a_unit_normal_and_axis", a_large_finite_direction_gives_a_unit_normal_and_axis},
+      {"self_pair_limit_gives_the_clearance_that_each_self_pair_keeps",
+       self_pair_limit_gives_the_clearance_that_each_self_pair_keeps},
       {"each_numeric_input_refuses_a_value_with_no_meaning", each_numeric_input_refuses_a_value_with_no_meaning},
       {"a_negative_least_clearance_is_refused", a_negative_least_clearance_is_refused},
       {"a_joint_axis_that_is_not_finite_is_refused", a_joint_axis_that_is_not_finite_is_refused},

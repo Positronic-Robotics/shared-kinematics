@@ -93,6 +93,7 @@ now = guard.capsules_at(q)  # list[WorldCapsule], rig frame, for speed_scale
 | `Guard.distances` | `(q, others = []) -> Distances` |
 | `Guard.swept_capsules` | `(q_from, q_to) -> list[WorldCapsule]` |
 | `Guard.capsules_at` | `(q) -> list[WorldCapsule]` |
+| `Guard.self_pair_limit` | `(pair: int) -> float`: the least clearance that `clip` keeps for that self pair |
 | `ClipResult` | `q`, `fraction`, `bound_sides: list[str]`, `self_bound: bool`, `others_bound: list[int]`, `slid: bool`, `joint_limit: list[int]` (the joints that clip kept inside the joint range), `bound: bool` |
 | `ScaleResult` | `s: float`, `slowest: str \| None` (a side name, or `other:<index>`) |
 | `Distances` | `planes: list[PlaneDistance]`, `pairs: list[PairDistance]`, `others: list[OtherDistance]`; each row has its gradient |
@@ -124,6 +125,7 @@ ScaleResult speed_scale(const VectorXd& q, const VectorXd& dq_step, double dt,
 Distances distances(const VectorXd& q, const std::vector<OtherBody>& others = {}) const;
 OtherBody swept_capsules(const VectorXd& q_from, const VectorXd& q_to) const;
 OtherBody capsules_at(const VectorXd& q) const;
+double self_pair_limit(int pair) const;
 ```
 
 The C++ side has no URDF parser. Python reads the URDF and builds the chain (`chain_from_urdf`).
