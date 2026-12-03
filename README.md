@@ -28,8 +28,9 @@ A driver holds one `Guard` per arm. The guard knows the arm model, the box of th
 - A side is a plane `(n, d)` in the rig frame: a point `x` is inside when `n . x + d >= 0`. Each arm reads the
   planes through its base pose `T_rig_base`.
 - A part has a role. A `pad` may go past a side by the pad allowance of that side. A `rigid` part keeps a margin
-  from every side. `Box` sets the allowances by the desk rule: a pad may go below a `surface` desk by the finger-bend
-  travel of the gripper; every other allowance of a pad is 0; every rigid part keeps `margin`.
+  from every side. `Box` sets the allowances by the desk rule: a pad keeps `pad_margin` (default 0) from every side,
+  and may go below a `surface` desk by the finger-bend travel of the gripper less `pad_margin`; every rigid part keeps
+  `margin`.
 - The floor of each check is its limit, or its value at `q_from` when that is less. So a part that is already past
   its floor can move back in, and cannot move further out.
 - Between two checked points of the walk, a check falls at most `path_tolerance` (1 mm) below its floor. The sample
@@ -98,7 +99,7 @@ now = guard.capsules_at(q)  # list[WorldCapsule], rig frame, for speed_scale
 | `ScaleResult` | `s: float`, `slowest: str \| None` (a side name, or `other:<index>`) |
 | `Distances` | `planes: list[PlaneDistance]`, `pairs: list[PairDistance]`, `others: list[OtherDistance]`; each row has its gradient |
 | `GuardParams` | `path_tolerance=0.001`, `least_samples=16`, `bisections=8`, `approach_gain=2.0`, `touch_speed=0.05`, `other_clearance=0.05`, `swept_spacing=0.01`, `max_swept_samples=64`, `gripper_clearance=0.01`, `joint_limit_margin=0.0` (rad) |
-| `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005` |
+| `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005`, `pad_margin: float = 0.0` |
 | `Side` | `name: str`, `kind: 'surface' \| 'virtual'`, `n: (x, y, z)`, `d: float` |
 | `Attachment` | `name`, `mount_type`, `link`, `a`, `b`, `radius`, `pairs_with: list[str] \| None = None` |
 

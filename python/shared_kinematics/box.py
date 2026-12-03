@@ -26,7 +26,8 @@ class Side(BaseModel):
 class Box(BaseModel):
     """The sides of a rig and the desk rule.
 
-    A pad may go below a `surface` desk by `finger_bend_travel`; every other part keeps `margin` from every side.
+    A pad keeps `pad_margin` from every side, and may go below a `surface` desk by `finger_bend_travel` less
+    `pad_margin`. Every other part keeps `margin` from every side.
     """
 
     model_config = ConfigDict(frozen=True, extra='forbid')
@@ -34,6 +35,7 @@ class Box(BaseModel):
     sides: list[Side]
     finger_bend_travel: Length = 0.0
     margin: Length = 0.005
+    pad_margin: Length = 0.0
 
     def planes(self) -> list[Plane]:
         return [
@@ -42,7 +44,7 @@ class Box(BaseModel):
                 _KINDS[side.kind],
                 np.array(side.n),
                 side.d,
-                self.finger_bend_travel if side.name == DESK and side.kind == 'surface' else 0.0,
+                (self.finger_bend_travel if side.name == DESK and side.kind == 'surface' else 0.0) - self.pad_margin,
                 -self.margin,
             )
             for side in self.sides
