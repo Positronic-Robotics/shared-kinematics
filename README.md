@@ -181,15 +181,7 @@ to each recorded result.
 
 `tests/fuzz/fuzz_clip.cpp` is a libFuzzer target on `Guard::clip` for the FR3. Two oracles check each result: O1
 checks it with no geometry, and O2 walks the committed move with its own FK from `data/fr3.urdf`. The PR job runs the
-target for 90 s. It starts from three sets of inputs:
-
-- the seeds that `tests/fuzz/make_seeds.cpp` writes;
-- the committed corpus `tests/fuzz/corpus/clip`, a small set of found inputs that keeps the coverage of a long run;
-- the cached corpus `clip-corpus-*`, which a run on `main` saves and which grows from run to run.
-
-The C++ job replays the committed corpus, so a change to the core that breaks a found input fails the PR.
-
-A local build needs clang:
+target for 90 s. A local build needs clang:
 
 ```bash
 clang++ -std=c++17 -O1 -g -fsanitize=fuzzer,address,undefined -I include -I tests -isystem /usr/include/eigen3 \
@@ -197,6 +189,14 @@ clang++ -std=c++17 -O1 -g -fsanitize=fuzzer,address,undefined -I include -I test
 clang++ -std=c++17 -O2 -I include -I tests -isystem /usr/include/eigen3 tests/fuzz/make_seeds.cpp -o make_seeds
 mkdir -p corpus seeds && ./make_seeds seeds && ./fuzz_clip -max_len=2048 corpus tests/fuzz/corpus/clip seeds
 ```
+
+Each fuzz run starts from three sets of inputs:
+
+- the seeds that `tests/fuzz/make_seeds.cpp` writes;
+- the committed corpus `tests/fuzz/corpus/clip`, a small set of found inputs that keeps the coverage of a long run;
+- the cached corpus `clip-corpus-*`, which a run on `main` saves and which grows from run to run.
+
+The C++ job replays the committed corpus, so a change to the core that breaks a found input fails the PR.
 
 To refresh the committed corpus, keep the least set of inputs that gives the same coverage. Use a build with no
 sanitizer: `-timeout=5` then drops an input that runs longer than 5 s, so the PR replay stays short. The seeds go into
