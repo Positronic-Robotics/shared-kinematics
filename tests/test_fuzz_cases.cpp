@@ -636,8 +636,8 @@ double least_clearance(const std::vector<clip_fuzz::Frame>& f, const clip_fuzz::
 
 // O2 reads the capsules of another body through a bounding-sphere tree and starts from the capsule of the last value.
 // Along moves near swept capsules, capsules of 1e300 m and capsules that are not finite, each value is the least
-// clearance over every capsule. The sphere test of a capsule can round 1 ulp above its clearance and skip it for a
-// capsule as near, so a value may lie up to 1e-12 above the least clearance, never below.
+// clearance over every capsule, to within rounding: the sphere test of a capsule can round 1 ulp above its clearance
+// and skip it for a capsule as near, and an Eigen product can round by the alignment of its result.
 void o2_gives_the_least_clearance_over_every_capsule_of_another_body() {
   const clip_fuzz::UrdfChain& urdf = clip_fuzz::franka_urdf();
   const clip_fuzz::ArmShape& shape = clip_fuzz::fr3_shape();
@@ -659,7 +659,7 @@ void o2_gives_the_least_clearance_over_every_capsule_of_another_body() {
         check(geometry.name(k).rfind("other " + std::to_string(other) + " ", 0) == 0, "check " + geometry.name(k));
         const double least = least_clearance(f, shape.bodies[(k - first) % bodies], s.others[other]);
         const double v = geometry.value(k);
-        const bool near = v == least || (v > least && v - least <= 1e-12 * (1 + std::abs(least)));
+        const bool near = v == least || std::abs(v - least) <= 1e-12 * (1 + std::abs(least));
         check(near, "trial " + std::to_string(trial) + ", " + geometry.name(k) + ": O2 reads " + exact(v) +
                         ", every capsule " + exact(least));
         ++compared;
