@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -249,12 +250,19 @@ inline std::vector<std::uint8_t> encode(Case c) {
   return out.bytes;
 }
 
+// The straight joint move of a second FR3 whose base is at `base_pose` in the rig frame.
+struct ArmMove {
+  Eigen::Isometry3d base_pose = Eigen::Isometry3d::Identity();
+  VectorXd q_a, q_b;
+};
+
 // The arguments of one Guard and one clip call.
 struct Scene {
   GuardParams params;
   Eigen::Isometry3d base_pose = Eigen::Isometry3d::Identity();
   std::vector<Plane> planes;
   std::vector<OtherBody> others;
+  std::vector<std::optional<ArmMove>> moves;  // per other body: the second-arm move that it sweeps, if any
   VectorXd q_from, q_to;
   double cut = 0.5;
 };
@@ -363,10 +371,12 @@ inline Scene scene_of(const Case& c) {
       pose.translation() = Vector3d(o.x, o.y, 0.0);
       pose.linear() = turn(o.yaw, 0.0, 0.0);
       s.others.push_back(shared_kinematics::Guard(fr3::model(pose), {}, s.params).swept_capsules(o.q_a, o.q_b));
+      s.moves.push_back(ArmMove{pose, o.q_a, o.q_b});
     } else {
       OtherBody body;
       for (const CapsuleSpec& cs : o.capsules) body.push_back({cs.a, cs.b, cs.radius});
       s.others.push_back(body);
+      s.moves.push_back(std::nullopt);
     }
   }
   s.cut = std::isfinite(c.cut) ? std::clamp(c.cut, 0.0, 1.0) : 0.5;
