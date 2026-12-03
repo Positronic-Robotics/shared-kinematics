@@ -89,6 +89,12 @@ inline std::vector<std::pair<std::string, Case>> seed_cases() {
     c.upper_side = 1;
     c.past_by = 0.1;
     out.emplace_back("past_a_joint_limit", c);
+    c.tuned = 1;
+    c.joint_limit_margin = 0.05;
+    c.gripper_clearance = 0.02;
+    c.approach_gain = 1.0;
+    c.touch_speed = 0.02;
+    out.emplace_back("tuned_past_a_joint_limit", c);
   }
   {
     Case c = far_case(VectorXd::Zero(7));

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -184,6 +185,8 @@ struct Case {
   std::array<double, 12> rig_tilt{};
   std::vector<OtherSpec> others;
   double cut = 0.5;  // the point of the committed move that clip must not cut again
+  std::uint8_t tuned = 0;  // odd: the four values below replace those of the parameter set
+  double joint_limit_margin = 0.0, gripper_clearance = 0.01, approach_gain = 2.0, touch_speed = 0.05;
 };
 
 inline constexpr double kPi = 3.141592653589793;
@@ -267,6 +270,14 @@ void serialize(IO& io, Case& c) {
     }
   }
   io.real(c.cut, 0.0, 1.0);
+  // Last, so an input that ends after `cut` decodes to the same case as before.
+  io.u8(c.tuned);
+  if (c.tuned % 2) {
+    io.real(c.joint_limit_margin, 0.0, 0.3);
+    io.real(c.gripper_clearance, 0.0, 0.1);
+    io.real(c.approach_gain, 0.0, 10.0);
+    io.real(c.touch_speed, 0.0, 0.5);
+  }
 }
 
 inline Case decode(const std::uint8_t* data, std::size_t size) {
@@ -323,6 +334,49 @@ inline GuardParams params_of(int i) {
   return p;
 }
 
+// The parameter set of a case, with its four tuned values when `tuned` is odd.
+inline GuardParams scene_params(const Case& c) {
+  GuardParams p = params_of(c.params);
+  if (c.tuned % 2) {
+    p.joint_limit_margin = c.joint_limit_margin;
+    p.gripper_clearance = c.gripper_clearance;
+    p.approach_gain = c.approach_gain;
+    p.touch_speed = c.touch_speed;
+  }
+  return p;
+}
+
+// Whether the guard must take these parameters: each in its range and finite, and a joint limit margin that leaves
+// each FR3 joint a range.
+inline bool params_valid(const GuardParams& p) {
+  const auto nonnegative = [](double x) { return std::isfinite(x) && x >= 0; };
+  const auto positive = [](double x) { return std::isfinite(x) && x > 0; };
+  bool out = positive(p.path_tolerance) && p.least_samples >= 1 && p.bisections >= 0 &&
+             nonnegative(p.approach_gain) && nonnegative(p.touch_speed) && nonnegative(p.other_clearance) &&
+             positive(p.swept_spacing) && p.max_swept_samples >= 1 && nonnegative(p.gripper_clearance) &&
+             nonnegative(p.joint_limit_margin);
+  for (int j = 0; j < 7 && out; ++j)
+    out = fr3::kLower[j] + p.joint_limit_margin <= fr3::kUpper[j] - p.joint_limit_margin;
+  return out;
+}
+
+// P1: the guard takes valid parameters and refuses the others with std::invalid_argument. Gives the fault, if any.
+inline std::optional<std::string> params_refusal(const GuardParams& p) {
+  bool took = true;
+  try {
+    shared_kinematics::Guard(rig_model(), {}, p);
+  } catch (const std::invalid_argument&) {
+    took = false;
+  }
+  if (took == params_valid(p)) return std::nullopt;
+  std::ostringstream what;
+  what.precision(17);
+  what << "the guard " << (took ? "takes" : "refuses") << " joint_limit_margin " << p.joint_limit_margin
+       << ", gripper_clearance " << p.gripper_clearance << ", approach_gain " << p.approach_gain << ", touch_speed "
+       << p.touch_speed;
+  return what.str();
+}
+
 inline Eigen::Matrix3d turn(double z, double y, double x) {
   return (Eigen::AngleAxisd(z, Vector3d::UnitZ()) * Eigen::AngleAxisd(y, Vector3d::UnitY()) *
           Eigen::AngleAxisd(x, Vector3d::UnitX()))
@@ -363,7 +417,7 @@ inline std::vector<Plane> rig_box(const Case& c) {
 // The scene of a case. Raises std::invalid_argument when the swept move of a second arm cannot be built.
 inline Scene scene_of(const Case& c) {
   Scene s;
-  s.params = params_of(c.params);
+  s.params = scene_params(c);
   if (c.moved_base % 2) {
     s.base_pose.linear() = turn(c.angles(0), c.angles(1), c.angles(2));
     s.base_pose.translation() = c.shift;
