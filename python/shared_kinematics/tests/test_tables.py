@@ -172,3 +172,67 @@ def test_a_yam_move_from_the_start_pose_to_the_park_pose_is_not_cut():
     result = sk.guard(model).clip(YAM_START, YAM_PARK)
     assert not result.bound
     np.testing.assert_array_equal(result.q, YAM_PARK)
+
+
+WXAI_REST = np.zeros(6)
+WXAI_HOME = np.array([0.0, 1.571, 1.178, 0.0, 0.0, 0.0])
+
+
+@pytest.mark.parametrize('link', ['base_link', 'link_1', 'link_2', 'link_3', 'link_4', 'link_5'])
+def test_the_wxai_capsules_of_each_link_cover_its_mesh(link):
+    capsules = [c for c in sk.arm_table('wxai').capsules if c.link == link]
+    assert capsules
+    assert outside(surface(trimesh.load(MESHES / 'wxai' / f'{link}.stl'), seed=7), capsules).max() <= 0.0
+
+
+@pytest.mark.parametrize('opening', [0.0, 0.01, 0.022, 0.035, 0.044])
+def test_the_wxai_v0_follower_capsules_cover_its_meshes_over_the_finger_slide(opening):
+    tool = fit_tool()
+    table = sk.gripper_table('wxai_v0_follower')
+    body = [c for c in table.capsules if c.name == 'body']
+    assert outside(surface(trimesh.load(MESHES / 'wxai' / 'link_6.stl'), seed=3), body).max() <= 0.0
+    for side in ('left', 'right'):
+        assert outside(tool.wxai_slid(side, 'carriage', opening), body).max() <= 0.0
+        finger = [c for c in table.capsules if c.name.startswith(f'{side}_finger')]
+        assert {c.role for c in finger} == {'pad'}
+        assert outside(tool.wxai_slid(side, 'gripper', opening), finger).max() <= 0.0
+
+
+def test_the_wxai_v0_follower_capsules_cover_the_d405_and_its_mount():
+    tool = fit_tool()
+    table = sk.gripper_table('wxai_v0_follower')
+    assert outside(tool.wxai_d405_mount(), [c for c in table.capsules if c.name.startswith('d405_mount')]).max() <= 0
+    assert outside(tool.wxai_d405(), [c for c in table.capsules if c.name == 'd405']).max() <= 0.0
+
+
+def test_only_the_fixed_base_of_the_wxai_stays_out_of_the_box_checks():
+    assert {c.link for c in sk.arm_table('wxai').capsules if not c.in_planes} == {'base_link'}
+
+
+def wxai_model() -> sk.ArmModel:
+    urdf = (REPO / 'data' / 'wxai_follower.urdf').read_text()
+    return sk.load_arm(urdf, sk.arm_table('wxai'), sk.gripper_table('wxai_v0_follower'), gripper_self_pairs=True)
+
+
+@pytest.mark.parametrize('pose', [WXAI_REST, WXAI_HOME])
+def test_each_wxai_self_pair_keeps_its_clearance_at_the_rest_and_the_home_pose(pose):
+    """Else the self check stops the park at rest, or the move home."""
+    model = wxai_model()
+    guard = sk.guard(model)
+    names = [pair.name for pair in model.self_collision.pairs]
+    assert names
+    for index, row in enumerate(guard.distances(pose).pairs):
+        assert row.clearance > guard.self_pair_limit(index), names[index]
+
+
+def test_a_wxai_move_from_home_to_rest_is_not_cut():
+    result = sk.guard(wxai_model()).clip(WXAI_HOME, WXAI_REST)
+    assert not result.bound
+    np.testing.assert_array_equal(result.q, WXAI_REST)
+
+
+def test_the_wxai_self_pairs_stop_a_wrist_turn_of_the_gripper_into_the_forearm():
+    folded = np.array([0.0, 1.571, 2.356, 0.0, 1.57, 0.0])
+    result = sk.guard(wxai_model()).clip(WXAI_HOME, folded)
+    assert result.self_bound
+    assert 0.0 < result.fraction < 1.0

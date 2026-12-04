@@ -262,6 +262,67 @@ def linear_4310_capsules() -> list[dict]:
     return out
 
 
+# The Trossen WidowX AI (data/wxai_follower.urdf): each link mesh sits at the origin of its link. The base is fixed to
+# the mount. The wxai_v0 follower end effector on the flange link_6: the link_6 housing, the D405 camera on its mount,
+# and each finger (carriage and finger) on a slide joint at WXAI_FINGERS, from 0 (closed) to WXAI_TRAVEL (open).
+WXAI_LINKS = ('base_link', 'link_1', 'link_2', 'link_3', 'link_4', 'link_5')
+WXAI_FINGERS = {'left': ((0.0865, 0.023, 0.0), (0.0, 1.0, 0.0)), 'right': ((0.0865, -0.023, 0.0), (0.0, -1.0, 0.0))}
+WXAI_TRAVEL = 0.044
+WXAI_D405_MOUNT = transform((0.012, 0.0, 0.0), (0.0, 0.0, 0.0))
+# The D405 collision box of the URDF in link_6: the camera joints from the mount to camera_link, then the box origin
+WXAI_D405 = (
+    WXAI_D405_MOUNT
+    @ transform((0.02927207801, 0.0, 0.03824951197), (0.0, 0.3490658503988659, 0.0))
+    @ transform((0.01085, 0.009, 0.021), (0.0, 0.0, 0.0))
+    @ transform((-0.0078, -0.009, 0.0), (0.0, 0.0, 0.0))
+)
+WXAI_D405_SIZE = (0.023, 0.042, 0.042)
+# As on the YAM: on a part of two capsules, the surface between the samples at the cut stays inside
+WXAI_GROW = 0.001
+
+
+def wxai_capsules() -> list[dict]:
+    out = []
+    for link in WXAI_LINKS:
+        points = mesh_points(trimesh.load(MESHES / 'wxai' / f'{link}.stl'))
+        out += rows(link, link, fit(points, WXAI_GROW), 'rigid', in_planes=link != 'base_link')
+    return out
+
+
+def wxai_slid(side: str, part: str, opening: float) -> np.ndarray:
+    """The mesh points of `part` on the `side` slide of the wxai_v0 follower in the link_6 frame, `opening` m from
+    closed."""
+    origin, axis = WXAI_FINGERS[side]
+    pose = transform(np.add(origin, np.multiply(axis, opening)), (0.0, 0.0, 0.0))
+    return moved(trimesh.load(MESHES / 'wxai' / f'{part}_{side}.stl'), pose)
+
+
+def wxai_over_slide(part: str) -> dict[str, np.ndarray]:
+    """The mesh points of `part` on each slide over the whole travel."""
+    openings = np.linspace(0.0, WXAI_TRAVEL, GRIP_STEPS)
+    return {side: np.vstack([wxai_slid(side, part, o) for o in openings]) for side in WXAI_FINGERS}
+
+
+def wxai_d405_mount() -> np.ndarray:
+    return moved(trimesh.load(MESHES / 'wxai' / 'camera_mount_d405.stl'), WXAI_D405_MOUNT)
+
+
+def wxai_d405() -> np.ndarray:
+    return moved(trimesh.creation.box(WXAI_D405_SIZE), WXAI_D405)
+
+
+def wxai_v0_follower_capsules() -> list[dict]:
+    """The housing with both carriages (they slide inside it), the D405 and its mount, and each finger."""
+    housing = mesh_points(trimesh.load(MESHES / 'wxai' / 'link_6.stl'))
+    body = np.vstack([housing, *wxai_over_slide('carriage').values()])
+    out = rows('body', None, fit(body, WXAI_GROW), 'rigid', True)
+    out += rows('d405_mount', None, fit(wxai_d405_mount(), WXAI_GROW), 'rigid', True)
+    out += rows('d405', None, fit(wxai_d405(), WXAI_GROW), 'rigid', True)
+    for side, points in wxai_over_slide('gripper').items():
+        out += rows(f'{side}_finger', None, fit(points, WXAI_GROW), 'pad', True)
+    return out
+
+
 def update(path: Path, capsules: list[dict]) -> None:
     table = json.loads(path.read_text())
     table['capsules'] = capsules
@@ -276,6 +337,8 @@ def main() -> None:
     update(TABLES / 'grippers' / 'robotiq_2f85.json', robotiq_2f85_capsules())
     update(TABLES / 'arms' / 'yam.json', yam_capsules())
     update(TABLES / 'grippers' / 'linear_4310.json', linear_4310_capsules())
+    update(TABLES / 'arms' / 'wxai.json', wxai_capsules())
+    update(TABLES / 'grippers' / 'wxai_v0_follower.json', wxai_v0_follower_capsules())
     for grip in (0.0, 1.0):
         parts = robotiq_2f85_parts(grip)
         tips = np.vstack([parts[f'{side}_silicone_pad'] for side in ('left', 'right')])

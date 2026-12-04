@@ -1,3 +1,6 @@
 fr3.urdf comes from the positronic repository (positronic/drivers/roboarm/fr3.urdf). The tests read it.
 yam.urdf comes from the positronic repository (positronic/assets/i2rt_yam/yam.urdf), which takes it from i2rt
 (robot_models/arm/yam/yam.urdf, MIT License) with the fingertips of the linear_4310 gripper. The tests read it.
+wxai_follower.urdf comes from the positronic repository (positronic/assets/mujoco/trossen_wxai/wxai_follower.urdf),
+which takes it from Trossen Robotics (trossen_arm_description, urdf/generated/wxai/wxai_follower.urdf, BSD 3-Clause
+License in meshes/wxai/LICENSE) with each mesh file name in place of its ROS package path. The tests read it.
