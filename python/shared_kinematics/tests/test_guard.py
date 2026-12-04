@@ -47,11 +47,32 @@ def test_the_desk_rule_lets_pads_below_a_surface_desk_and_keeps_rigid_parts_at_t
     assert virtual_desk.planes()[0].pad_allowance == 0.0
 
 
+def test_a_pad_margin_keeps_the_pads_off_each_side_and_less_far_below_a_surface_desk():
+    planes = {p.name: p for p in desk_and_walls(finger_bend_travel=0.008, margin=0.004, pad_margin=0.003).planes()}
+    assert planes['desk'].pad_allowance == pytest.approx(0.005)
+    assert planes['front'].pad_allowance == -0.003 and planes['back'].pad_allowance == -0.003
+    assert {p.rigid_allowance for p in planes.values()} == {-0.004}
+
+
+def test_a_target_through_the_desk_stops_the_pads_at_the_pad_margin(fr3, low):
+    pad_bodies = {b.capsule.name for b in fr3.bodies if b.role == sk.Role.PAD}
+    target = low.copy()
+    target[1] += 0.35  # the shoulder forward: the hand goes down and out
+    for pad_margin in (0.0, 0.02):
+        guard = sk.guard(fr3, desk_and_walls(z=0.05, pad_margin=pad_margin))
+        result = guard.clip(low, target)
+        assert result.bound_sides == ['desk']
+        pads = [r.distance for r in guard.distances(result.q).planes if r.side == 'desk' and r.body in pad_bodies]
+        assert min(pads) == pytest.approx(pad_margin, abs=0.001)
+
+
 def test_a_box_refuses_a_negative_travel_or_margin():
     with pytest.raises(ValueError):
         sk.Box(sides=[], finger_bend_travel=-0.001)
     with pytest.raises(ValueError):
         sk.Box(sides=[], margin=-0.001)
+    with pytest.raises(ValueError):
+        sk.Box(sides=[], pad_margin=-0.001)
 
 
 def test_the_planes_stay_in_the_rig_frame_and_each_arm_reads_them_through_its_base_pose(fr3, low):

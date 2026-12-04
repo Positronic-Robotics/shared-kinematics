@@ -1,0 +1,178 @@
+{
+  "arm": "yam",
+  "joints": [
+    "joint1",
+    "joint2",
+    "joint3",
+    "joint4",
+    "joint5",
+    "joint6"
+  ],
+  "flange": "link6",
+  "capsules": [
+    {
+      "name": "base",
+      "link": "base",
+      "a": [
+        0.0,
+        -0.077,
+        0.0308
+      ],
+      "b": [
+        -0.0,
+        0.0786,
+        0.0316
+      ],
+      "radius": 0.0501,
+      "role": "rigid",
+      "in_planes": false
+    },
+    {
+      "name": "link1_0",
+      "link": "link1",
+      "a": [
+        -0.0101,
+        -0.0235,
+        0.0004
+      ],
+      "b": [
+        -0.0385,
+        -0.0369,
+        -0.0167
+      ],
+      "radius": 0.0268,
+      "role": "rigid",
+      "in_planes": true
+    },
+    {
+      "name": "link1_1",
+      "link": "link1",
+      "a": [
+        -0.0375,
+        0.0288,
+        -0.0127
+      ],
+      "b": [
+        -0.0122,
+        0.0183,
+        -0.001
+      ],
+      "radius": 0.0319,
+      "role": "rigid",
+      "in_planes": true
+    },
+    {
+      "name": "link2",
+      "link": "link2",
+      "a": [
+        0.0,
+        -0.0323,
+        0.264
+      ],
+      "b": [
+        0.0002,
+        -0.0353,
+        -0.0003
+      ],
+      "radius": 0.0474,
+      "role": "rigid",
+      "in_planes": true
+    },
+    {
+      "name": "link3_0",
+      "link": "link3",
+      "a": [
+        -0.0602,
+        -0.0349,
+        -0.0228
+      ],
+      "b": [
+        0.0001,
+        -0.0348,
+        0.0
+      ],
+      "radius": 0.056,
+      "role": "rigid",
+      "in_planes": true
+    },
+    {
+      "name": "link3_1",
+      "link": "link3",
+      "a": [
+        -0.0628,
+        -0.0333,
+        -0.0918
+      ],
+      "b": [
+        -0.0595,
+        -0.0349,
+        -0.2447
+      ],
+      "radius": 0.045,
+      "role": "rigid",
+      "in_planes": true
+    },
+    {
+      "name": "link4",
+      "link": "link4",
+      "a": [
+        0.0024,
+        0.0307,
+        -0.0117
+      ],
+      "b": [
+        -0.0649,
+        0.0357,
+        -0.0632
+      ],
+      "radius": 0.0526,
+      "role": "rigid",
+      "in_planes": true
+    },
+    {
+      "name": "link5",
+      "link": "link5",
+      "a": [
+        0.0313,
+        -0.0,
+        0.013
+      ],
+      "b": [
+        0.0352,
+        -0.0,
+        -0.0051
+      ],
+      "radius": 0.0401,
+      "role": "rigid",
+      "in_planes": true
+    }
+  ],
+  "self_collision": {
+    "source": "the link pairs two or more joints apart that keep more than the clearance at the park pose (all joints 0) and at the start pose; the other pairs overlap there in the capsule model",
+    "clearance": 0.01,
+    "pairs": [
+      [
+        "base",
+        "link3"
+      ],
+      [
+        "base",
+        "link4"
+      ],
+      [
+        "base",
+        "link5"
+      ],
+      [
+        "link1",
+        "link5"
+      ]
+    ],
+    "gripper_pairs": [
+      "base",
+      "link1",
+      "link2",
+      "link3"
+    ]
+  }
+}

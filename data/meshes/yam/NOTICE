@@ -1,0 +1,4 @@
+The YAM meshes base.stl and link1.stl .. link5.stl come from i2rt (I2RT Robotics, https://github.com/i2rt-robotics/i2rt,
+commit 5d47b358bafb30c65e397f2ece506550a0db4594, robot_models/arm/yam/assets), through the positronic repository
+(positronic/assets/i2rt_yam), where quadric decimation takes link2.stl and link3.stl to 20,000 triangles each.
+i2rt is under the MIT License in LICENSE.

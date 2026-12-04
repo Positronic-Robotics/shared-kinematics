@@ -28,8 +28,9 @@ A driver holds one `Guard` per arm. The guard knows the arm model, the box of th
 - A side is a plane `(n, d)` in the rig frame: a point `x` is inside when `n . x + d >= 0`. Each arm reads the
   planes through its base pose `T_rig_base`.
 - A part has a role. A `pad` may go past a side by the pad allowance of that side. A `rigid` part keeps a margin
-  from every side. `Box` sets the allowances by the desk rule: a pad may go below a `surface` desk by the finger-bend
-  travel of the gripper; every other allowance of a pad is 0; every rigid part keeps `margin`.
+  from every side. `Box` sets the allowances by the desk rule: a pad keeps `pad_margin` (default 0) from every side,
+  and may go below a `surface` desk by the finger-bend travel of the gripper less `pad_margin`; every rigid part keeps
+  `margin`.
 - The floor of each check is its limit, or its value at `q_from` when that is less. So a part that is already past
   its floor can move back in, and cannot move further out.
 - Between two checked points of the walk, a check falls at most `path_tolerance` (1 mm) below its floor. The sample
@@ -86,7 +87,7 @@ now = guard.capsules_at(q)  # list[WorldCapsule], rig frame, for speed_scale
 | Name | Signature |
 |---|---|
 | `load_arm` | `(urdf: str, arm: ArmTable, gripper: GripperTable \| None = None, attachments: Sequence[Attachment] = (), base_pose: ndarray[4, 4] \| None = None, gripper_self_pairs: bool = False) -> ArmModel` |
-| `arm_table`, `gripper_table` | `(name: str) -> ArmTable`, `(name: str) -> GripperTable`: the bundled tables, for example `fr3` and `robotiq_2f85` |
+| `arm_table`, `gripper_table` | `(name: str) -> ArmTable`, `(name: str) -> GripperTable`: the bundled tables, for example `fr3`, `yam`, `robotiq_2f85` and `linear_4310` |
 | `guard` | `(model: ArmModel, box: Box \| None = None, params: GuardParams \| None = None) -> Guard` |
 | `Guard.clip` | `(q_from, q_to, others: list[list[WorldCapsule]] = []) -> ClipResult` |
 | `Guard.speed_scale` | `(q, dq_step, dt: float, others: list[list[WorldCapsule]] = []) -> ScaleResult` |
@@ -98,7 +99,7 @@ now = guard.capsules_at(q)  # list[WorldCapsule], rig frame, for speed_scale
 | `ScaleResult` | `s: float`, `slowest: str \| None` (a side name, or `other:<index>`) |
 | `Distances` | `planes: list[PlaneDistance]`, `pairs: list[PairDistance]`, `others: list[OtherDistance]`; each row has its gradient |
 | `GuardParams` | `path_tolerance=0.001`, `least_samples=16`, `bisections=8`, `approach_gain=2.0`, `touch_speed=0.05`, `other_clearance=0.05`, `swept_spacing=0.01`, `max_swept_samples=64`, `gripper_clearance=0.01`, `joint_limit_margin=0.0` (rad) |
-| `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005` |
+| `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005`, `pad_margin: float = 0.0` |
 | `Side` | `name: str`, `kind: 'surface' \| 'virtual'`, `n: (x, y, z)`, `d: float` |
 | `Attachment` | `name`, `mount_type`, `link`, `a`, `b`, `radius`, `pairs_with: list[str] \| None = None` |
 
@@ -144,11 +145,16 @@ The C++ side has no URDF parser. Python reads the URDF and builds the chain (`ch
   self pair, an attachment pair too, tests parallel axes by their angle. The fitted capsules hold the link meshes for the box and the other bodies.
   `link0` is fixed to the mount and stays out of the plane checks. `link1` turns with joint 1, so the box bounds it.
 - **Gripper table** (`grippers/<gripper>.json`): capsules in the flange axes that hold the gripper over its whole grip
-  range. `robotiq_2f85`: two rigid body capsules and one pad capsule per finger. The gripper capsules join the plane
+  range. `robotiq_2f85`: two rigid body capsules and one pad capsule per finger. `linear_4310` (the YAM gripper): one
+  rigid capsule for the housing and one pad capsule per finger over the whole slide. The gripper capsules join the plane
   checks. With `gripper_self_pairs=True`, they also join the self pairs as the group `gripper`, as an attachment
-  does: against each link two or more joints from the flange. These pairs keep `GuardParams.gripper_clearance`
+  does: against the groups in `gripper_pairs` of the arm table, or else each link two or more joints from the flange. These pairs keep `GuardParams.gripper_clearance`
   (0.01 m); the other self pairs keep the clearance of the arm table. The default is off, so the self pairs stay
   those of the arm table and its attachments. A rig turns it on in its config.
+- **YAM**: the capsules hold the i2rt meshes of `data/meshes/yam`. The self pairs are the link pairs that keep more
+  than the clearance (0.01 m) at the park pose (all joints 0) and at the start pose. The other pairs overlap there in
+  the capsule model, so a check of them would stop the park. The gripper pairs with `base`, `link1`, `link2` and
+  `link3`; it overlaps `link4` in each pose.
 - **Attachments**: rigid parts such as wrist cameras, one entry per mount type. Each joins the plane checks, and the
   self pairs with each link and each earlier attachment two or more joints away (or the groups in `pairs_with`).
 
