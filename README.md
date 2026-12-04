@@ -87,7 +87,7 @@ now = guard.capsules_at(q)  # list[WorldCapsule], rig frame, for speed_scale
 | Name | Signature |
 |---|---|
 | `load_arm` | `(urdf: str, arm: ArmTable, gripper: GripperTable \| None = None, attachments: Sequence[Attachment] = (), base_pose: ndarray[4, 4] \| None = None, gripper_self_pairs: bool = False) -> ArmModel` |
-| `arm_table`, `gripper_table` | `(name: str) -> ArmTable`, `(name: str) -> GripperTable`: the bundled tables, for example `fr3`, `yam`, `robotiq_2f85` and `linear_4310` |
+| `arm_table`, `gripper_table` | `(name: str) -> ArmTable`, `(name: str) -> GripperTable`: the bundled tables, for example `fr3`, `yam`, `wxai`, `robotiq_2f85`, `linear_4310` and `wxai_v0_follower` |
 | `guard` | `(model: ArmModel, box: Box \| None = None, params: GuardParams \| None = None) -> Guard` |
 | `Guard.clip` | `(q_from, q_to, others: list[list[WorldCapsule]] = []) -> ClipResult` |
 | `Guard.speed_scale` | `(q, dq_step, dt: float, others: list[list[WorldCapsule]] = []) -> ScaleResult` |
@@ -146,7 +146,9 @@ The C++ side has no URDF parser. Python reads the URDF and builds the chain (`ch
   `link0` is fixed to the mount and stays out of the plane checks. `link1` turns with joint 1, so the box bounds it.
 - **Gripper table** (`grippers/<gripper>.json`): capsules in the flange axes that hold the gripper over its whole grip
   range. `robotiq_2f85`: two rigid body capsules and one pad capsule per finger. `linear_4310` (the YAM gripper): one
-  rigid capsule for the housing and one pad capsule per finger over the whole slide. The gripper capsules join the plane
+  rigid capsule for the housing and one pad capsule per finger over the whole slide. `wxai_v0_follower` (the Trossen
+  WidowX AI gripper): one rigid capsule for the housing with both carriages, one for the RealSense D405 mount, one for
+  the D405 (the collision box of the URDF), and one pad capsule per finger over the whole slide. The gripper capsules join the plane
   checks. With `gripper_self_pairs=True`, they also join the self pairs as the group `gripper`, as an attachment
   does: against the groups in `gripper_pairs` of the arm table, or else each link two or more joints from the flange. These pairs keep `GuardParams.gripper_clearance`
   (0.01 m); the other self pairs keep the clearance of the arm table. The default is off, so the self pairs stay
@@ -155,6 +157,10 @@ The C++ side has no URDF parser. Python reads the URDF and builds the chain (`ch
   than the clearance (0.01 m) at the park pose (all joints 0) and at the start pose. The other pairs overlap there in
   the capsule model, so a check of them would stop the park. The gripper pairs with `base`, `link1`, `link2` and
   `link3`; it overlaps `link4` in each pose.
+- **WidowX AI** (`wxai`): the capsules hold the Trossen meshes of `data/meshes/wxai`. The self pairs are the link
+  pairs that keep more than the clearance (0.01 m) at the rest pose (all joints 0, the arm folded) and at the home
+  pose (`0, 1.571, 1.178, 0, 0, 0`): `base_link` with `link_3`, `link_4` and `link_5`. The gripper pairs with
+  `base_link`, `link_1`, `link_2` and `link_3`; it overlaps `link_4` in each pose.
 - **Attachments**: rigid parts such as wrist cameras, one entry per mount type. Each joins the plane checks, and the
   self pairs with each link and each earlier attachment two or more joints away (or the groups in `pairs_with`).
 

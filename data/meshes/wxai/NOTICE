@@ -1,0 +1,5 @@
+The Trossen WidowX AI meshes base_link.stl, link_1.stl .. link_6.stl, carriage_left.stl, carriage_right.stl,
+gripper_left.stl, gripper_right.stl and camera_mount_d405.stl come from Trossen Robotics (the wxai models of
+https://github.com/TrossenRobotics/trossen_arm_mujoco and https://github.com/TrossenRobotics/trossen_arm_description),
+through the positronic repository (positronic/assets/mujoco/trossen_wxai/assets). They are under the BSD 3-Clause
+License in LICENSE.

@@ -1,0 +1,86 @@
+{
+  "gripper": "wxai_v0_follower",
+  "mount": "The Trossen wxai_v0 follower end effector on the WidowX AI flange link_6, as data/wxai_follower.urdf mounts it: the link_6 housing, the RealSense D405 on its mount, and the two fingers.",
+  "capsules": [
+    {
+      "name": "body",
+      "a": [
+        0.0448,
+        0.0662,
+        -0.0
+      ],
+      "b": [
+        0.0452,
+        -0.0656,
+        -0.0
+      ],
+      "radius": 0.0543,
+      "role": "rigid",
+      "in_planes": true
+    },
+    {
+      "name": "d405_mount",
+      "a": [
+        0.0448,
+        -0.0004,
+        0.0461
+      ],
+      "b": [
+        0.0475,
+        0.0086,
+        0.0543
+      ],
+      "radius": 0.0432,
+      "role": "rigid",
+      "in_planes": true
+    },
+    {
+      "name": "d405",
+      "a": [
+        0.0513,
+        0.0125,
+        0.0569
+      ],
+      "b": [
+        0.0513,
+        -0.0125,
+        0.0569
+      ],
+      "radius": 0.0265,
+      "role": "rigid",
+      "in_planes": true
+    },
+    {
+      "name": "left_finger",
+      "a": [
+        0.1174,
+        0.024,
+        0.0002
+      ],
+      "b": [
+        0.0997,
+        0.0458,
+        -0.0007
+      ],
+      "radius": 0.0464,
+      "role": "pad",
+      "in_planes": true
+    },
+    {
+      "name": "right_finger",
+      "a": [
+        0.1174,
+        -0.024,
+        -0.0001
+      ],
+      "b": [
+        0.1,
+        -0.0453,
+        -0.0
+      ],
+      "radius": 0.0464,
+      "role": "pad",
+      "in_planes": true
+    }
+  ]
+}
