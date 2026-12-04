@@ -4,6 +4,7 @@ The tests walk the fields, so a new field or a new input type with no check fail
 """
 
 import math
+from types import NoneType, UnionType
 from typing import Annotated, get_args, get_origin
 
 import numpy as np
@@ -76,7 +77,7 @@ def _models(fr3):
         ),
         'Chain': ({'links': [ROOT]}, lambda c: c),
         'SelfPair': (
-            {'name': 'p', 'a': [0], 'b': [0]},
+            {'name': 'p', 'a': [0], 'b': [0], 'clearance': 0.02},
             lambda p: sk.ArmModel(fr3.chain, [], sk.SelfCollision([capsule], [p], 0.05)),
         ),
         'SelfCollision': (
@@ -134,6 +135,8 @@ def test_each_numeric_field_of_a_bound_type_refuses_a_value_with_no_meaning(fr3,
 def _is_float(annotation) -> bool:
     if get_origin(annotation) is Annotated:
         return _is_float(get_args(annotation)[0])
+    if get_origin(annotation) is UnionType:  # an optional number
+        return any(_is_float(a) for a in get_args(annotation) if a is not NoneType)
     return annotation is float
 
 

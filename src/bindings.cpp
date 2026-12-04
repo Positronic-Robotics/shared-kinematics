@@ -79,13 +79,15 @@ PYBIND11_MODULE(_core, m) {
       .value("FRANKA_32", sk::ParallelTest::kFranka32);
 
   py::class_<sk::SelfPair>(m, "SelfPair")
-      .def(py::init<std::string, std::vector<int>, std::vector<int>, sk::ParallelTest, bool>(), py::arg("name"),
-           py::arg("a"), py::arg("b"), py::arg("parallel") = sk::ParallelTest::kAngle, py::arg("gripper") = false)
+      .def(py::init<std::string, std::vector<int>, std::vector<int>, sk::ParallelTest, bool, std::optional<double>>(),
+           py::arg("name"), py::arg("a"), py::arg("b"), py::arg("parallel") = sk::ParallelTest::kAngle,
+           py::arg("gripper") = false, py::arg("clearance") = py::none())
       .def_readonly("name", &sk::SelfPair::name)
       .def_readonly("a", &sk::SelfPair::a)
       .def_readonly("b", &sk::SelfPair::b)
       .def_readonly("parallel", &sk::SelfPair::parallel)
-      .def_readonly("gripper", &sk::SelfPair::gripper);
+      .def_readonly("gripper", &sk::SelfPair::gripper)
+      .def_readonly("clearance", &sk::SelfPair::clearance);
 
   py::class_<sk::SelfCollision>(m, "SelfCollision")
       .def(py::init<std::vector<sk::Capsule>, std::vector<sk::SelfPair>, double>(), py::arg("capsules"),

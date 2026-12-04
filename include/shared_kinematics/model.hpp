@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -41,6 +42,7 @@ struct SelfPair {
   std::vector<int> b;
   ParallelTest parallel = ParallelTest::kAngle;
   bool gripper = false;  // a pair of the gripper and an arm link: it keeps GuardParams::gripper_clearance
+  std::optional<double> clearance = std::nullopt;  // m, the pair's own least clearance; none: SelfCollision::clearance
 };
 
 // The self-collision model: its own capsules, the checked pairs, and the least clearance.
@@ -67,11 +69,16 @@ struct ArmModel {
     for (const Body& body : bodies) check_capsule(body.capsule);
     for (const Capsule& c : self.capsules) check_capsule(c);
     const int n = static_cast<int>(self.capsules.size());
-    for (const SelfPair& pair : self.pairs)
+    for (const SelfPair& pair : self.pairs) {
       for (const auto* side : {&pair.a, &pair.b}) {
         if (side->empty()) throw std::invalid_argument("self pair " + pair.name + " has an empty side");
         for (int i : *side) require::index(i, n, "a capsule index of self pair " + pair.name);
       }
+      if (!pair.clearance) continue;
+      require::nonnegative(*pair.clearance, "the clearance of self pair " + pair.name);
+      if (pair.gripper)
+        throw std::invalid_argument("self pair " + pair.name + " is a gripper pair and has its own clearance");
+    }
     require::nonnegative(self.clearance, "the self-collision clearance");
     require::rigid(base_pose.matrix(), "the base_pose");
   }

@@ -595,6 +595,25 @@ void self_pair_limit_gives_the_limit_of_each_self_pair() {
   }
 }
 
+// A self pair with its own clearance keeps it, and the pairs with none keep the model clearance. A gripper pair with
+// its own clearance is refused: it keeps gripper_clearance.
+void a_self_pair_with_its_own_clearance_keeps_it() {
+  shared_kinematics::ArmModel model = fr3::model();
+  model.self.pairs[2].clearance = 0.02;
+  const Guard guard(model);
+  const int count = static_cast<int>(model.self.pairs.size());
+  for (int k = 0; k < count; ++k)
+    check(guard.self_pair_limit(k) == (k == 2 ? 0.02 : 0.09), "self pair " + std::to_string(k) + " has a wrong limit");
+  model.self.pairs[2].gripper = true;
+  bool refused = false;
+  try {
+    Guard{model};
+  } catch (const std::invalid_argument&) {
+    refused = true;
+  }
+  check(refused, "a gripper pair with its own clearance is not refused");
+}
+
 // Each numeric input of the public API refuses each value that has no meaning for it, with an error that names it.
 void each_numeric_input_refuses_a_value_with_no_meaning() {
   using shared_kinematics::ArmModel;
@@ -610,7 +629,7 @@ void each_numeric_input_refuses_a_value_with_no_meaning() {
   { [[maybe_unused]] const auto& [capsules, pairs, clearance] = SelfCollision{}; }
   { [[maybe_unused]] const auto& [chain, bodies, self, base_pose] = ArmModel{}; }
   { [[maybe_unused]] const auto& [a, b, radius] = WorldCapsule{}; }
-  { [[maybe_unused]] const auto& [name, a, b, parallel, gripper] = shared_kinematics::SelfPair{}; }
+  { [[maybe_unused]] const auto& [name, a, b, parallel, gripper, clearance] = shared_kinematics::SelfPair{}; }
   { [[maybe_unused]] const auto& [capsule, role, in_planes] = shared_kinematics::Body{}; }
 
   const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
@@ -702,6 +721,7 @@ void each_numeric_input_refuses_a_value_with_no_meaning() {
       {"a capsule index of self pair", {-1, 99}, model([](ArmModel& m, double v) { m.self.pairs[0].a[0] = int(v); })},
       {"a capsule index of self pair", {-1, 99}, model([](ArmModel& m, double v) { m.self.pairs[0].b[0] = int(v); })},
       {"the self-collision clearance", not_length, model([](ArmModel& m, double v) { m.self.clearance = v; })},
+      {"the clearance of self pair", not_length, model([](ArmModel& m, double v) { m.self.pairs[0].clearance = v; })},
       {"the base_pose", not_finite, model([](ArmModel& m, double v) { m.base_pose.translation().x() = v; })},
       {"the base_pose", not_rotation, model([](ArmModel& m, double v) { m.base_pose.matrix()(0, 0) = v; })},
       {"point a of a capsule of another body", not_finite, other([](WorldCapsule& w, double v) { w.a.x() = v; })},
@@ -873,6 +893,7 @@ int main() {
       {"a_large_finite_direction_gives_a_unit_normal_and_axis", a_large_finite_direction_gives_a_unit_normal_and_axis},
       {"self_pair_limit_gives_the_limit_of_each_self_pair",
        self_pair_limit_gives_the_limit_of_each_self_pair},
+      {"a_self_pair_with_its_own_clearance_keeps_it", a_self_pair_with_its_own_clearance_keeps_it},
       {"each_numeric_input_refuses_a_value_with_no_meaning", each_numeric_input_refuses_a_value_with_no_meaning},
       {"a_negative_least_clearance_is_refused", a_negative_least_clearance_is_refused},
       {"a_joint_axis_that_is_not_finite_is_refused", a_joint_axis_that_is_not_finite_is_refused},

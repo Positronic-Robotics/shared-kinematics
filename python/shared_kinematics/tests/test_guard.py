@@ -220,3 +220,21 @@ def test_self_pair_limit_gives_gripper_clearance_to_each_gripper_pair_and_refuse
     for k in (-1, len(pairs)):
         with pytest.raises(ValueError):
             gripper_guard.self_pair_limit(k)
+
+
+# The ZED Mini of the DROID rig on link7, and a pose of a recorded episode that brings it 64 mm from link5.
+ZED_MINI = {'name': 'wrist_camera', 'mount_type': 'zed_mini', 'link': 'link7', 'radius': 0.023}
+ZED_MINI_AXIS = {'a': (0.05, -0.065, 0.107), 'b': (0.05, 0.065, 0.107)}
+CAMERA_NEAR_LINK5 = np.array([2.2875, 1.2877, -2.8456, -1.8552, 1.2507, 1.046, 2.5841])
+
+
+@pytest.mark.parametrize(('self_clearance', 'bound'), [(0.02, False), (None, True)])
+def test_a_camera_64_mm_from_link5_stops_a_move_only_below_its_own_self_clearance(self_clearance, bound):
+    camera = sk.Attachment(**ZED_MINI, **ZED_MINI_AXIS, self_clearance=self_clearance)
+    tables = sk.arm_table('fr3'), sk.gripper_table('robotiq_2f85')
+    guard = sk.guard(sk.load_arm(FR3_URDF, *tables, [camera], gripper_self_pairs=True))
+    rows = {row.pair: row.clearance for row in guard.distances(CAMERA_NEAR_LINK5).pairs}
+    assert 0.06 < rows['link5-wrist_camera'] < 0.07
+    result = guard.clip(HOME, CAMERA_NEAR_LINK5)
+    assert result.self_bound == bound
+    assert np.array_equal(result.q, CAMERA_NEAR_LINK5) != bound
