@@ -80,6 +80,9 @@ class Attachment(_Frozen):
     radius: Length
     # The self-collision groups that the part keeps clear of; None: each link and earlier attachment 2+ joints away.
     pairs_with: list[str] | None = None
+    # The least clearance of its self pairs, m; None: the clearance of the arm table. A pair of two attachments keeps
+    # the larger one.
+    self_clearance: Length | None = None
 
 
 def arm_table(arm: str) -> ArmTable:

@@ -128,3 +128,40 @@ def test_the_gripper_joins_the_self_pairs_only_when_the_config_asks_for_it():
     assert [(tuple(c.a), tuple(c.b), c.radius) for c in gripper] == [(c.a, c.b, c.radius) for c in GRIPPER.capsules]
     with pytest.raises(ValueError, match='gripper table'):
         sk.load_arm(FR3_URDF, FR3, None, gripper_self_pairs=True)
+
+
+def camera(name: str, link: str, self_clearance: float | None) -> sk.Attachment:
+    return sk.Attachment(
+        name=name,
+        mount_type='m',
+        link=link,
+        a=(0.05, 0, 0.1),
+        b=(0.05, 0, 0.12),
+        radius=0.02,
+        self_clearance=self_clearance,
+    )
+
+
+def limits(model: sk.ArmModel) -> dict[str, float]:
+    guard = sk.guard(model)
+    return {p.name: guard.self_pair_limit(k) for k, p in enumerate(model.self_collision.pairs)}
+
+
+def test_an_attachment_pair_keeps_the_self_clearance_of_the_attachment_and_an_arm_pair_the_arm_clearance():
+    model = sk.load_arm(FR3_URDF, FR3, GRIPPER, [camera('wrist_camera', 'link7', 0.02)], gripper_self_pairs=True)
+    found = limits(model)
+    assert {found[f'link{k}-wrist_camera'] for k in range(6)} == {0.02}
+    assert found['link0-link5'] == 0.09 and found['link2-link7'] == 0.09
+    assert found['link1-gripper'] == sk.GuardParams().gripper_clearance
+
+
+def test_an_attachment_with_no_self_clearance_keeps_the_arm_clearance():
+    found = limits(sk.load_arm(FR3_URDF, FR3, GRIPPER, [camera('wrist_camera', 'link7', None)]))
+    assert {found[f'link{k}-wrist_camera'] for k in range(6)} == {0.09}
+
+
+@pytest.mark.parametrize(('base', 'wrist', 'expected'), [(None, 0.02, 0.09), (0.03, 0.02, 0.03), (0.02, 0.1, 0.1)])
+def test_a_pair_of_two_attachments_keeps_the_larger_self_clearance(base, wrist, expected):
+    attachments = [camera('base_camera', 'link0', base), camera('wrist_camera', 'link7', wrist)]
+    found = limits(sk.load_arm(FR3_URDF, FR3, GRIPPER, attachments))
+    assert found['base_camera-wrist_camera'] == expected

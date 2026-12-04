@@ -48,7 +48,8 @@ struct GuardParams {
   // The most that a part moves between two capsule sets of a swept move, m.
   double swept_spacing = 0.01;
   int max_swept_samples = 64;
-  // The least clearance of a gripper self pair, m. The other self pairs keep SelfCollision::clearance.
+  // The least clearance of a gripper self pair, m. The other self pairs keep their own clearance or
+  // SelfCollision::clearance.
   double gripper_clearance = 0.01;
   // Clip keeps a target this far inside each joint limit, rad.
   double joint_limit_margin = 0.0;
@@ -171,11 +172,13 @@ class Guard {
   // For each joint, the most that a plane distance changes per radian of that joint.
   const Eigen::VectorXd& plane_rate_bounds() const { return plane_rate_; }
 
-  // The clearance limit of self pair `pair`: gripper_clearance for a gripper pair, else the clearance of the
-  // self-collision model. clip keeps the pair at this limit, or at its clearance at q_from when that is lower.
+  // The clearance limit of self pair `pair`: gripper_clearance for a gripper pair, else the pair's own clearance,
+  // else the clearance of the self-collision model. clip keeps the pair at this limit, or at its clearance at q_from
+  // when that is lower.
   double self_pair_limit(int pair) const {
     require::index(pair, static_cast<int>(model_.self.pairs.size()), "the self pair index");
-    return model_.self.pairs[pair].gripper ? params_.gripper_clearance : model_.self.clearance;
+    const SelfPair& p = model_.self.pairs[pair];
+    return p.gripper ? params_.gripper_clearance : p.clearance.value_or(model_.self.clearance);
   }
 
   // The target is q_to with each joint kept joint_limit_margin inside its limits, or at its value at q_from when

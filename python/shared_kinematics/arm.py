@@ -54,6 +54,14 @@ class _Part(NamedTuple):
     capsules: list[tuple[Vec3, Vec3, float]]
     pairs_with: list[str] | None  # None: each link and earlier part 2+ joints away
     gripper: bool = False  # its pairs keep GuardParams.gripper_clearance
+    clearance: float | None = None  # the least clearance of its pairs; None: the arm table clearance
+
+
+def _pair_clearance(attachments: Sequence[float | None], table: float) -> float | None:
+    """The clearance of a pair with these attachment clearances: the larger one, where None is the `table` one."""
+    if all(c is None for c in attachments):
+        return None
+    return max(table if c is None else c for c in attachments)
 
 
 def _self_collision(chain: Chain, table: ArmTable, parts: Sequence[_Part]) -> SelfCollision:
@@ -65,7 +73,8 @@ def _self_collision(chain: Chain, table: ArmTable, parts: Sequence[_Part]) -> Se
     pairs = list(own.pairs) if own.pairs is not None else pairs_two_joints_apart(chain, [r[0] for r in rows])
     own_pairs = len(pairs)
     gripper_pair_indices = set()
-    clearance = own.clearance
+    pair_clearance: dict[int, float | None] = {}
+    attachment_clearance: dict[str, float | None] = {}
     link_of = {group: _link(chain, link) for group, link, *_ in rows}
     for part in parts:
         at = _link(chain, part.link)
@@ -79,6 +88,11 @@ def _self_collision(chain: Chain, table: ArmTable, parts: Sequence[_Part]) -> Se
         rows += [(part.name, part.link, a, b, radius) for a, b, radius in part.capsules]
         if part.gripper:
             gripper_pair_indices.update(range(len(pairs), len(pairs) + len(others)))
+        else:
+            attachment_clearance[part.name] = part.clearance
+        for index, group in enumerate(others, start=len(pairs)):
+            ends = [attachment_clearance[g] for g in (group, part.name) if g in attachment_clearance]
+            pair_clearance[index] = _pair_clearance(ends, own.clearance)
         pairs += [(g, part.name) for g in others]
     capsules = [Capsule(group, _link(chain, link), np.array(a), np.array(b), r) for group, link, a, b, r in rows]
     names = [group for group, *_ in rows]
@@ -90,8 +104,9 @@ def _self_collision(chain: Chain, table: ArmTable, parts: Sequence[_Part]) -> Se
         if not a or not b:
             raise ValueError(f'self pair {first}-{second} names a group with no capsule')
         parallel = own_test if index < own_pairs else ParallelTest.ANGLE
-        self_pairs.append(SelfPair(f'{first}-{second}', a, b, parallel, index in gripper_pair_indices))
-    return SelfCollision(capsules, self_pairs, clearance)
+        gripper = index in gripper_pair_indices
+        self_pairs.append(SelfPair(f'{first}-{second}', a, b, parallel, gripper, pair_clearance.get(index)))
+    return SelfCollision(capsules, self_pairs, own.clearance)
 
 
 def load_arm(
@@ -106,9 +121,9 @@ def load_arm(
 
     `urdf` is the arm's URDF text, as its driver reports it. `arm_table` and `gripper_table` load a bundled table.
     `base_pose` is T_rig_base, the arm base in the rig frame (identity when None). The gripper capsules join the box
-    checks; the attachments join the box checks and the self pairs. With `gripper_self_pairs`, the gripper capsules
-    also join the self pairs as the group `gripper`, against the `gripper_pairs` of the arm table, or else each
-    link 2+ joints from the flange, at `GuardParams.gripper_clearance`.
+    checks; the attachments join the box checks and the self pairs, at their `self_clearance`. With
+    `gripper_self_pairs`, the gripper capsules also join the self pairs as the group `gripper`, against the
+    `gripper_pairs` of the arm table, or else each link 2+ joints from the flange, at `GuardParams.gripper_clearance`.
     """
     if gripper_self_pairs and gripper is None:
         raise ValueError('gripper_self_pairs needs a gripper table')
@@ -118,7 +133,9 @@ def load_arm(
         bodies += [_body(chain, arm.flange, c) for c in gripper.capsules]
     bodies += [_body(chain, a.link, MountedCapsule(name=a.name, a=a.a, b=a.b, radius=a.radius)) for a in attachments]
     pose = np.eye(4) if base_pose is None else np.asarray(base_pose, dtype=float)
-    parts = [_Part(a.name, a.link, [(a.a, a.b, a.radius)], a.pairs_with) for a in attachments]
+    parts = [
+        _Part(a.name, a.link, [(a.a, a.b, a.radius)], a.pairs_with, clearance=a.self_clearance) for a in attachments
+    ]
     if gripper_self_pairs:
         capsules = [(c.a, c.b, c.radius) for c in gripper.capsules]
         parts.insert(0, _Part(GRIPPER_GROUP, arm.flange, capsules, arm.self_collision.gripper_pairs, gripper=True))

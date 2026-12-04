@@ -101,7 +101,7 @@ now = guard.capsules_at(q)  # list[WorldCapsule], rig frame, for speed_scale
 | `GuardParams` | `path_tolerance=0.001`, `least_samples=16`, `bisections=8`, `approach_gain=2.0`, `touch_speed=0.05`, `other_clearance=0.05`, `swept_spacing=0.01`, `max_swept_samples=64`, `gripper_clearance=0.01`, `joint_limit_margin=0.0` (rad) |
 | `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005`, `pad_margin: float = 0.0` |
 | `Side` | `name: str`, `kind: 'surface' \| 'virtual'`, `n: (x, y, z)`, `d: float` |
-| `Attachment` | `name`, `mount_type`, `link`, `a`, `b`, `radius`, `pairs_with: list[str] \| None = None` |
+| `Attachment` | `name`, `mount_type`, `link`, `a`, `b`, `radius`, `pairs_with: list[str] \| None = None`, `self_clearance: float \| None = None` |
 
 Joint vectors are numpy arrays in the joint order of the arm table. Lengths are in metres, angles in radians.
 
@@ -151,7 +151,8 @@ The C++ side has no URDF parser. Python reads the URDF and builds the chain (`ch
   the D405 (the collision box of the URDF), and one pad capsule per finger over the whole slide. The gripper capsules join the plane
   checks. With `gripper_self_pairs=True`, they also join the self pairs as the group `gripper`, as an attachment
   does: against the groups in `gripper_pairs` of the arm table, or else each link two or more joints from the flange. These pairs keep `GuardParams.gripper_clearance`
-  (0.01 m); the other self pairs keep the clearance of the arm table. The default is off, so the self pairs stay
+  (0.01 m); an attachment pair keeps the clearance of the attachment, and the other self pairs keep the clearance of
+  the arm table. The default is off, so the self pairs stay
   those of the arm table and its attachments. A rig turns it on in its config.
 - **YAM**: the capsules hold the i2rt meshes of `data/meshes/yam`. The self pairs are the link pairs that keep more
   than the clearance (0.01 m) at the park pose (all joints 0) and at the start pose. The other pairs overlap there in
@@ -163,6 +164,9 @@ The C++ side has no URDF parser. Python reads the URDF and builds the chain (`ch
   `base_link`, `link_1`, `link_2` and `link_3`; it overlaps `link_4` in each pose.
 - **Attachments**: rigid parts such as wrist cameras, one entry per mount type. Each joins the plane checks, and the
   self pairs with each link and each earlier attachment two or more joints away (or the groups in `pairs_with`).
+  These pairs keep `self_clearance` of the attachment. With no `self_clearance`, they keep the clearance of the arm
+  table, so an attachment with no measured clearance stays strict. A pair of two attachments keeps the larger
+  clearance.
 
 ## Build and test
 
