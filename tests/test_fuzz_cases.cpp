@@ -673,6 +673,22 @@ void o2_gives_the_least_clearance_over_every_capsule_of_another_body() {
   check(compared > 10000 && deep > 1000, "the test compares " + std::to_string(compared) + " values");
 }
 
+// The time bound holds for an optimized build with no sanitizer. A -O0 or sanitizer build runs O2 10 to 30 times
+// slower, so there the test checks only the findings.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SK_SANITIZED 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__)
+#define SK_SANITIZED 1
+#endif
+#if defined(__OPTIMIZE__) && !defined(SK_SANITIZED)
+constexpr bool kTimedBuild = true;
+#else
+constexpr bool kTimedBuild = false;
+#endif
+
 // Two second arms that sweep a move of 1e308 rad, so that most of their 1560 capsules are 1e304 to 1e306 m wide, and
 // a move of 6.6 rad inside 6 sides: the slowest input of a fuzz run. The bound keeps it far below the nightly fuzz
 // limit of one input, 30 s, and 120 s under ASan, where O2 runs about 30 times slower.
@@ -689,7 +705,7 @@ void o2_checks_the_slowest_fuzz_input_in_under_2_s() {
   const auto findings = clip_fuzz::run(clip_fuzz::decode(bytes.data(), bytes.size()));
   const double seconds = static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
   check(findings.empty(), "the input gives" + listed(findings));
-  check(seconds < 2.0, "clip and O2 take " + std::to_string(seconds) + " s");
+  check(!kTimedBuild || seconds < 2.0, "clip and O2 take " + std::to_string(seconds) + " s");
 }
 
 }  // namespace
