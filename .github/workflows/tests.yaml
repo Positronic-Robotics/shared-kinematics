@@ -96,7 +96,7 @@ jobs:
           restore-keys: ${{ matrix.target }}-corpus-
 
       # A cache restores only into the path that it was saved from: the nightly run saves `cached-corpus`.
-      # The fuzzer runs each start input first, and one clip input takes up to 4 s under ASan (0.5 s at -O2). So the
+      # The fuzzer runs each start input first, and one clip input takes up to about 11 s under ASan (0.6 s at -O2). So the
       # ASan job starts from the seeds and SAMPLE corpus inputs at random, and the plain job from the full corpus.
       - name: Fuzz the target for 90 s
         shell: bash

@@ -205,18 +205,24 @@ class UrdfChain {
     return out;
   }
 
+  int link_count() const { return static_cast<int>(links_.size()); }
+  int parent(int link) const { return joints_[link].parent; }
+
+  // The frame of link i > 0 from the frame of its parent.
+  Frame frame(int i, const Frame& parent, const VectorXd& q) const {
+    const Joint& j = joints_[i];
+    Frame f = parent.then(j.origin);
+    if (j.revolute >= 0) f.r = f.r * rodrigues(j.axis, q(j.revolute));
+    return f;
+  }
+
   // The rig-frame frame of each link, in link order. With `only`, the other frames keep their old value.
   void frames(const Frame& base, const VectorXd& q, std::vector<Frame>& out,
               const std::vector<bool>* only = nullptr) const {
     out.resize(links_.size());
     out[0] = base;
-    for (std::size_t i = 1; i < links_.size(); ++i) {
-      if (only && !(*only)[i]) continue;
-      const Joint& j = joints_[i];
-      Frame f = out[j.parent].then(j.origin);
-      if (j.revolute >= 0) f.r = f.r * rodrigues(j.axis, q(j.revolute));
-      out[i] = f;
-    }
+    for (std::size_t i = 1; i < links_.size(); ++i)
+      if (!only || (*only)[i]) out[i] = frame(static_cast<int>(i), out[joints_[i].parent], q);
   }
 
   // For each revolute joint, a bound on the distance from its axis of a point of `link` within `extent` of the link
@@ -447,10 +453,8 @@ class Geometry {
   Geometry(const UrdfChain& urdf, const ArmShape& shape, const Scene& scene) : urdf_(urdf) {
     base_.r = scene.base_pose.linear();
     base_.t = scene.base_pose.translation();
-    std::vector<int> links;
-    for (const Part& p : shape.self) links.push_back(p.link);
-    for (const Part& p : shape.bodies) links.push_back(p.link);
-    moved_ = urdf.with_parents(links);
+    frames_.resize(urdf.link_count());
+    stamps_.assign(urdf.link_count(), -1);
     const auto end_of = [&](const Part& p) {
       return End{p.link, p.a, p.b, p.radius, urdf.reach(p.link, std::max(p.a.norm(), p.b.norm()))};
     };
@@ -470,14 +474,12 @@ class Geometry {
       }
     }
     for (const OtherBody& other : scene.others) {
-      std::vector<Ball> balls;
-      for (const WorldCapsule& w : other)
-        balls.push_back({w.a, w.b, w.radius, 0.5 * (w.a + w.b), 0.5 * (w.b - w.a).stableNorm() + w.radius});
-      others_.push_back(balls);
+      others_.push_back(tree_of(other));
       for (const Part& b : shape.bodies)
         checks_.push_back({kOther, scene.params.other_clearance, {end_of(b)}, {}, static_cast<int>(others_.size()) - 1,
                            "other " + std::to_string(others_.size() - 1) + " " + b.name});
     }
+    nearest_.assign(checks_.size(), -1);
   }
 
   int count() const { return static_cast<int>(checks_.size()); }
@@ -495,14 +497,18 @@ class Geometry {
     return fastest(checks_[k].a) + fastest(checks_[k].b);
   }
 
-  void pose(const VectorXd& q) const { urdf_.frames(base_, q, frames_, &moved_); }
+  // value() computes the frames that it reads, at the last pose.
+  void pose(const VectorXd& q) const {
+    q_ = q;
+    ++pose_;
+  }
 
   // The value of check k at the last pose.
   double value(int k) const {
     const Check& c = checks_[k];
-    const auto at = [&](const End& e) { return std::make_pair(frames_[e.link].of(e.a), frames_[e.link].of(e.b)); };
-    double least = std::numeric_limits<double>::infinity();
+    const auto at = [&](const End& e) { return std::make_pair(frame(e.link).of(e.a), frame(e.link).of(e.b)); };
     if (c.kind == kSelf) {
+      double least = std::numeric_limits<double>::infinity();
       for (const End& ea : c.a)
         for (const End& eb : c.b) {
           const auto [a0, a1] = at(ea);
@@ -517,14 +523,7 @@ class Geometry {
       const auto& [n, d] = planes_[c.index];
       return std::min(n.dot(p0), n.dot(p1)) + d - e.radius;
     }
-    const Vector3d center = 0.5 * (p0 + p1);
-    const double bound = 0.5 * (p1 - p0).norm() + e.radius;
-    for (const Ball& w : others_[c.index]) {
-      // A lower bound from the bounding spheres; NaN or infinite bounds skip nothing.
-      if ((center - w.center).stableNorm() - bound - w.bound >= least) continue;
-      least = std::min(least, segment_distance(p0, p1, w.a, w.b) - e.radius - w.radius);
-    }
-    return least;
+    return least_to(others_[c.index], p0, p1, e.radius, nearest_[k]);
   }
 
  private:
@@ -546,16 +545,134 @@ class Geometry {
     Vector3d a, b;
     double radius;
     Vector3d center;
-    double bound;
+    double bound;  // the farthest point of the capsule from center
+  };
+  // A node of a bounding-sphere tree over the balls [from, to): their centers lie within `spread` of `center`, and
+  // `reach` is their largest bound. A leaf has no children.
+  struct Node {
+    Vector3d center;
+    double spread, reach;
+    int from, to;
+    int left = -1, right = -1;
+  };
+  // The capsules of another body: the finite balls in a tree, and the others, which the tree never skips.
+  struct Tree {
+    std::vector<Ball> balls;
+    std::vector<Node> nodes;  // nodes[0] is the root
+    std::vector<Ball> loose;
   };
 
+  static constexpr int kLeafBalls = 4;
+  static constexpr double kNodeMargin = 1e-9;
+
+  static Tree tree_of(const OtherBody& other) {
+    Tree t;
+    for (const WorldCapsule& w : other) {
+      const Ball ball{w.a, w.b, w.radius, 0.5 * (w.a + w.b), 0.5 * (w.b - w.a).stableNorm() + w.radius};
+      const bool finite = ball.a.allFinite() && ball.b.allFinite() && std::isfinite(ball.bound);
+      (finite ? t.balls : t.loose).push_back(ball);
+    }
+    if (!t.balls.empty()) grow(t, 0, static_cast<int>(t.balls.size()));
+    return t;
+  }
+
+  // Adds the node of the balls [from, to) and its subtree; returns its index.
+  static int grow(Tree& t, int from, int to) {
+    Vector3d low = t.balls[from].center, high = low;
+    for (int j = from; j < to; ++j) {
+      low = low.cwiseMin(t.balls[j].center);
+      high = high.cwiseMax(t.balls[j].center);
+    }
+    Node n{0.5 * (low + high), 0.0, -std::numeric_limits<double>::infinity(), from, to};
+    for (int j = from; j < to; ++j) {
+      n.spread = std::max(n.spread, (t.balls[j].center - n.center).stableNorm());
+      n.reach = std::max(n.reach, t.balls[j].bound);
+    }
+    // A margin far above the rounding of the center distances keeps each skip of a node sound.
+    n.spread = n.spread * (1 + kNodeMargin) + kNodeMargin * (1 + n.center.cwiseAbs().maxCoeff());
+    const int at = static_cast<int>(t.nodes.size());
+    t.nodes.push_back(n);
+    if (to - from > kLeafBalls) {
+      int axis = 0;
+      (high - low).maxCoeff(&axis);
+      const int mid = from + (to - from) / 2;
+      std::nth_element(t.balls.begin() + from, t.balls.begin() + mid, t.balls.begin() + to,
+                       [axis](const Ball& x, const Ball& y) { return x.center(axis) < y.center(axis); });
+      const int left = grow(t, from, mid), right = grow(t, mid, to);
+      t.nodes[at].left = left;
+      t.nodes[at].right = right;
+    }
+    return at;
+  }
+
+  // The frame of a link at the last pose, computed at its first read. A link that no joint moves keeps its first frame.
+  const Frame& frame(int link) const {
+    if (stamps_[link] != pose_ && !(stamps_[link] >= 0 && urdf_.moving()[link].empty())) {
+      frames_[link] = link == 0 ? base_ : urdf_.frame(link, frame(urdf_.parent(link)), q_);
+      stamps_[link] = pose_;
+    }
+    return frames_[link];
+  }
+
+  // The least clearance of the capsule [p0, p1] grown by `radius` to the capsules of `tree`. The ball `nearest` gave
+  // the least clearance at the sample before, so it goes first; then it is the ball of this sample.
+  double least_to(const Tree& tree, const Vector3d& p0, const Vector3d& p1, double radius, int& nearest) const {
+    double least = std::numeric_limits<double>::infinity();
+    const Vector3d center = 0.5 * (p0 + p1);
+    const double bound = 0.5 * (p1 - p0).norm() + radius;
+    // Lower bounds from the bounding spheres; NaN or infinite bounds skip nothing. The reach comes last: a reach
+    // far above the distances (a capsule of 1e300 m) gives the same bound to a node and to each of its balls.
+    const auto below = [&](const Node& n) {
+      return ((center - n.center).stableNorm() * (1 - kNodeMargin) - n.spread - bound) - n.reach;
+    };
+    // Lowers `least` to the clearance to w when that is less; true when it does.
+    const auto lowers_least = [&](const Ball& w) {
+      if ((center - w.center).stableNorm() - bound - w.bound >= least) return false;
+      const double v = segment_distance(p0, p1, w.a, w.b) - radius - w.radius;
+      if (!(v < least)) return false;
+      least = v;
+      return true;
+    };
+    const int first = nearest;
+    if (first >= 0) lowers_least(tree.balls[first]);
+    for (const Ball& w : tree.loose) lowers_least(w);
+    // Depth first, the nearer child first, so that `least` falls early and skips most nodes.
+    stack_.clear();
+    if (!tree.nodes.empty()) stack_.push_back({0, -std::numeric_limits<double>::infinity()});
+    while (!stack_.empty()) {
+      const auto [k, lower] = stack_.back();
+      stack_.pop_back();
+      if (lower >= least) continue;
+      const Node& n = tree.nodes[k];
+      if (n.left < 0) {
+        for (int j = n.from; j < n.to; ++j)
+          if (j != first && lowers_least(tree.balls[j])) nearest = j;
+        continue;
+      }
+      const Node &l = tree.nodes[n.left], &r = tree.nodes[n.right];
+      const double to_l = below(l), to_r = below(r);
+      if (to_l < to_r) {
+        stack_.push_back({n.right, to_r});
+        stack_.push_back({n.left, to_l});
+      } else {
+        stack_.push_back({n.left, to_l});
+        stack_.push_back({n.right, to_r});
+      }
+    }
+    return least;
+  }
+
   const UrdfChain& urdf_;
-  std::vector<bool> moved_;  // the links whose frames the checks read, and their parents
   Frame base_;
   std::vector<std::pair<Vector3d, double>> planes_;
-  std::vector<std::vector<Ball>> others_;
+  std::vector<Tree> others_;
   std::vector<Check> checks_;
+  mutable VectorXd q_;
+  mutable long pose_ = 0;
   mutable std::vector<Frame> frames_;
+  mutable std::vector<long> stamps_;  // per link, the pose of its frame in frames_
+  mutable std::vector<int> nearest_;  // per check of another body, the ball that gave its last value; -1 before
+  mutable std::vector<std::pair<int, double>> stack_;  // the nodes that value() still reads, with their lower bounds
 };
 
 // Between two O2 samples a check falls at most this far below the lower of floor - tolerance and the first sample, m.
@@ -593,8 +710,10 @@ Sweep sweep(const Checks& g, const VectorXd& q_from, const VectorXd& q_to, doubl
   }
   constexpr double inf = std::numeric_limits<double>::infinity();
   double s = 0.0;
+  VectorXd q = q_from;
   while (true) {
-    g.pose(q_from + s * dq);
+    q = q_from + s * dq;
+    g.pose(q);
     for (int k = 0; k < n; ++k) {
       if (next[k] > s) continue;
       const double v = g.value(k);
