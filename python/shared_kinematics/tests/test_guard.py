@@ -222,19 +222,33 @@ def test_self_pair_limit_gives_gripper_clearance_to_each_gripper_pair_and_refuse
             gripper_guard.self_pair_limit(k)
 
 
-# The ZED Mini of the DROID rig on link7, and a pose of a recorded episode that brings it 64 mm from link5.
+# The ZED Mini of the DROID rig on link7, and a recorded pose that brings it 10 mm from the arm capsule of link5.
 ZED_MINI = {'name': 'wrist_camera', 'mount_type': 'zed_mini', 'link': 'link7', 'radius': 0.023}
 ZED_MINI_AXIS = {'a': (0.05, -0.065, 0.107), 'b': (0.05, 0.065, 0.107)}
 CAMERA_NEAR_LINK5 = np.array([2.2875, 1.2877, -2.8456, -1.8552, 1.2507, 1.046, 2.5841])
+CAMERA_IN_LINK5 = np.array([0.2101, 0.5662, 0.0375, -2.315, 2.5826, 0.5833, -2.3501])
 
 
-@pytest.mark.parametrize(('self_clearance', 'bound'), [(0.02, False), (None, True)])
-def test_a_camera_64_mm_from_link5_stops_a_move_only_below_its_own_self_clearance(self_clearance, bound):
+def camera_guard(self_clearance: float | None) -> sk.Guard:
     camera = sk.Attachment(**ZED_MINI, **ZED_MINI_AXIS, self_clearance=self_clearance)
     tables = sk.arm_table('fr3'), sk.gripper_table('robotiq_2f85')
-    guard = sk.guard(sk.load_arm(FR3_URDF, *tables, [camera], gripper_self_pairs=True))
+    return sk.guard(sk.load_arm(FR3_URDF, *tables, [camera], gripper_self_pairs=True))
+
+
+@pytest.mark.parametrize(('self_clearance', 'bound'), [(0.005, False), (0.02, True), (None, True)])
+def test_a_camera_10_mm_from_the_link5_capsule_stops_a_move_only_below_its_own_self_clearance(self_clearance, bound):
+    guard = camera_guard(self_clearance)
     rows = {row.pair: row.clearance for row in guard.distances(CAMERA_NEAR_LINK5).pairs}
-    assert 0.06 < rows['link5-wrist_camera'] < 0.07
+    assert 0.009 < rows['link5-wrist_camera'] < 0.011
     result = guard.clip(HOME, CAMERA_NEAR_LINK5)
     assert result.self_bound == bound
     assert np.array_equal(result.q, CAMERA_NEAR_LINK5) != bound
+
+
+def test_a_camera_in_the_link5_mesh_stops_a_move_at_a_self_clearance_of_20_mm():
+    guard = camera_guard(0.02)
+    rows = {row.pair: row.clearance for row in guard.distances(CAMERA_IN_LINK5).pairs}
+    assert rows['link5-wrist_camera'] < 0.0
+    result = guard.clip(HOME, CAMERA_IN_LINK5)
+    assert result.self_bound
+    assert not np.array_equal(result.q, CAMERA_IN_LINK5)

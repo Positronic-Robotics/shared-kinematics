@@ -155,6 +155,17 @@ def test_an_attachment_pair_keeps_the_self_clearance_of_the_attachment_and_an_ar
     assert found['link1-gripper'] == sk.GuardParams().gripper_clearance
 
 
+def test_an_attachment_pair_checks_the_arm_capsules_of_the_link_and_the_other_pairs_its_self_capsules():
+    model = sk.load_arm(FR3_URDF, FR3, GRIPPER, [camera('wrist_camera', 'link7', 0.02)], gripper_self_pairs=True)
+    pairs = {p.name: p for p in model.self_collision.pairs}
+    shapes = [(tuple(c.a), tuple(c.b), c.radius) for c in model.self_collision.capsules]
+    arm_link5 = [(c.a, c.b, c.radius) for c in FR3.capsules if c.link == 'link5']
+    self_link5 = [(c.a, c.b, c.radius) for c in FR3.self_collision.capsules if c.link == 'link5']
+    assert [shapes[i] for i in pairs['link5-wrist_camera'].a] == arm_link5
+    assert [shapes[i] for i in pairs['link2-link5'].b] == self_link5
+    assert [shapes[i] for i in pairs['link5-gripper'].a] == self_link5
+
+
 def test_an_attachment_with_no_self_clearance_keeps_the_arm_clearance():
     found = limits(sk.load_arm(FR3_URDF, FR3, GRIPPER, [camera('wrist_camera', 'link7', None)]))
     assert {found[f'link{k}-wrist_camera'] for k in range(6)} == {0.09}

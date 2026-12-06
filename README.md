@@ -142,7 +142,8 @@ The C++ side has no URDF parser. Python reads the URDF and builds the chain (`ch
   capsules; with no pairs, it checks every link pair two or more joints apart.
 - **FR3**: the self-collision model is the capsule set and the SRDF link pairs of franka_description, at 0.09 m, as
   positronic-franka 0.12.3 checks them, with its test for parallel axes (`parallel_test: franka32`). Every other
-  self pair, an attachment pair too, tests parallel axes by their angle. The fitted capsules hold the link meshes for the box and the other bodies.
+  self pair, an attachment pair too, tests parallel axes by their angle. The fitted capsules hold the link meshes for
+  the box, the other bodies and the attachment pairs.
   `link0` is fixed to the mount and stays out of the plane checks. `link1` turns with joint 1, so the box bounds it.
 - **Gripper table** (`grippers/<gripper>.json`): capsules in the flange axes that hold the gripper over its whole grip
   range. `robotiq_2f85`: two rigid body capsules and one pad capsule per finger. `linear_4310` (the YAM gripper): one
@@ -164,9 +165,10 @@ The C++ side has no URDF parser. Python reads the URDF and builds the chain (`ch
   `base_link`, `link_1`, `link_2` and `link_3`; it overlaps `link_4` in each pose.
 - **Attachments**: rigid parts such as wrist cameras, one entry per mount type. Each joins the plane checks, and the
   self pairs with each link and each earlier attachment two or more joints away (or the groups in `pairs_with`).
-  These pairs keep `self_clearance` of the attachment. With no `self_clearance`, they keep the clearance of the arm
-  table, so an attachment with no measured clearance stays strict. A pair of two attachments keeps the larger
-  clearance.
+  These pairs keep `self_clearance` of the attachment from the arm capsules of each link, which hold the link mesh.
+  They do not use the self-collision capsules of the arm table: on the FR3 these are thin cores, and the link5 mesh
+  lies up to 101 mm outside them. With no `self_clearance`, they keep the clearance of the arm table, so an attachment
+  with no measured clearance stays strict. A pair of two attachments keeps the larger clearance.
 
 ## Build and test
 
