@@ -59,16 +59,15 @@ class RateLimiter {
     const double h = std::min(dt, limits_.max_dt);
     RateStep out;
     const Eigen::VectorXd aim = inside_range(q, goal, out.joint_limit);
-    bool lands = false;
-    const Eigen::VectorXd wanted = wanted_speeds(q, aim, h, lands);
+    const Eigen::VectorXd wanted = wanted_speeds(q, aim, h);
     Eigen::VectorXd speeds = accel_capped(dq, wanted, h, out.accel_bound);
     const std::vector<int> braked = brake_at_range(q, h, speeds);
     std::vector<int>& limited = out.joint_limit;
     for (int j : braked)
       if (std::find(limited.begin(), limited.end(), j) == limited.end()) limited.push_back(j);
     std::sort(limited.begin(), limited.end());
-    out.q = lands && !out.accel_bound && braked.empty() ? aim : Eigen::VectorXd(q + speeds * h);
-    // The clamp removes the rounding of a landing on a joint limit.
+    out.q = q + speeds * h;
+    // The clamp removes the rounding of an arrival on a joint limit.
     for (int j = 0; j < joint_count(); ++j)
       out.q(j) = std::clamp(out.q(j), std::min(limits_.lower(j), q(j)), std::max(limits_.upper(j), q(j)));
     out.dq = (out.q - q) / h;
@@ -86,19 +85,15 @@ class RateLimiter {
     return aim;
   }
 
-  // The speeds along the line from q to aim that keep each speed cap and can stop on aim. `lands` is set when the
-  // step covers the whole line.
-  Eigen::VectorXd wanted_speeds(const Eigen::VectorXd& q, const Eigen::VectorXd& aim, double h, bool& lands) const {
+  // The speeds along the line from q to aim that keep each speed cap and can stop on aim.
+  Eigen::VectorXd wanted_speeds(const Eigen::VectorXd& q, const Eigen::VectorXd& aim, double h) const {
     const Eigen::VectorXd line = aim - q;
-    lands = true;
     double rate = std::numeric_limits<double>::infinity();  // speed per rad of the line, 1/s
     for (int j = 0; j < joint_count(); ++j) {
       const double distance = std::abs(line(j));
-      if (lands_in_one_step(j, distance, h)) continue;
-      lands = false;
-      rate = std::min(rate, std::min(limits_.max_speed(j), stop_speed(j, distance, h)) / distance);
+      if (distance > 0) rate = std::min(rate, std::min(limits_.max_speed(j), stop_speed(j, distance, h)) / distance);
     }
-    return lands ? Eigen::VectorXd(line / h) : Eigen::VectorXd(line * rate);
+    return std::isinf(rate) ? Eigen::VectorXd(Eigen::VectorXd::Zero(line.size())) : Eigen::VectorXd(line * rate);
   }
 
   // One scale on the change of all joint speeds keeps the direction of the change.
@@ -127,18 +122,13 @@ class RateLimiter {
     return braked;
   }
 
-  // A step covers `distance`, and its speed stops in the next step.
-  bool lands_in_one_step(int j, double distance, double h) const {
-    return distance <= limits_.max_speed(j) * h && distance <= limits_.max_accel(j) * h * h;
-  }
-
   // The highest speed of a step of h s after which joint j can still stop within `distance`. The speed v solves
-  // v^2 + 2 a h v = 2 a distance, so the stop speed falls by a h at most from one step to the next.
+  // v^2 + 2 a h v = 2 a distance. It leaves v^2 <= 2 a d for the rest d, so the stop speed of a next step of any
+  // length h' is v - a h' or more.
   double stop_speed(int j, double distance, double h) const {
     if (!(distance > 0)) return 0.0;
     const double a = limits_.max_accel(j);
     const double brake = a * h;
-    if (distance <= brake * h) return distance / h;
     return std::sqrt(brake * brake + 2.0 * a * distance) - brake;
   }
 

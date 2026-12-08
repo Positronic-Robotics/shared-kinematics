@@ -129,13 +129,61 @@ void the_joints_stop_on_the_goal_with_no_overshoot() {
   }
 }
 
-void a_short_move_lands_on_the_goal_in_one_step() {
+void a_shorter_tick_after_a_landing_does_not_pass_the_goal() {
+  RateLimits limits;
+  limits.max_speed = VectorXd::Constant(1, 1.0);
+  limits.max_accel = VectorXd::Constant(1, 1.0);
+  limits.lower = VectorXd::Constant(1, -1.0);
+  limits.upper = VectorXd::Constant(1, 1.0);
+  limits.max_dt = 0.01;
+  const RateLimiter limiter(limits);
+  const VectorXd goal = VectorXd::Constant(1, 1e-4);
+  VectorXd q = VectorXd::Zero(1), dq = VectorXd::Zero(1);
+  for (int i = 0; i < 400; ++i) {
+    const RateStep s = limiter.step(q, dq, goal, i % 2 == 0 ? 0.01 : 0.005);
+    check(s.q(0) <= goal(0), "step " + std::to_string(i) + " passes the goal");
+    q = s.q;
+    dq = s.dq;
+  }
+  check(q == goal && dq.isZero(), "the joint does not rest on the goal");
+}
+
+void with_any_tick_length_the_joints_keep_the_caps_and_do_not_pass_the_goal_or_range() {
+  std::mt19937_64 rng(31);
+  std::uniform_real_distribution<double> fraction(0.0, 1.0);
+  for (const RateLimits& limits : {yam_like(), mixed()}) {
+    const RateLimiter limiter(limits);
+    auto moves = random_moves(limits, 40, 17);
+    for (auto& [from, goal] : moves) goal(1) = limits.upper(1) + 0.3;  // joint 1 stops on its upper limit
+    for (const auto& [from, goal] : moves) {
+      const VectorXd aim = goal.cwiseMin(limits.upper);
+      VectorXd q = from, dq = VectorXd::Zero(from.size());
+      for (int i = 0; i < 20000 && !(q == aim && dq.isZero()); ++i) {
+        // Tick lengths from 1e-4 to 1 of max_dt, with a full tick at times
+        const double dt = limits.max_dt * (i % 3 == 0 ? 1.0 : std::pow(10.0, -4.0 * fraction(rng)));
+        const RateStep s = limiter.step(q, dq, goal, dt);
+        for (int j = 0; j < q.size(); ++j) {
+          const std::string at = "step " + std::to_string(i) + " joint " + std::to_string(j);
+          check((s.q(j) - aim(j)) * (from(j) - aim(j)) >= 0, at + " passes the goal");
+          check(s.q(j) <= limits.upper(j) && s.q(j) >= limits.lower(j), at + " leaves the joint range");
+          // A speed is a joint step over dt, so its rounding grows as dt shrinks.
+          check(std::abs(s.dq(j) - dq(j)) <= limits.max_accel(j) * dt + kRounding + 1e-14 / dt,
+                at + " passes the acceleration cap");
+        }
+        q = s.q;
+        dq = s.dq;
+      }
+      check(q == aim && dq.isZero(), "the run does not rest on the goal");
+    }
+  }
+}
+
+void a_short_move_rests_on_the_goal_within_five_steps() {
   const RateLimiter limiter(yam_like());
   const VectorXd from = VectorXd::Constant(6, 0.5);
   const VectorXd goal = from + VectorXd::Constant(6, 1e-4);
-  const RateStep s = limiter.step(from, VectorXd::Zero(6), goal, 0.01);
-  check(s.q == goal && !s.accel_bound, "a move of 1e-4 rad does not land in one step");
-  check(limiter.step(goal, s.dq, goal, 0.01).dq.isZero(), "the step after the landing does not stop");
+  const std::vector<RateStep> r = run(limiter, from, goal);
+  check(r.size() <= 5 && r.back().q == goal, "a move of 1e-4 rad does not rest on the goal within 5 steps");
 }
 
 void all_joints_keep_one_direction() {
@@ -284,7 +332,10 @@ int main() {
       {"from_rest_each_joint_keeps_the_speed_and_acceleration_caps",
        from_rest_each_joint_keeps_the_speed_and_acceleration_caps},
       {"the_joints_stop_on_the_goal_with_no_overshoot", the_joints_stop_on_the_goal_with_no_overshoot},
-      {"a_short_move_lands_on_the_goal_in_one_step", a_short_move_lands_on_the_goal_in_one_step},
+      {"a_shorter_tick_after_a_landing_does_not_pass_the_goal", a_shorter_tick_after_a_landing_does_not_pass_the_goal},
+      {"with_any_tick_length_the_joints_keep_the_caps_and_do_not_pass_the_goal_or_range",
+       with_any_tick_length_the_joints_keep_the_caps_and_do_not_pass_the_goal_or_range},
+      {"a_short_move_rests_on_the_goal_within_five_steps", a_short_move_rests_on_the_goal_within_five_steps},
       {"all_joints_keep_one_direction", all_joints_keep_one_direction},
       {"a_joint_stops_at_its_limit_when_the_goal_is_past_it", a_joint_stops_at_its_limit_when_the_goal_is_past_it},
       {"a_fast_joint_brakes_to_stop_on_its_limit", a_fast_joint_brakes_to_stop_on_its_limit},

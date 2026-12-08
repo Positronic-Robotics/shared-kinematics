@@ -81,6 +81,31 @@ def test_a_joint_stops_on_its_limit_when_the_goal_is_past_it():
     assert q[3] == 1.6 and not dq.any()
 
 
+def test_a_shorter_tick_after_a_landing_does_not_pass_the_goal():
+    one = np.ones(1)
+    limiter = sk.RateLimiter(sk.RateLimits(max_speed=one, max_accel=one, lower=-one, upper=one, max_dt=0.01))
+    q, dq, goal = np.zeros(1), np.zeros(1), np.full(1, 1e-4)
+    for i in range(400):
+        out = limiter.step(q, dq, goal, 0.01 if i % 2 == 0 else 0.005)
+        assert out.q[0] <= goal[0], f'step {i} passes the goal'
+        q, dq = out.q, out.dq
+    assert np.array_equal(q, goal) and not dq.any()
+
+
+def test_with_random_tick_lengths_a_run_keeps_the_caps_and_rests_on_the_goal():
+    rng = np.random.default_rng(31)
+    limiter = sk.RateLimiter(yam_like())
+    q, dq = np.full(6, 0.5), np.zeros(6)
+    goal = q + np.array([0.8, 0.0, 0.1, -0.3, 0.0, 0.2])
+    for _ in range(3000):
+        dt = 0.01 * 10.0 ** rng.uniform(-4.0, 0.0)
+        out = limiter.step(q, dq, goal, dt)
+        assert np.all((out.q - goal) * (0.5 - goal) >= 0)
+        assert np.all(np.abs(out.dq - dq) <= 12.0 * dt + 1e-9 + 1e-14 / dt)
+        q, dq = out.q, out.dq
+    assert np.array_equal(q, goal) and not dq.any()
+
+
 def test_a_late_tick_moves_as_far_as_one_tick():
     limiter = sk.RateLimiter(yam_like())
     q, dq, goal = np.full(6, 0.2), np.full(6, 0.8), np.full(6, 1.4)

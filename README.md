@@ -70,8 +70,10 @@ stall. The limiter keeps no state. Each joint has a speed cap `max_speed` and an
   and low enough that each joint can stop on the goal at its acceleration cap. One scale on the change of all joint
   speeds then keeps each acceleration cap. So from rest, every step stays on the line, and the joints stop on the
   goal with no overshoot.
-- **Landing:** a step lands on the goal when each joint can cover the rest in one step, at a speed that stops in the
-  next step (`max_accel * dt` or less), and no cap cuts the step. The result is then the goal, bit for bit.
+- **Stop:** the stop speed `v` of a step of `dt` s solves `v^2 + 2 a dt v = 2 a d` for the rest `d`. After that step,
+  the joint can still stop within the new rest at its cap for a next step of any length. So a shorter tick does not
+  pass the goal. Near the goal, each step covers most of the rest, and the joints rest on the goal, bit for bit, a
+  few steps later.
 - **Joint range:** each joint brakes so that it can stop inside its range. This brake comes after the acceleration
   cap. It passes the cap only when the input speed is too high to stop in the range, for example after a goal change
   near a limit. `joint_limit` names each joint that the brake slows.
