@@ -91,7 +91,7 @@ class RateLimiter {
     double rate = std::numeric_limits<double>::infinity();  // speed per rad of the line, 1/s
     for (int j = 0; j < joint_count(); ++j) {
       const double distance = std::abs(line(j));
-      if (distance > 0) rate = std::min(rate, std::min(limits_.max_speed(j), stop_speed(j, distance, h)) / distance);
+      if (distance > 0) rate = std::min({rate, limits_.max_speed(j) / distance, stop_rate(j, distance, h)});
     }
     return std::isinf(rate) ? Eigen::VectorXd(Eigen::VectorXd::Zero(line.size())) : Eigen::VectorXd(line * rate);
   }
@@ -105,7 +105,8 @@ class RateLimiter {
       if (std::abs(change(j)) > most) scale = std::min(scale, most / std::abs(change(j)));
     }
     bound = scale < 1.0;
-    return dq + scale * change;
+    // dq + (wanted - dq) loses the low bits of a wanted speed much smaller than dq.
+    return bound ? Eigen::VectorXd(dq + scale * change) : wanted;
   }
 
   // Cuts the speed of each joint that cannot stop inside the joint range, and returns those joints. This brake may
@@ -126,10 +127,15 @@ class RateLimiter {
   // v^2 + 2 a h v = 2 a distance. It leaves v^2 <= 2 a d for the rest d, so the stop speed of a next step of any
   // length h' is v - a h' or more.
   double stop_speed(int j, double distance, double h) const {
-    if (!(distance > 0)) return 0.0;
+    if (std::isinf(distance)) return distance;  // no joint limit on that side
+    return distance > 0 ? distance * stop_rate(j, distance, h) : 0.0;
+  }
+
+  // stop_speed / distance. This root form does not subtract two near-equal numbers when distance is small.
+  double stop_rate(int j, double distance, double h) const {
     const double a = limits_.max_accel(j);
     const double brake = a * h;
-    return std::sqrt(brake * brake + 2.0 * a * distance) - brake;
+    return 2.0 * a / (std::sqrt(brake * brake + 2.0 * a * distance) + brake);
   }
 
   void check_joints(const Eigen::VectorXd& x, const std::string& what) const {

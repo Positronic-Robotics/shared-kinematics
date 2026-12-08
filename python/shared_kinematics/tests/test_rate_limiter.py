@@ -106,6 +106,23 @@ def test_with_random_tick_lengths_a_run_keeps_the_caps_and_rests_on_the_goal():
     assert np.array_equal(q, goal) and not dq.any()
 
 
+REST_CASES = [(0.8, 0.0, -1.0, 0.0), (-0.8, 0.0, -1.0, 0.0), (0.8, 0.5, -1.0, 0.5), (0.8, -0.5, 0.0, 0.0)]
+
+
+@pytest.mark.parametrize(('start', 'goal', 'lower', 'rest'), REST_CASES)
+def test_a_joint_rests_exactly_on_a_goal_or_a_limit_at_zero(start, goal, lower, rest):
+    limits = sk.RateLimits(
+        max_speed=np.full(1, np.pi), max_accel=np.full(1, 12.0), lower=np.full(1, lower), upper=np.ones(1), max_dt=0.01
+    )
+    limiter = sk.RateLimiter(limits)
+    q, dq = np.full(1, start), np.zeros(1)
+    for _ in range(200):
+        out = limiter.step(q, dq, np.full(1, goal), 0.01)
+        assert (out.q[0] - rest) * (start - rest) >= 0
+        q, dq = out.q, out.dq
+    assert q[0] == rest and dq[0] == 0.0
+
+
 def test_a_late_tick_moves_as_far_as_one_tick():
     limiter = sk.RateLimiter(yam_like())
     q, dq, goal = np.full(6, 0.2), np.full(6, 0.8), np.full(6, 1.4)

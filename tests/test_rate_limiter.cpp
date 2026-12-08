@@ -178,6 +178,31 @@ void with_any_tick_length_the_joints_keep_the_caps_and_do_not_pass_the_goal_or_r
   }
 }
 
+// Runs one joint from `from` at rest toward `goal` with 10 ms ticks, and returns the steps until it rests.
+std::vector<RateStep> one_joint_run(double from, double goal, double lower, double upper) {
+  RateLimits limits;
+  limits.max_speed = VectorXd::Constant(1, M_PI);
+  limits.max_accel = VectorXd::Constant(1, 12.0);
+  limits.lower = VectorXd::Constant(1, lower);
+  limits.upper = VectorXd::Constant(1, upper);
+  limits.max_dt = 0.01;
+  return run(RateLimiter(limits), VectorXd::Constant(1, from), VectorXd::Constant(1, goal), 200);
+}
+
+void a_joint_rests_exactly_on_a_goal_or_a_limit_at_zero() {
+  struct Case {
+    double from, goal, lower, upper, rest;
+  };
+  for (const Case& c : {Case{0.8, 0.0, -1.0, 1.0, 0.0}, Case{-0.8, 0.0, -1.0, 1.0, 0.0},
+                        Case{0.8, 0.5, -1.0, 1.0, 0.5}, Case{0.8, -0.5, 0.0, 1.0, 0.0}}) {
+    const std::vector<RateStep> r = one_joint_run(c.from, c.goal, c.lower, c.upper);
+    const std::string move = "from " + std::to_string(c.from) + " toward " + std::to_string(c.goal);
+    const std::string rest = std::to_string(c.rest);
+    check(r.back().q(0) == c.rest && r.back().dq(0) == 0.0, move + " does not rest exactly on " + rest);
+    for (const RateStep& s : r) check((s.q(0) - c.rest) * (c.from - c.rest) >= 0, move + " passes " + rest);
+  }
+}
+
 void a_short_move_rests_on_the_goal_within_five_steps() {
   const RateLimiter limiter(yam_like());
   const VectorXd from = VectorXd::Constant(6, 0.5);
@@ -336,6 +361,7 @@ int main() {
       {"with_any_tick_length_the_joints_keep_the_caps_and_do_not_pass_the_goal_or_range",
        with_any_tick_length_the_joints_keep_the_caps_and_do_not_pass_the_goal_or_range},
       {"a_short_move_rests_on_the_goal_within_five_steps", a_short_move_rests_on_the_goal_within_five_steps},
+      {"a_joint_rests_exactly_on_a_goal_or_a_limit_at_zero", a_joint_rests_exactly_on_a_goal_or_a_limit_at_zero},
       {"all_joints_keep_one_direction", all_joints_keep_one_direction},
       {"a_joint_stops_at_its_limit_when_the_goal_is_past_it", a_joint_stops_at_its_limit_when_the_goal_is_past_it},
       {"a_fast_joint_brakes_to_stop_on_its_limit", a_fast_joint_brakes_to_stop_on_its_limit},
