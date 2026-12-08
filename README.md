@@ -77,9 +77,6 @@ stall. The limiter keeps no state. Each joint has a speed cap `max_speed` and an
   near a limit. `joint_limit` names each joint that the brake slows.
 - **Late tick:** a step counts `min(dt, max_dt)` s, with `max_dt` the control period. A late tick does not catch up.
 
-The speed of a step that can still stop within a distance `d` solves `v^2 + 2 a dt v = 2 a d`. From one step to the
-next, this stop speed falls by `a dt` at most, so the brake keeps the acceleration cap.
-
 ## Python API
 
 ```python
@@ -230,10 +227,8 @@ compare `clip` to it on synthetic moves, with an empty box. `SK_PARITY_TRIPLES` 
 walks: one line per walk, a label, then `from[7] to[7] result[7]`. The C++ and the Python tests then compare `clip`
 to each recorded result.
 
-`tests/rate_cases.txt` holds about 100 rate limiter steps with the result of the C++ core: from rest, in a run,
-at a landing, at and past a joint limit, after a goal change, and at a late and an early tick. The C++ test and the
-Python test compare the result of each step to it, to 1e-12 rad. After a change to the limiter, write the file again
-and review its diff:
+`tests/rate_cases.txt` holds rate limiter steps with the result of the C++ core. The C++ test and the Python test
+compare the result of each step to it. After a change to the limiter, write the file again and review its diff:
 
 ```bash
 g++ -std=c++17 -O2 -I include -I tests -isystem /usr/include/eigen3 tests/make_rate_cases.cpp -o make_rate_cases

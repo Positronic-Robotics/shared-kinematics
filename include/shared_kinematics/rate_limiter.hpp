@@ -62,8 +62,12 @@ class RateLimiter {
     bool lands = false;
     const Eigen::VectorXd wanted = wanted_speeds(q, aim, h, lands);
     Eigen::VectorXd speeds = accel_capped(dq, wanted, h, out.accel_bound);
-    const bool braked = brake_at_range(q, h, speeds, out.joint_limit);
-    out.q = lands && !out.accel_bound && !braked ? aim : Eigen::VectorXd(q + speeds * h);
+    const std::vector<int> braked = brake_at_range(q, h, speeds);
+    std::vector<int>& limited = out.joint_limit;
+    for (int j : braked)
+      if (std::find(limited.begin(), limited.end(), j) == limited.end()) limited.push_back(j);
+    std::sort(limited.begin(), limited.end());
+    out.q = lands && !out.accel_bound && braked.empty() ? aim : Eigen::VectorXd(q + speeds * h);
     // The clamp removes the rounding of a landing on a joint limit.
     for (int j = 0; j < joint_count(); ++j)
       out.q(j) = std::clamp(out.q(j), std::min(limits_.lower(j), q(j)), std::max(limits_.upper(j), q(j)));
@@ -109,17 +113,16 @@ class RateLimiter {
     return dq + scale * change;
   }
 
-  // Cuts the speed of each joint that cannot stop inside the joint range. This brake may pass the acceleration cap
-  // only after a goal change that leaves a joint too fast near its limit.
-  bool brake_at_range(const Eigen::VectorXd& q, double h, Eigen::VectorXd& speeds, std::vector<int>& cut) const {
-    bool braked = false;
+  // Cuts the speed of each joint that cannot stop inside the joint range, and returns those joints. This brake may
+  // pass the acceleration cap only after a goal change that leaves a joint too fast near its limit.
+  std::vector<int> brake_at_range(const Eigen::VectorXd& q, double h, Eigen::VectorXd& speeds) const {
+    std::vector<int> braked;
     for (int j = 0; j < joint_count(); ++j) {
       const double up = stop_speed(j, limits_.upper(j) - q(j), h);
       const double down = -stop_speed(j, q(j) - limits_.lower(j), h);
       if (speeds(j) <= up && speeds(j) >= down) continue;
       speeds(j) = std::clamp(speeds(j), down, up);
-      braked = true;
-      if (std::find(cut.begin(), cut.end(), j) == cut.end()) cut.insert(std::upper_bound(cut.begin(), cut.end(), j), j);
+      braked.push_back(j);
     }
     return braked;
   }

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <ostream>
@@ -61,9 +62,9 @@ inline Eigen::VectorXd read_vector(std::istream& in, int n) {
   return x;
 }
 
-inline std::vector<RateCase> read_cases(const std::string& path) {
+inline std::vector<RateCase> read_cases(const std::filesystem::path& path) {
   std::ifstream file(path);
-  if (!file) throw std::runtime_error("cannot read " + path);
+  if (!file) throw std::runtime_error("cannot read " + path.string());
   std::vector<RateCase> cases;
   std::string line;
   while (std::getline(file, line)) {

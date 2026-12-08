@@ -1,5 +1,5 @@
 // Checks the RateLimiter in include/shared_kinematics/rate_limiter.hpp, and its result on the steps of
-// tests/rate_cases.txt (SK_RATE_CASES), which the Python tests check too. Needs only Eigen.
+// tests/rate_cases.txt (SK_RATE_CASES). Needs only Eigen.
 
 #include <cmath>
 #include <cstdlib>
@@ -58,31 +58,27 @@ RateLimits mixed() {
   return limits;
 }
 
-struct Run {
-  std::vector<RateStep> steps;
-  VectorXd q0;
-};
 
 // Steps from `q` at rest toward `goal` until a step does not move, at most `most` steps.
-Run run(const RateLimiter& limiter, const VectorXd& q, const VectorXd& goal, int most = 20000) {
-  Run out{{}, q};
+std::vector<RateStep> run(const RateLimiter& limiter, const VectorXd& q, const VectorXd& goal, int most = 20000) {
+  std::vector<RateStep> out;
   VectorXd at = q, dq = VectorXd::Zero(q.size());
   const double dt = limiter.limits().max_dt;
   for (int i = 0; i < most; ++i) {
-    out.steps.push_back(limiter.step(at, dq, goal, dt));
-    if (out.steps.back().q == at && out.steps.back().dq.isZero()) break;
-    at = out.steps.back().q;
-    dq = out.steps.back().dq;
+    out.push_back(limiter.step(at, dq, goal, dt));
+    if (out.back().q == at && out.back().dq.isZero()) break;
+    at = out.back().q;
+    dq = out.back().dq;
   }
-  check(out.steps.back().dq.isZero(), "the run does not stop in " + std::to_string(most) + " steps");
+  check(out.back().dq.isZero(), "the run does not stop in " + std::to_string(most) + " steps");
   return out;
 }
 
-void check_caps(const RateLimiter& limiter, const Run& r) {
+void check_caps(const RateLimiter& limiter, const std::vector<RateStep>& r) {
   const RateLimits& l = limiter.limits();
-  VectorXd before = VectorXd::Zero(r.q0.size());
-  for (std::size_t i = 0; i < r.steps.size(); ++i) {
-    const VectorXd& dq = r.steps[i].dq;
+  VectorXd before = VectorXd::Zero(limiter.joint_count());
+  for (std::size_t i = 0; i < r.size(); ++i) {
+    const VectorXd& dq = r[i].dq;
     for (int j = 0; j < dq.size(); ++j) {
       check(std::abs(dq(j)) <= l.max_speed(j) + kRounding,
             "step " + std::to_string(i) + " joint " + std::to_string(j) + " goes past the speed cap");
@@ -112,10 +108,10 @@ void from_rest_each_joint_keeps_the_speed_and_acceleration_caps() {
   for (const RateLimits& limits : {yam_like(), mixed()}) {
     const RateLimiter limiter(limits);
     for (const auto& [from, goal] : random_moves(limits, 40, 7)) {
-      const Run r = run(limiter, from, goal);
-      check(!r.steps.empty() && r.steps.back().q == goal, "the run does not end on the goal");
+      const std::vector<RateStep> r = run(limiter, from, goal);
+      check(!r.empty() && r.back().q == goal, "the run does not end on the goal");
       check_caps(limiter, r);
-      check(r.steps.front().accel_bound, "the first step from rest does not report the acceleration cap");
+      check(r.front().accel_bound, "the first step from rest does not report the acceleration cap");
     }
   }
 }
@@ -124,9 +120,9 @@ void the_joints_stop_on_the_goal_with_no_overshoot() {
   for (const RateLimits& limits : {yam_like(), mixed()}) {
     const RateLimiter limiter(limits);
     for (const auto& [from, goal] : random_moves(limits, 40, 11)) {
-      const Run r = run(limiter, from, goal);
-      check(r.steps.back().q == goal && r.steps.back().dq.isZero(), "the run does not rest on the goal");
-      for (const RateStep& s : r.steps)
+      const std::vector<RateStep> r = run(limiter, from, goal);
+      check(r.back().q == goal && r.back().dq.isZero(), "the run does not rest on the goal");
+      for (const RateStep& s : r)
         for (int j = 0; j < goal.size(); ++j)
           check((s.q(j) - goal(j)) * (from(j) - goal(j)) >= 0, "joint " + std::to_string(j) + " passes the goal");
     }
@@ -148,7 +144,7 @@ void all_joints_keep_one_direction() {
     for (const auto& [from, goal] : random_moves(limits, 40, 13)) {
       const VectorXd line = goal - from;
       double last = 0.0;
-      for (const RateStep& s : run(limiter, from, goal).steps) {
+      for (const RateStep& s : run(limiter, from, goal)) {
         const double t = (s.q - from).dot(line) / line.squaredNorm();
         check((s.q - from - t * line).cwiseAbs().maxCoeff() <= 1e-12, "a step leaves the line to the goal");
         check(t >= last, "a step goes back along the line");
@@ -164,15 +160,15 @@ void a_joint_stops_at_its_limit_when_the_goal_is_past_it() {
   VectorXd goal = from;
   goal(0) = 2.0;
   goal(1) = 4.5;  // 0.9 rad past the upper limit of joint 1
-  const Run r = run(limiter, from, goal);
+  const std::vector<RateStep> r = run(limiter, from, goal);
   bool braked = false;
-  for (const RateStep& s : r.steps) {
+  for (const RateStep& s : r) {
     check(s.q(1) <= 3.6, "joint 1 passes its upper limit");
     for (int j : s.joint_limit) braked |= j == 1;
   }
   check(braked, "joint 1 does not report the brake at its limit");
-  check(r.steps.back().q(1) == 3.6 && r.steps.back().dq(1) == 0.0, "joint 1 does not stop on its limit");
-  check(r.steps.back().q(0) == 2.0, "joint 0 does not reach its goal");
+  check(r.back().q(1) == 3.6 && r.back().dq(1) == 0.0, "joint 1 does not stop on its limit");
+  check(r.back().q(0) == 2.0, "joint 0 does not reach its goal");
   check_caps(limiter, r);
 }
 
