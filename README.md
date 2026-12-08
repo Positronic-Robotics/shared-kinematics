@@ -1,7 +1,7 @@
 # shared-kinematics
 
-Arm models (kinematics and collision shapes) and the box and self-collision checks that the Positronic arm drivers
-share.
+Arm models (kinematics and collision shapes), the box and self-collision checks, and a joint rate limiter that the
+Positronic arm drivers share.
 
 The core is a header-only C++17 library on Eigen (`include/shared_kinematics`). A pybind11 module,
 `shared_kinematics`, gives the same core to Python drivers. The core does not link a vendor library.
@@ -57,6 +57,29 @@ that is less. So a part inside the clearance can move back out, and cannot move 
 
 A driver maps an absent or disabled rig-config entry to `box=None` at start-up. A code change is not necessary.
 
+### The rate limiter
+
+`RateLimiter.step(q, dq, goal, dt)` gives the joints to send in one tick, from the joints `q` sent last at the speeds
+`dq` toward `goal`. `dq` is the `dq` of the last step, or 0 when the arm stood still since then, for example after a
+stall. The limiter keeps no state. Each joint has a speed cap `max_speed` and an acceleration cap `max_accel`.
+
+- **Goal:** each joint of the goal goes inside the joint range `[lower, upper]`. A joint past its range keeps its
+  place on that side, so it can move back in, and cannot move further out. `joint_limit` names each joint that this
+  changes.
+- **Line:** the wanted speed is along the straight joint line to that goal. It is as high as the speed caps allow,
+  and low enough that each joint can stop on the goal at its acceleration cap. One scale on the change of all joint
+  speeds then keeps each acceleration cap. So from rest, every step stays on the line, and the joints stop on the
+  goal with no overshoot.
+- **Landing:** a step lands on the goal when each joint can cover the rest in one step, at a speed that stops in the
+  next step (`max_accel * dt` or less), and no cap cuts the step. The result is then the goal, bit for bit.
+- **Joint range:** each joint brakes so that it can stop inside its range. This brake comes after the acceleration
+  cap. It passes the cap only when the input speed is too high to stop in the range, for example after a goal change
+  near a limit. `joint_limit` names each joint that the brake slows.
+- **Late tick:** a step counts `min(dt, max_dt)` s, with `max_dt` the control period. A late tick does not catch up.
+
+The speed of a step that can still stop within a distance `d` solves `v^2 + 2 a dt v = 2 a d`. From one step to the
+next, this stop speed falls by `a dt` at most, so the brake keeps the acceleration cap.
+
 ## Python API
 
 ```python
@@ -82,6 +105,9 @@ deepest = sk.deepest_per_side(rows)  # -> dict[side, PlaneDistance]
 # Two arms: each driver publishes its committed move; the other driver clips against it.
 committed = guard.swept_capsules(q_now, result.q)  # list[WorldCapsule], rig frame
 now = guard.capsules_at(q)  # list[WorldCapsule], rig frame, for speed_scale
+
+limiter = sk.RateLimiter(sk.RateLimits(max_speed=v, max_accel=a, lower=lower, upper=upper, max_dt=0.01))
+step = limiter.step(q, dq, goal, dt)  # -> RateStep
 ```
 
 | Name | Signature |
@@ -101,6 +127,9 @@ now = guard.capsules_at(q)  # list[WorldCapsule], rig frame, for speed_scale
 | `GuardParams` | `path_tolerance=0.001`, `least_samples=16`, `bisections=8`, `approach_gain=2.0`, `touch_speed=0.05`, `other_clearance=0.05`, `swept_spacing=0.01`, `max_swept_samples=64`, `gripper_clearance=0.01`, `joint_limit_margin=0.0` (rad) |
 | `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005`, `pad_margin: float = 0.0` |
 | `Side` | `name: str`, `kind: 'surface' \| 'virtual'`, `n: (x, y, z)`, `d: float` |
+| `RateLimiter` | `(limits: RateLimits)`; `step(q, dq, goal, dt: float) -> RateStep` |
+| `RateLimits` | `max_speed`, `max_accel`, `lower`, `upper`: one entry per joint (rad/s, rad/s², rad); `max_dt: float`: the control period (s) |
+| `RateStep` | `q`, `dq`, `accel_bound: bool` (the acceleration cap cut the change of speed), `joint_limit: list[int]` |
 | `Attachment` | `name`, `mount_type`, `link`, `a`, `b`, `radius`, `pairs_with: list[str] \| None = None`, `self_clearance: float \| None = None` |
 
 Joint vectors are numpy arrays in the joint order of the arm table. Lengths are in metres, angles in radians.
@@ -127,6 +156,9 @@ Distances distances(const VectorXd& q, const std::vector<OtherBody>& others = {}
 OtherBody swept_capsules(const VectorXd& q_from, const VectorXd& q_to) const;
 OtherBody capsules_at(const VectorXd& q) const;
 double self_pair_limit(int pair) const;
+
+shared_kinematics::RateLimiter limiter(RateLimits{max_speed, max_accel, lower, upper, max_dt});
+RateStep step(const VectorXd& q, const VectorXd& dq, const VectorXd& goal, double dt) const;
 ```
 
 The C++ side has no URDF parser. Python reads the URDF and builds the chain (`chain_from_urdf`).
@@ -186,6 +218,9 @@ g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/inclu
 ./test_guard
 g++ -std=c++17 -O2 -DNDEBUG -I include -I tests -isystem /usr/include/eigen3 tests/bench_guard.cpp -o bench_guard
 ./bench_guard
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_rate_limiter.cpp \
+  -o test_rate_limiter
+./test_rate_limiter
 ```
 
 ### Parity
@@ -194,6 +229,16 @@ g++ -std=c++17 -O2 -DNDEBUG -I include -I tests -isystem /usr/include/eigen3 tes
 compare `clip` to it on synthetic moves, with an empty box. `SK_PARITY_TRIPLES` names an optional file of recorded
 walks: one line per walk, a label, then `from[7] to[7] result[7]`. The C++ and the Python tests then compare `clip`
 to each recorded result.
+
+`tests/rate_cases.txt` holds about 100 rate limiter steps with the result of the C++ core: from rest, in a run,
+at a landing, at and past a joint limit, after a goal change, and at a late and an early tick. The C++ test and the
+Python test compare the result of each step to it, to 1e-12 rad. After a change to the limiter, write the file again
+and review its diff:
+
+```bash
+g++ -std=c++17 -O2 -I include -I tests -isystem /usr/include/eigen3 tests/make_rate_cases.cpp -o make_rate_cases
+./make_rate_cases tests/rate_cases.txt
+```
 
 ### Fuzzing
 

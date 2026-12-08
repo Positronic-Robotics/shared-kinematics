@@ -1,4 +1,4 @@
-"""Arm models and the box and clearance checks that arm drivers share."""
+"""Arm models, the box and clearance checks, and the joint rate limiter that arm drivers share."""
 
 from ._core import (
     ArmModel,
@@ -15,6 +15,9 @@ from ._core import (
     ParallelTest,
     Plane,
     PlaneDistance,
+    RateLimiter,
+    RateLimits,
+    RateStep,
     Role,
     ScaleResult,
     SelfCollision,
@@ -46,6 +49,9 @@ __all__ = [
     'ParallelTest',
     'Plane',
     'PlaneDistance',
+    'RateLimiter',
+    'RateLimits',
+    'RateStep',
     'Role',
     'ScaleResult',
     'SelfCollision',

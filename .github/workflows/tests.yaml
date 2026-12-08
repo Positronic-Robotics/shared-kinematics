@@ -37,6 +37,12 @@ jobs:
             tests/test_guard.cpp -o test_guard
           ./test_guard
 
+      - name: Run the rate limiter tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            tests/test_rate_limiter.cpp -o test_rate_limiter
+          ./test_rate_limiter
+
       - name: Run the oracle tests and the named cases of the clip fuzz target
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
