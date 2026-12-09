@@ -194,8 +194,9 @@ class ReachSolver {
   }
 
   std::vector<Push> pushes_at(const Eigen::VectorXd& q) const {
-    const Distances rows = guard_.distances(q);
     std::vector<Push> pushes;
+    if (params_.push_weight == 0) return pushes;
+    const Distances rows = guard_.distances(q);
     for (std::size_t k = 0; k < rows.pairs.size(); ++k) {
       const double push = guard_.self_pair_limit(static_cast<int>(k)) + params_.self_push_band;
       if (rows.pairs[k].clearance < push) pushes.push_back({rows.pairs[k].clearance - push, rows.pairs[k].gradient});

@@ -305,23 +305,27 @@ PYBIND11_MODULE(_core, m) {
       .def(py::init<Eigen::VectorXd>(), py::arg("q"))
       .def_readonly("q", &sk::JointTarget::q);
 
+  py::enum_<sk::OnMiss>(m, "OnMiss").value("FOLLOW", sk::OnMiss::kFollow).value("HOLD", sk::OnMiss::kHold);
+
   const sk::TrackParams track{};
   py::class_<sk::TrackParams>(m, "TrackParams")
       .def(py::init([](Eigen::VectorXd max_speed, Eigen::VectorXd max_accel, double max_dt, double standoff,
-                       double slide_band, double reach_tolerance, sk::ReachParams reach) {
-             return sk::TrackParams{std::move(max_speed), std::move(max_accel), max_dt, standoff,
-                                    slide_band,           reach_tolerance,      std::move(reach)};
+                       double slide_band, double reach_tolerance, sk::ReachParams reach, sk::OnMiss on_miss) {
+             return sk::TrackParams{std::move(max_speed), std::move(max_accel), max_dt,  standoff, slide_band,
+                                    reach_tolerance,      std::move(reach),     on_miss};
            }),
            py::kw_only(), py::arg("max_speed"), py::arg("max_accel"), py::arg("max_dt"),
            py::arg("standoff") = track.standoff, py::arg("slide_band") = track.slide_band,
-           py::arg("reach_tolerance") = track.reach_tolerance, py::arg("reach") = track.reach)
+           py::arg("reach_tolerance") = track.reach_tolerance, py::arg("reach") = track.reach,
+           py::arg("on_miss") = track.on_miss)
       .def_readonly("max_speed", &sk::TrackParams::max_speed)
       .def_readonly("max_accel", &sk::TrackParams::max_accel)
       .def_readonly("max_dt", &sk::TrackParams::max_dt)
       .def_readonly("standoff", &sk::TrackParams::standoff)
       .def_readonly("slide_band", &sk::TrackParams::slide_band)
       .def_readonly("reach_tolerance", &sk::TrackParams::reach_tolerance)
-      .def_readonly("reach", &sk::TrackParams::reach);
+      .def_readonly("reach", &sk::TrackParams::reach)
+      .def_readonly("on_miss", &sk::TrackParams::on_miss);
 
   py::enum_<sk::Hold>(m, "Hold")
       .value("REACH", sk::Hold::kReach)

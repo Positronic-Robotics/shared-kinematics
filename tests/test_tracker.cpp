@@ -25,6 +25,7 @@ using shared_kinematics::ArmModel;
 using shared_kinematics::Guard;
 using shared_kinematics::Hold;
 using shared_kinematics::JointTarget;
+using shared_kinematics::OnMiss;
 using shared_kinematics::OtherBody;
 using shared_kinematics::Plane;
 using shared_kinematics::PoseTarget;
@@ -354,6 +355,88 @@ void another_body_holds_the_arm_and_the_miss_is_that_of_the_arm_alone() {
   check(first.miss_m == no_pole.miss_m && first.miss_rad == no_pole.miss_rad, "the miss counts the pole");
 }
 
+TrackParams holding(int joints) {
+  TrackParams p = yam_like(joints);
+  p.on_miss = OnMiss::kHold;
+  return p;
+}
+
+// With on_miss hold, the reach-return case holds the arm still out of reach, then ramps it back.
+void on_hold_the_reach_return_case_holds_still_out_of_reach_and_ramps_back() {
+  for (double lag : {1.0, 0.3}) {
+    const ArmModel model = fr3::six_joint_model();
+    Tracker k = tracker(model, {}, holding(6));
+    const VectorXd held = fr3::six_of(fr3::low());
+    VectorXd back = held;
+    back(0) += 0.8;
+    const Isometry3d in_reach = k.solver().tool_pose(held), returned = k.solver().tool_pose(back);
+    Isometry3d far = in_reach;
+    far.translation().x() += 0.95;
+    const auto steps = run(k, held, {{pose(in_reach), 200}, {pose(far), 300}, {pose(returned), 200}}, lag);
+    const std::string what = "lag " + std::to_string(lag);
+    check_caps(steps, what);
+    for (int i = 200; i < 500; ++i)
+      check(steps[i].q == held && holds(steps[i], Hold::kReach) && std::abs(steps[i].miss_m - 0.95) < 1e-9,
+            what + ": tick " + std::to_string(i) + " does not hold the arm at the last goal");
+    check(steps.back().miss_m < 1e-6 && steps.back().miss_rad < 1e-6 && steps.back().held.empty(),
+          what + ": the miss does not fall on the return");
+    check((steps.back().q - back).cwiseAbs().maxCoeff() < 1e-9, what + ": the return changes the posture");
+  }
+}
+
+// With on_miss hold, a joint target past the joint range holds the arm, and the return ramps.
+void on_hold_a_joint_target_past_the_range_holds_the_arm() {
+  const ArmModel model = fr3::six_joint_model();
+  Tracker k = tracker(model, {}, holding(6));
+  const VectorXd held = fr3::six_of(fr3::low());
+  VectorXd past = held, back = held;
+  past(0) = model.chain.lower_limits()(0) - 0.3;
+  back(0) += 0.8;
+  const auto steps = run(k, held, {{joints(held), 200}, {joints(past), 300}, {joints(back), 200}});
+  check_caps(steps, "joint target");
+  for (int i = 200; i < 500; ++i)
+    check(steps[i].q == held && holds(steps[i], Hold::kJointLimit) && holds(steps[i], Hold::kReach),
+          "tick " + std::to_string(i) + " does not hold the arm at the last goal");
+  check(steps.back().q == back, "the return does not rest on the joint target");
+}
+
+// With on_miss hold, an arm on its way to a goal goes on to that goal and stops there when the target leaves reach.
+void on_hold_a_miss_while_moving_stops_at_the_last_goal() {
+  const ArmModel model = fr3::six_joint_model();
+  Tracker k = tracker(model, {}, holding(6));
+  const VectorXd start = fr3::six_of(fr3::low());
+  VectorXd turned = start;
+  turned(0) += 0.4;
+  Isometry3d far = k.solver().tool_pose(start);
+  far.translation().x() += 0.95;
+  const auto steps = run(k, start, {{pose(k.solver().tool_pose(turned)), 15}, {pose(far), 200}});
+  check_caps(steps, "a miss while moving");
+  const VectorXd& last = steps[14].goal;
+  check(steps[14].dq.cwiseAbs().maxCoeff() > 0.1 && (last - start).cwiseAbs().maxCoeff() > 0.1,
+        "the arm is not on its way when the target leaves reach");
+  for (std::size_t i = 15; i < steps.size(); ++i)
+    check((steps[i].goal - last).cwiseAbs().maxCoeff() < 1e-12,
+          "tick " + std::to_string(i) + " does not hold the last goal");
+  check((steps.back().q - last).cwiseAbs().maxCoeff() < 1e-12 && steps.back().dq.isZero(),
+        "the arm does not stop at the last goal");
+}
+
+// A target that only the push of the solve from a side misses is in reach: on_miss hold follows it as follow does.
+void on_hold_a_target_near_a_side_is_followed() {
+  const ArmModel model = fr3::model();
+  TrackParams params = yam_like(7);
+  Tracker follow = tracker(model, fr3::box(), params);
+  params.on_miss = OnMiss::kHold;
+  Tracker hold = tracker(model, fr3::box(), params);
+  Isometry3d down = follow.solver().tool_pose(fr3::low());
+  down.translation().z() -= 0.04;
+  const auto followed = run(follow, fr3::low(), {{pose(down), 100}});
+  const auto held = run(hold, fr3::low(), {{pose(down), 100}});
+  check(holds(followed.back(), Hold::kReach), "the push makes no miss: the test does not hold the case");
+  for (std::size_t i = 0; i < followed.size(); ++i)
+    check(held[i].q == followed[i].q, "tick " + std::to_string(i) + " holds a target in reach");
+}
+
 // Random pose and joint targets in the box: no tick passes a cap of speed, a side or the standoff.
 void a_random_stream_keeps_the_speed_cap_the_box_and_the_standoff() {
   const ArmModel model = fr3::model();
@@ -445,6 +528,11 @@ int main() {
        an_arm_at_a_side_returns_to_a_free_target_and_does_not_crawl},
       {"another_body_holds_the_arm_and_the_miss_is_that_of_the_arm_alone",
        another_body_holds_the_arm_and_the_miss_is_that_of_the_arm_alone},
+      {"on_hold_the_reach_return_case_holds_still_out_of_reach_and_ramps_back",
+       on_hold_the_reach_return_case_holds_still_out_of_reach_and_ramps_back},
+      {"on_hold_a_joint_target_past_the_range_holds_the_arm", on_hold_a_joint_target_past_the_range_holds_the_arm},
+      {"on_hold_a_miss_while_moving_stops_at_the_last_goal", on_hold_a_miss_while_moving_stops_at_the_last_goal},
+      {"on_hold_a_target_near_a_side_is_followed", on_hold_a_target_near_a_side_is_followed},
       {"a_random_stream_keeps_the_speed_cap_the_box_and_the_standoff",
        a_random_stream_keeps_the_speed_cap_the_box_and_the_standoff},
       {"each_input_with_no_meaning_is_refused", each_input_with_no_meaning_is_refused},

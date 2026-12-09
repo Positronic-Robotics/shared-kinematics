@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -38,6 +39,12 @@ inline ReachParams tracker_reach_params() {
   return p;
 }
 
+// What the goal does while the target is out of reach.
+enum class OnMiss {
+  kFollow,  // the goal follows the target to the edge of reach
+  kHold,    // the goal stays at the goal of the last tick
+};
+
 struct TrackParams {
   Eigen::VectorXd max_speed;  // rad/s, one entry per joint
   Eigen::VectorXd max_accel;  // rad/s^2, one entry per joint
@@ -49,6 +56,7 @@ struct TrackParams {
   // A goal whose tool misses the target by more than this holds for reach, m of sqrt(dp^2 + (w dtheta)^2).
   double reach_tolerance = 0.001;
   ReachParams reach = tracker_reach_params();
+  OnMiss on_miss = OnMiss::kFollow;
 };
 
 // A reason that keeps the joints sent from the target.
@@ -81,6 +89,7 @@ class Tracker {
  public:
   Tracker(Guard guard, int tool_link, Eigen::Isometry3d tool, TrackParams params)
       : solver_(std::move(guard), tool_link, tool, params.reach),
+        probe_(solver_.guard(), tool_link, tool, probe_params(params.reach)),
         limiter_(limits_of(solver_.guard(), params)),
         params_(std::move(params)) {
     require::positive(params_.standoff, "TrackParams.standoff");
@@ -105,6 +114,8 @@ class Tracker {
     require::finite(q_read, "q_read");
     q_ref_ = q_read;
     dq_ = Eigen::VectorXd::Zero(q_read.size());
+    goal_.reset();
+    probe_q_.reset();
   }
 
   TrackStep step(const PoseTarget& target, const Eigen::VectorXd& q_read, double dt,
@@ -112,9 +123,19 @@ class Tracker {
     TrackStep out;
     const Eigen::VectorXd q0 = start(q_read, dt, out);
     const ReachResult reach = solver_.solve(target.pose, q0);
+    if (params_.on_miss == OnMiss::kHold && misses(reach) &&
+        misses(advance_probe(target.pose, q0))) {
+      const Eigen::VectorXd goal = goal_.value_or(q0);
+      set_miss(target.pose, goal, out);
+      follow(goal, q0, q_read, dt, others, out);
+      goal_ = goal;
+      return out;
+    }
+    if (!misses(reach)) probe_q_.reset();
     out.miss_m = reach.miss_m;
     out.miss_rad = reach.miss_rad;
     follow(reach.q, q0, q_read, dt, others, out);
+    goal_ = out.goal;
     return out;
   }
 
@@ -124,6 +145,7 @@ class Tracker {
     require::finite(target.q, "the joint target");
     TrackStep out;
     const Eigen::VectorXd q0 = start(q_read, dt, out);
+    probe_q_.reset();
     const RateLimits& limits = limiter_.limits();
     const Eigen::VectorXd inside = target.q.cwiseMax(limits.lower.cwiseMin(q0)).cwiseMin(limits.upper.cwiseMax(q0));
     if (inside != target.q) add(out.held, Hold::kJointLimit);
@@ -131,17 +153,28 @@ class Tracker {
     const Eigen::VectorXd move = inside - q0;
     const double longest = move.cwiseAbs().maxCoeff();
     const double window = params_.reach.window;
-    const Eigen::VectorXd goal = longest > window ? Eigen::VectorXd(q0 + (window / longest) * move) : inside;
-    const Eigen::Isometry3d want = solver_.tool_pose(target.q), at = solver_.tool_pose(goal);
-    out.miss_m = (at.translation() - want.translation()).norm();
-    out.miss_rad = Eigen::AngleAxisd(at.linear().transpose() * want.linear()).angle();
+    Eigen::VectorXd goal = longest > window ? Eigen::VectorXd(q0 + (window / longest) * move) : inside;
+    // A joint target is out of reach when it is past the joint range.
+    const bool hold = params_.on_miss == OnMiss::kHold && inside != target.q;
+    if (hold) goal = goal_.value_or(q0);
+    set_miss(solver_.tool_pose(target.q), goal, out);
     follow(goal, q0, q_read, dt, others, out);
+    goal_ = hold ? goal : out.goal;
     return out;
   }
 
  private:
   // A slide row that the move misses by less than this is kept: the rest is rounding.
   static constexpr double kSlack = 1e-12;
+
+  // The solve that tells a target out of reach from a target out of the window or near a floor: no window, no damping
+  // near a singularity, and no push from a floor, as the guard keeps the arm from the floors.
+  static ReachParams probe_params(ReachParams p) {
+    p.window = std::numeric_limits<double>::infinity();
+    p.damping_singular_value = 0.0;
+    p.push_weight = 0.0;
+    return p;
+  }
 
   static RateLimits limits_of(const Guard& guard, const TrackParams& p) {
     const Chain& chain = guard.model().chain;
@@ -185,6 +218,26 @@ class Tracker {
       add_other(out, std::stoi(name.substr(prefix.size())));
     else
       add_side(out, name);
+  }
+
+  bool misses(double miss_m, double miss_rad) const {
+    return std::hypot(miss_m, params_.reach.rotation_weight * miss_rad) > params_.reach_tolerance;
+  }
+
+  bool misses(const ReachResult& reach) const { return misses(reach.miss_m, reach.miss_rad); }
+
+  // Runs the probe solve one tick further from where it stopped. It misses the target when no joints reach it; a far
+  // target in reach is found in a few ticks.
+  ReachResult advance_probe(const Eigen::Isometry3d& target, const Eigen::VectorXd& q0) {
+    ReachResult probe = probe_.solve(target, probe_q_.value_or(q0));
+    probe_q_ = probe.q;
+    return probe;
+  }
+
+  void set_miss(const Eigen::Isometry3d& want, const Eigen::VectorXd& goal, TrackStep& out) const {
+    const Eigen::Isometry3d at = solver_.tool_pose(goal);
+    out.miss_m = (at.translation() - want.translation()).norm();
+    out.miss_rad = Eigen::AngleAxisd(at.linear().transpose() * want.linear()).angle();
   }
 
   // The joints to start the tick from: the joints sent last, kept within the standoff of the joints read. A stall
@@ -303,8 +356,7 @@ class Tracker {
 
   void follow(const Eigen::VectorXd& goal, const Eigen::VectorXd& q0, const Eigen::VectorXd& q_read, double dt,
               const std::vector<OtherBody>& others, TrackStep& out) {
-    const double w = params_.reach.rotation_weight;
-    if (std::hypot(out.miss_m, w * out.miss_rad) > params_.reach_tolerance) add(out.held, Hold::kReach);
+    if (misses(out.miss_m, out.miss_rad)) add(out.held, Hold::kReach);
     // The goal move does not drive a check near its floor past it, to first order, at the joints sent or read.
     Eigen::MatrixXd g(0, q0.size());
     Eigen::VectorXd b(0);
@@ -352,10 +404,13 @@ class Tracker {
   }
 
   ReachSolver solver_;
+  ReachSolver probe_;
   RateLimiter limiter_;
   TrackParams params_;
   std::optional<Eigen::VectorXd> q_ref_;
   Eigen::VectorXd dq_;
+  std::optional<Eigen::VectorXd> goal_;     // the goal of the last tick, which a miss holds
+  std::optional<Eigen::VectorXd> probe_q_;  // where the reach probe stopped in the last tick
 };
 
 }  // namespace shared_kinematics
