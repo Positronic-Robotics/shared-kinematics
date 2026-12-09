@@ -1,3 +1,5 @@
+#include <mutex>
+
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -18,12 +20,18 @@ Eigen::Isometry3d isometry(const Eigen::Matrix4d& m) {
 
 Eigen::Matrix4d matrix(const Eigen::Isometry3d& t) { return t.matrix(); }
 
+// Tracker::step releases the GIL, so the lock keeps two threads from stepping one tracker at once.
+struct LockedTracker {
+  sk::Tracker tracker;
+  std::mutex lock;
+};
+
 }  // namespace
 
 PYBIND11_MODULE(_core, m) {
   m.doc() =
       "The C++ core of shared_kinematics: the arm model, clip, speed_scale, distances, the rate limiter and the "
-      "reach solver.";
+      "reach solver and the tracker.";
 
   py::class_<sk::Link>(m, "Link")
       .def(py::init([](std::string name, int parent, const Eigen::Matrix4d& origin, int joint,
@@ -288,4 +296,83 @@ PYBIND11_MODULE(_core, m) {
             return s.solve(isometry(target), q_ref);
           },
           py::arg("target"), py::arg("q_ref"), py::call_guard<py::gil_scoped_release>());
+
+  py::class_<sk::PoseTarget>(m, "PoseTarget")
+      .def(py::init([](const Eigen::Matrix4d& pose) { return sk::PoseTarget{isometry(pose)}; }), py::arg("pose"))
+      .def_property_readonly("pose", [](const sk::PoseTarget& t) { return matrix(t.pose); });
+
+  py::class_<sk::JointTarget>(m, "JointTarget")
+      .def(py::init<Eigen::VectorXd>(), py::arg("q"))
+      .def_readonly("q", &sk::JointTarget::q);
+
+  const sk::TrackParams track{};
+  py::class_<sk::TrackParams>(m, "TrackParams")
+      .def(py::init([](Eigen::VectorXd max_speed, Eigen::VectorXd max_accel, double max_dt, double standoff,
+                       double slide_band, double reach_tolerance, sk::ReachParams reach) {
+             return sk::TrackParams{std::move(max_speed), std::move(max_accel), max_dt, standoff,
+                                    slide_band,           reach_tolerance,      std::move(reach)};
+           }),
+           py::kw_only(), py::arg("max_speed"), py::arg("max_accel"), py::arg("max_dt"),
+           py::arg("standoff") = track.standoff, py::arg("slide_band") = track.slide_band,
+           py::arg("reach_tolerance") = track.reach_tolerance, py::arg("reach") = track.reach)
+      .def_readonly("max_speed", &sk::TrackParams::max_speed)
+      .def_readonly("max_accel", &sk::TrackParams::max_accel)
+      .def_readonly("max_dt", &sk::TrackParams::max_dt)
+      .def_readonly("standoff", &sk::TrackParams::standoff)
+      .def_readonly("slide_band", &sk::TrackParams::slide_band)
+      .def_readonly("reach_tolerance", &sk::TrackParams::reach_tolerance)
+      .def_readonly("reach", &sk::TrackParams::reach);
+
+  py::enum_<sk::Hold>(m, "Hold")
+      .value("REACH", sk::Hold::kReach)
+      .value("JOINT_LIMIT", sk::Hold::kJointLimit)
+      .value("SIDE", sk::Hold::kSide)
+      .value("SELF", sk::Hold::kSelf)
+      .value("OTHER", sk::Hold::kOther)
+      .value("SPEED", sk::Hold::kSpeed)
+      .value("ACCEL", sk::Hold::kAccel)
+      .value("STALL", sk::Hold::kStall);
+
+  py::class_<sk::TrackStep>(m, "TrackStep")
+      .def_readonly("q", &sk::TrackStep::q)
+      .def_readonly("dq", &sk::TrackStep::dq)
+      .def_readonly("goal", &sk::TrackStep::goal)
+      .def_readonly("miss_m", &sk::TrackStep::miss_m)
+      .def_readonly("miss_rad", &sk::TrackStep::miss_rad)
+      .def_readonly("held", &sk::TrackStep::held)
+      .def_readonly("sides", &sk::TrackStep::sides)
+      .def_readonly("others", &sk::TrackStep::others);
+
+  const auto step = [](auto target) {
+    return [](LockedTracker& t, const decltype(target)& goal, const Eigen::VectorXd& q_read, double dt,
+              const Others& others) {
+      const std::lock_guard<std::mutex> hold(t.lock);
+      return t.tracker.step(goal, q_read, dt, others);
+    };
+  };
+  py::class_<LockedTracker>(m, "Tracker")
+      .def(py::init([](sk::Guard guard, int tool_link, const Eigen::Matrix4d& tool, sk::TrackParams params) {
+             return new LockedTracker{sk::Tracker(std::move(guard), tool_link, isometry(tool), std::move(params)), {}};
+           }),
+           py::arg("guard"), py::arg("tool_link"), py::arg("tool") = Eigen::Matrix4d::Identity().eval(),
+           py::arg("params"))
+      .def_property_readonly("guard", [](const LockedTracker& t) -> const sk::Guard& { return t.tracker.guard(); })
+      .def_property_readonly("solver", [](const LockedTracker& t) -> const sk::ReachSolver& { return t.tracker.solver(); })
+      .def_property_readonly("params", [](const LockedTracker& t) -> const sk::TrackParams& { return t.tracker.params(); })
+      .def_property_readonly("sent",
+                             [](LockedTracker& t) {
+                               const std::lock_guard<std::mutex> hold(t.lock);
+                               return t.tracker.sent();
+                             })
+      .def(
+          "reset",
+          [](LockedTracker& t, const Eigen::VectorXd& q_read) {
+            const std::lock_guard<std::mutex> hold(t.lock);
+            t.tracker.reset(q_read);
+          },
+          py::arg("q_read"))
+      .def("step", step(sk::PoseTarget{}), py::arg("target"), py::arg("q_read"), py::arg("dt"),
+           py::arg("others") = Others{}, py::call_guard<py::gil_scoped_release>())
+      .def("step", step(sk::JointTarget{}), py::arg("target"), py::arg("q_read"), py::arg("dt"),
+           py::arg("others") = Others{}, py::call_guard<py::gil_scoped_release>());
 }

@@ -42,10 +42,12 @@ OUTPUTS = {
     'Distances',
     'RateStep',
     'ReachResult',
+    'TrackStep',
 }
 
 Q = np.zeros(7)
 ONES = np.ones(2)
+CAPS = np.ones(7)
 ROOT = sk.Link('base', -1)
 
 
@@ -53,6 +55,7 @@ def _models(fr3):
     """Each bound input type: valid keyword arguments, and the call that checks an instance."""
     capsule = sk.Capsule('c', 1, np.zeros(3), np.array([0.0, 0.0, 0.1]), 0.02)
     self_collision = sk.SelfCollision([], [], 0.05)
+    track = sk.TrackParams(max_speed=CAPS, max_accel=CAPS, max_dt=0.01)
     return {
         'GuardParams': ({}, lambda p: sk.guard(fr3, params=p)),
         'Plane': (
@@ -111,6 +114,13 @@ def _models(fr3):
         ),
         'ReachParams': ({'posture': Q}, lambda p: sk.ReachSolver(sk.Guard(fr3), 1, params=p)),
         'ReachSolver': ({'guard': sk.Guard(fr3), 'tool_link': 1, 'tool': np.eye(4)}, lambda s: s),
+        'TrackParams': (
+            {'max_speed': CAPS, 'max_accel': CAPS, 'max_dt': 0.01},
+            lambda p: sk.Tracker(sk.Guard(fr3), 1, params=p),
+        ),
+        'Tracker': ({'guard': sk.Guard(fr3), 'tool_link': 1, 'params': track}, lambda t: t),
+        'PoseTarget': ({'pose': np.eye(4)}, lambda t: sk.Tracker(sk.Guard(fr3), 1, params=track).step(t, Q, 0.01)),
+        'JointTarget': ({'q': Q}, lambda t: sk.Tracker(sk.Guard(fr3), 1, params=track).step(t, Q, 0.01)),
     }
 
 
