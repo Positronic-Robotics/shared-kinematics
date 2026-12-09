@@ -1,4 +1,4 @@
-"""Arm models, the box and clearance checks, and the joint rate limiter that arm drivers share."""
+"""Arm models, the box and clearance checks, the rate limiter, the reach solver and the tracker that drivers share."""
 
 from ._core import (
     ArmModel,
@@ -9,12 +9,15 @@ from ._core import (
     Distances,
     Guard,
     GuardParams,
+    Hold,
+    JointTarget,
     Link,
     OtherDistance,
     PairDistance,
     ParallelTest,
     Plane,
     PlaneDistance,
+    PoseTarget,
     RateLimiter,
     RateLimits,
     RateStep,
@@ -26,6 +29,9 @@ from ._core import (
     SelfCollision,
     SelfPair,
     SideKind,
+    Tracker,
+    TrackParams,
+    TrackStep,
     WorldCapsule,
 )
 from .arm import load_arm
@@ -46,12 +52,15 @@ __all__ = [
     'GripperTable',
     'Guard',
     'GuardParams',
+    'Hold',
+    'JointTarget',
     'Link',
     'OtherDistance',
     'PairDistance',
     'ParallelTest',
     'Plane',
     'PlaneDistance',
+    'PoseTarget',
     'RateLimiter',
     'RateLimits',
     'RateStep',
@@ -64,6 +73,9 @@ __all__ = [
     'SelfPair',
     'Side',
     'SideKind',
+    'TrackParams',
+    'TrackStep',
+    'Tracker',
     'WorldCapsule',
     'arm_table',
     'chain_from_urdf',

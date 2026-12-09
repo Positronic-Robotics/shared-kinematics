@@ -182,6 +182,10 @@ step = limiter.step(q, dq, goal, dt)  # -> RateStep
 solver = sk.ReachSolver(guard, tool_link, tool=np.eye(4), params=sk.ReachParams())
 reach = solver.solve(target, q_ref)  # -> ReachResult; target is a 4x4 tool pose in the arm base frame
 step = guard.clip(reach.start, reach.q)  # the caller clips the move
+
+tracker = sk.Tracker(guard, tool_link, tool=np.eye(4), params=sk.TrackParams(max_speed=v, max_accel=a, max_dt=0.01))
+tracker.reset(q_read)  # at start, after a blocking move, after a fault
+step = tracker.step(sk.PoseTarget(target), q_read, dt, others=[])  # -> TrackStep; or sk.JointTarget(q)
 ```
 
 | Name | Signature |
@@ -207,6 +211,11 @@ step = guard.clip(reach.start, reach.q)  # the caller clips the move
 | `Attachment` | `name`, `mount_type`, `link`, `a`, `b`, `radius`, `pairs_with: list[str] \| None = None`, `self_clearance: float \| None = None` |
 | `ReachSolver` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: ReachParams = ReachParams())`; `solve(target: ndarray[4, 4], q_ref) -> ReachResult`; `tool_pose(q) -> ndarray[4, 4]` |
 | `ReachResult` | `q`, `start` (the point of the joint box nearest `q_ref`), `miss_m: float`, `miss_rad: float` |
+| `Tracker` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: TrackParams)`; `reset(q_read)`; `step(target: PoseTarget \| JointTarget, q_read, dt: float, others: list[list[WorldCapsule]] = []) -> TrackStep`; `sent` (the joints sent last, or `None`). Two threads may share a tracker: their steps run in turn |
+| `TrackParams` | `max_speed`, `max_accel`: one entry per joint; `max_dt: float`; `standoff=0.4` (rad), `slide_band=0.02` (m), `reach_tolerance=0.001`, `reach=ReachParams(max_iterations=8, rotation_weight=0.1)` |
+| `PoseTarget`, `JointTarget` | `(pose: ndarray[4, 4])`: a tool pose in the arm base frame; `(q)`: the joints |
+| `TrackStep` | `q`, `dq`, `goal`, `miss_m: float`, `miss_rad: float`, `held: list[Hold]`, `sides: list[str]`, `others: list[int]` |
+| `Hold` | `REACH`, `JOINT_LIMIT`, `SIDE`, `SELF`, `OTHER`, `SPEED`, `ACCEL`, `STALL` |
 | `ReachParams` | `window=0.5` (rad, can be infinite), `max_iterations=60`, `rotation_weight=1.0` (m per rad), `damping_singular_value=0.1`, `posture` (empty: no pull), `posture_pull=0.02`, `posture_weight=0.1`, `self_push_band=0.01`, `plane_push_band=0.01`, `push_weight=20.0` |
 
 Joint vectors are numpy arrays in the joint order of the arm table. Lengths are in metres, angles in radians.
@@ -215,7 +224,7 @@ Each numeric input must be finite. A length, a radius, a clearance, a speed and 
 `path_tolerance`, `swept_spacing` and `dt` above 0. An index must name an item that exists, and a link joint is -1
 (fixed) or more. A pose must be a rigid transform. A side offset and an allowance
 keep their sign. A joint limit may be infinite: then that side has no limit. The reach `window` may be infinite too,
-`max_iterations` is 1 or more, and `rotation_weight` is above 0. The core raises `ValueError` (C++:
+`max_iterations` is 1 or more, and `rotation_weight` and `standoff` are above 0. The core raises `ValueError` (C++:
 `std::invalid_argument`) that names the input; the tables raise a pydantic `ValidationError`.
 
 ## C++ API
