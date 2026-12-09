@@ -1,0 +1,162 @@
+from pathlib import Path
+from typing import NamedTuple
+
+import numpy as np
+import pytest
+import shared_kinematics as sk
+
+CASES = Path(__file__).resolve().parents[3] / 'tests' / 'rate_cases.txt'
+
+
+class RateCase(NamedTuple):
+    label: str
+    limits: sk.RateLimits
+    q: np.ndarray
+    dq: np.ndarray
+    goal: np.ndarray
+    dt: float
+    out_q: np.ndarray
+    out_dq: np.ndarray
+    accel_bound: bool
+    joint_limit: list[int]
+
+
+def read_case(line: str) -> RateCase:
+    """One line of tests/rate_cases.txt, in the format of tests/rate_cases.hpp."""
+    label, *tokens = line.split()
+    dt, max_dt, n = float(tokens[0]), float(tokens[1]), int(tokens[2])
+    vectors = [np.array([float(t) for t in tokens[3 + i * n : 3 + (i + 1) * n]]) for i in range(9)]
+    rest = [int(t) for t in tokens[3 + 9 * n :]]
+    speed, accel, lower, upper, q, dq, goal, out_q, out_dq = vectors
+    limits = sk.RateLimits(max_speed=speed, max_accel=accel, lower=lower, upper=upper, max_dt=max_dt)
+    return RateCase(label, limits, q, dq, goal, dt, out_q, out_dq, bool(rest[0]), rest[2 : 2 + rest[1]])
+
+
+def yam_like(**change) -> sk.RateLimits:
+    limits = {
+        'max_speed': np.full(6, np.pi),
+        'max_accel': np.full(6, 12.0),
+        'lower': np.array([-2.6, 0.0, 0.0, -1.6, -1.6, -2.1]),
+        'upper': np.array([3.1, 3.6, 3.6, 1.6, 1.6, 2.1]),
+        'max_dt': 0.01,
+    }
+    return sk.RateLimits(**(limits | change))
+
+
+def test_the_binding_gives_the_result_of_the_cpp_core_on_each_recorded_case():
+    cases = [read_case(line) for line in CASES.read_text().splitlines()]
+    assert len(cases) >= 80
+    for c in cases:
+        out = sk.RateLimiter(c.limits).step(c.q, c.dq, c.goal, c.dt)
+        np.testing.assert_allclose(out.q, c.out_q, rtol=0, atol=1e-12, err_msg=c.label)
+        np.testing.assert_allclose(out.dq, c.out_dq, rtol=0, atol=1e-9, err_msg=c.label)
+        assert (out.accel_bound, out.joint_limit) == (c.accel_bound, c.joint_limit), c.label
+
+
+def test_a_far_goal_from_rest_ramps_and_lands_on_the_goal():
+    limiter = sk.RateLimiter(yam_like())
+    q, dq = np.full(6, 0.5), np.zeros(6)
+    goal = q + np.array([0.8, 0.0, 0.1, 0.0, 0.0, 0.0])
+    speeds = [dq]
+    for _ in range(200):
+        out = limiter.step(q, dq, goal, 0.01)
+        q, dq = out.q, out.dq
+        speeds.append(dq)
+    accel = np.abs(np.diff(np.array(speeds), axis=0)) / 0.01
+    assert accel.max() <= 12.0 + 1e-6
+    assert np.array_equal(q, goal) and not dq.any()
+
+
+def test_a_joint_stops_on_its_limit_when_the_goal_is_past_it():
+    limiter = sk.RateLimiter(yam_like())
+    q, dq = np.full(6, 0.5), np.zeros(6)
+    goal = q.copy()
+    goal[3] = 2.5
+    out = limiter.step(q, dq, goal, 0.01)
+    assert out.joint_limit == [3]
+    for _ in range(200):
+        out = limiter.step(q, dq, goal, 0.01)
+        q, dq = out.q, out.dq
+        assert q[3] <= 1.6
+    assert q[3] == 1.6 and not dq.any()
+
+
+def test_a_shorter_tick_after_a_landing_does_not_pass_the_goal():
+    one = np.ones(1)
+    limiter = sk.RateLimiter(sk.RateLimits(max_speed=one, max_accel=one, lower=-one, upper=one, max_dt=0.01))
+    q, dq, goal = np.zeros(1), np.zeros(1), np.full(1, 1e-4)
+    for i in range(400):
+        out = limiter.step(q, dq, goal, 0.01 if i % 2 == 0 else 0.005)
+        assert out.q[0] <= goal[0], f'step {i} passes the goal'
+        q, dq = out.q, out.dq
+    assert np.array_equal(q, goal) and not dq.any()
+
+
+def test_with_random_tick_lengths_a_run_keeps_the_caps_and_rests_on_the_goal():
+    rng = np.random.default_rng(31)
+    limiter = sk.RateLimiter(yam_like())
+    q, dq = np.full(6, 0.5), np.zeros(6)
+    goal = q + np.array([0.8, 0.0, 0.1, -0.3, 0.0, 0.2])
+    for _ in range(3000):
+        dt = 0.01 * 10.0 ** rng.uniform(-4.0, 0.0)
+        out = limiter.step(q, dq, goal, dt)
+        assert np.all((out.q - goal) * (0.5 - goal) >= 0)
+        assert np.all(np.abs(out.dq - dq) <= 12.0 * dt + 1e-9 + 1e-14 / dt)
+        q, dq = out.q, out.dq
+    assert np.array_equal(q, goal) and not dq.any()
+
+
+REST_CASES = [
+    (0.8, 0.0, -1.0, 0.0),
+    (-0.8, 0.0, -1.0, 0.0),
+    (1e-30, 0.0, -1.0, 0.0),
+    (0.8, 0.5, -1.0, 0.5),
+    (0.8, -0.5, 0.0, 0.0),
+]
+
+
+@pytest.mark.parametrize(('start', 'goal', 'lower', 'rest'), REST_CASES)
+def test_a_joint_rests_exactly_on_a_goal_or_a_limit_at_zero(start, goal, lower, rest):
+    limits = sk.RateLimits(
+        max_speed=np.full(1, np.pi), max_accel=np.full(1, 12.0), lower=np.full(1, lower), upper=np.ones(1), max_dt=0.01
+    )
+    limiter = sk.RateLimiter(limits)
+    q, dq = np.full(1, start), np.zeros(1)
+    for _ in range(200):
+        out = limiter.step(q, dq, np.full(1, goal), 0.01)
+        assert (out.q[0] - rest) * (start - rest) >= 0
+        q, dq = out.q, out.dq
+    assert q[0] == rest and dq[0] == 0.0
+
+
+def test_a_late_tick_moves_as_far_as_one_tick():
+    limiter = sk.RateLimiter(yam_like())
+    q, dq, goal = np.full(6, 0.2), np.full(6, 0.8), np.full(6, 1.4)
+    on_time, late = limiter.step(q, dq, goal, 0.01), limiter.step(q, dq, goal, 0.2)
+    assert np.array_equal(on_time.q, late.q) and np.array_equal(on_time.dq, late.dq)
+
+
+@pytest.mark.parametrize(
+    'change',
+    [
+        {'max_speed': np.zeros(6)},
+        {'max_accel': np.full(6, np.inf)},
+        {'max_dt': 0.0},
+        {'upper': np.zeros(5)},
+        {'lower': np.full(6, 4.0)},
+    ],
+)
+def test_limits_with_no_meaning_are_refused(change):
+    with pytest.raises(ValueError):
+        sk.RateLimiter(yam_like(**change))
+
+
+def test_a_step_with_no_meaning_is_refused():
+    limiter = sk.RateLimiter(yam_like())
+    q = np.zeros(6)
+    with pytest.raises(ValueError, match='dt'):
+        limiter.step(q, q, q, 0.0)
+    with pytest.raises(ValueError, match='goal'):
+        limiter.step(q, q, np.zeros(7), 0.01)
+    with pytest.raises(ValueError, match='dq'):
+        limiter.step(q, np.full(6, np.nan), q, 0.01)

@@ -37,6 +37,19 @@ jobs:
             tests/test_guard.cpp -o test_guard
           ./test_guard
 
+      - name: Run the rate limiter tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            tests/test_rate_limiter.cpp -o test_rate_limiter
+          ./test_rate_limiter
+
+      # A build with fused multiply-add rounds the steps of the limiter in another way. The aarch64 wheels use it.
+      - name: Run the rate limiter tests with fused multiply-add
+        run: |
+          g++ -std=c++17 -O2 -march=x86-64-v3 -ffp-contract=fast -Wall -Wextra -Werror -I include -I tests \
+            -isystem /usr/include/eigen3 tests/test_rate_limiter.cpp -o test_rate_limiter_fma
+          ./test_rate_limiter_fma
+
       - name: Run the oracle tests and the named cases of the clip fuzz target
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \

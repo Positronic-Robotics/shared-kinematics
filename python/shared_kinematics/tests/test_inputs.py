@@ -31,9 +31,10 @@ INT_BAD = {
 # The properties that the core computes and no caller sets.
 DERIVED = {'joint_count', 'self_rate_bounds', 'plane_rate_bounds'}
 # The types that the core returns and never takes.
-OUTPUTS = {'ClipResult', 'ScaleResult', 'PlaneDistance', 'PairDistance', 'OtherDistance', 'Distances'}
+OUTPUTS = {'ClipResult', 'ScaleResult', 'PlaneDistance', 'PairDistance', 'OtherDistance', 'Distances', 'RateStep'}
 
 Q = np.zeros(7)
+ONES = np.ones(2)
 ROOT = sk.Link('base', -1)
 
 
@@ -89,6 +90,14 @@ def _models(fr3):
             lambda m: m,
         ),
         'Guard': ({'model': fr3}, lambda g: g),
+        'RateLimits': (
+            {'max_speed': ONES, 'max_accel': ONES, 'lower': -ONES, 'upper': ONES, 'max_dt': 0.01},
+            sk.RateLimiter,
+        ),
+        'RateLimiter': (
+            {'limits': sk.RateLimits(max_speed=ONES, max_accel=ONES, lower=-ONES, upper=ONES, max_dt=0.01)},
+            lambda r: r,
+        ),
     }
 
 
@@ -101,6 +110,8 @@ def _bad_values(name, value):
     if isinstance(value, np.ndarray) and value.dtype == float:
         out = []
         for v in (math.nan, math.inf):
+            if NO_LIMIT.get(name) == v:
+                continue
             broken = value.copy()
             broken.flat[value.size - 1 if value.ndim == 1 else 3] = v  # the last element, or a translation
             out.append(broken)

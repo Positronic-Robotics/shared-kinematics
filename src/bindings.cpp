@@ -19,7 +19,7 @@ Eigen::Isometry3d isometry(const Eigen::Matrix4d& m) {
 }  // namespace
 
 PYBIND11_MODULE(_core, m) {
-  m.doc() = "The C++ core of shared_kinematics: the arm model, clip, speed_scale and distances.";
+  m.doc() = "The C++ core of shared_kinematics: the arm model, clip, speed_scale, distances and the rate limiter.";
 
   py::class_<sk::Link>(m, "Link")
       .def(py::init([](std::string name, int parent, const Eigen::Matrix4d& origin, int joint,
@@ -207,4 +207,30 @@ PYBIND11_MODULE(_core, m) {
       .def("distances", &sk::Guard::distances, py::arg("q"), py::arg("others") = Others{})
       .def("capsules_at", &sk::Guard::capsules_at, py::arg("q"))
       .def("swept_capsules", &sk::Guard::swept_capsules, py::arg("q_from"), py::arg("q_to"));
+
+  py::class_<sk::RateLimits>(m, "RateLimits")
+      .def(py::init([](Eigen::VectorXd max_speed, Eigen::VectorXd max_accel, Eigen::VectorXd lower,
+                       Eigen::VectorXd upper, double max_dt) {
+             return sk::RateLimits{std::move(max_speed), std::move(max_accel), std::move(lower), std::move(upper),
+                                   max_dt};
+           }),
+           py::kw_only(), py::arg("max_speed"), py::arg("max_accel"), py::arg("lower"), py::arg("upper"),
+           py::arg("max_dt"))
+      .def_readonly("max_speed", &sk::RateLimits::max_speed)
+      .def_readonly("max_accel", &sk::RateLimits::max_accel)
+      .def_readonly("lower", &sk::RateLimits::lower)
+      .def_readonly("upper", &sk::RateLimits::upper)
+      .def_readonly("max_dt", &sk::RateLimits::max_dt);
+
+  py::class_<sk::RateStep>(m, "RateStep")
+      .def_readonly("q", &sk::RateStep::q)
+      .def_readonly("dq", &sk::RateStep::dq)
+      .def_readonly("accel_bound", &sk::RateStep::accel_bound)
+      .def_readonly("joint_limit", &sk::RateStep::joint_limit);
+
+  py::class_<sk::RateLimiter>(m, "RateLimiter")
+      .def(py::init<sk::RateLimits>(), py::arg("limits"))
+      .def_property_readonly("limits", &sk::RateLimiter::limits)
+      .def_property_readonly("joint_count", &sk::RateLimiter::joint_count)
+      .def("step", &sk::RateLimiter::step, py::arg("q"), py::arg("dq"), py::arg("goal"), py::arg("dt"));
 }

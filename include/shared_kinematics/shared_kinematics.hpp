@@ -5,3 +5,4 @@
 #include "geometry.hpp"
 #include "guard.hpp"
 #include "model.hpp"
+#include "rate_limiter.hpp"
