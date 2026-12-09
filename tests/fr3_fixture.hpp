@@ -124,6 +124,42 @@ inline ArmModel model(const Eigen::Isometry3d& base_pose = Eigen::Isometry3d::Id
   return m;
 }
 
+// A side through the point `through`, with a pad allowance `pad` and a rigid margin of 5 mm.
+inline shared_kinematics::Plane side(const std::string& name, shared_kinematics::SideKind kind,
+                                     const Eigen::Vector3d& n, const Eigen::Vector3d& through, double pad) {
+  return {name, kind, n.normalized(), -n.normalized().dot(through), pad, -0.005};
+}
+
+// A desk 5 cm below the pad at low(), walls 0.4 m to the front and the sides, a virtual back side.
+inline std::vector<shared_kinematics::Plane> box() {
+  using shared_kinematics::SideKind;
+  return {side("desk", SideKind::kSurface, {0, 0, 1}, {0, 0, 0.09}, 0.01),
+          side("front", SideKind::kSurface, {-1, 0, 0}, {0.95, 0, 0}, 0.0),
+          side("left", SideKind::kSurface, {0, -1, 0}, {0, 0.6, 0}, 0.0),
+          side("right", SideKind::kSurface, {0, 1, 0}, {0, -0.6, 0}, 0.0),
+          side("back", SideKind::kVirtual, {1, 0, 0}, {-0.35, 0, 0}, 0.0)};
+}
+
+// The FR3 with joint 3 fixed at 0: an arm of six joints. Joints 4 to 7 of the FR3 are joints 3 to 6.
+inline ArmModel six_joint_model() {
+  std::vector<Link> links = chain().links();
+  for (Link& link : links) {
+    if (link.joint == 2)
+      link.joint = -1;
+    else if (link.joint > 2)
+      --link.joint;
+  }
+  ArmModel m = model();
+  m.chain = Chain(links);
+  return m;
+}
+
+// The joints of `q` of the FR3 without joint 3.
+inline Eigen::VectorXd six_of(const Eigen::VectorXd& q) {
+  Eigen::VectorXd six(6);
+  six << q.head<2>(), q.tail<4>();
+  return six;
+}
 
 inline Eigen::VectorXd random_q(std::mt19937& rng) {
   std::uniform_real_distribution<double> u(0.0, 1.0);

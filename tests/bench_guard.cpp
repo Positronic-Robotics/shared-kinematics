@@ -17,21 +17,6 @@ namespace {
 using Eigen::Vector3d;
 using Eigen::VectorXd;
 using shared_kinematics::Guard;
-using shared_kinematics::Plane;
-using shared_kinematics::SideKind;
-
-Plane side(const std::string& name, SideKind kind, const Vector3d& n, const Vector3d& through, double pad) {
-  return {name, kind, n.normalized(), -n.normalized().dot(through), pad, -0.005};
-}
-
-// A desk 5 cm below the pad at fr3::low(), walls 0.4 m to the front and the sides, a virtual back side.
-std::vector<Plane> box() {
-  return {side("desk", SideKind::kSurface, {0, 0, 1}, {0, 0, 0.09}, 0.01),
-          side("front", SideKind::kSurface, {-1, 0, 0}, {0.95, 0, 0}, 0.0),
-          side("left", SideKind::kSurface, {0, -1, 0}, {0, 0.6, 0}, 0.0),
-          side("right", SideKind::kSurface, {0, 1, 0}, {0, -0.6, 0}, 0.0),
-          side("back", SideKind::kVirtual, {1, 0, 0}, {-0.35, 0, 0}, 0.0)};
-}
 
 void report(const std::string& what, std::vector<double> us) {
   std::sort(us.begin(), us.end());
@@ -54,7 +39,7 @@ std::vector<double> time_each(int n, const std::function<void(int)>& call) {
 }  // namespace
 
 int main() {
-  const Guard bare(fr3::model()), boxed(fr3::model(), box());
+  const Guard bare(fr3::model()), boxed(fr3::model(), fr3::box());
   std::mt19937 rng(7);
   std::normal_distribution<double> n(0.0, 1.0);
   const int kCalls = 2000;

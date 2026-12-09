@@ -1,0 +1,467 @@
+// Checks the ReachSolver of include/shared_kinematics/reach.hpp on the FR3 model of tests/fr3_fixture.hpp, against the
+// live-command IK of positronic-franka 0.12.7 (tests/reference/positronic_franka_0_12_7_ik.hpp). Needs only Eigen.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <functional>
+#include <iostream>
+#include <limits>
+#include <random>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "fr3_fixture.hpp"
+#include "reference/positronic_franka_0_12_7_ik.hpp"
+#include "shared_kinematics/shared_kinematics.hpp"
+
+namespace {
+
+namespace pf = positronic_franka_0_12_7;
+
+using Eigen::Isometry3d;
+using Eigen::Vector3d;
+using Eigen::VectorXd;
+using shared_kinematics::ArmModel;
+using shared_kinematics::Chain;
+using shared_kinematics::Guard;
+using shared_kinematics::Link;
+using shared_kinematics::Plane;
+using shared_kinematics::ReachParams;
+using shared_kinematics::ReachResult;
+using shared_kinematics::ReachSolver;
+
+struct Failure {
+  std::string what;
+};
+
+void check(bool ok, const std::string& what) {
+  if (!ok) throw Failure{what};
+}
+
+std::string str(double x) {
+  std::ostringstream out;
+  out << x;
+  return out.str();
+}
+
+constexpr double kInf = std::numeric_limits<double>::infinity();
+
+// The FR3 chain with joint 4 at or below -0.7 rad: the joint box of the live IK of positronic-franka.
+Chain ik_chain() {
+  std::vector<Link> links = fr3::chain().links();
+  for (Link& link : links)
+    if (link.joint >= 0) link.upper = pf::IK_JOINT_UPPER_LIMITS[static_cast<std::size_t>(link.joint)];
+  return Chain(links);
+}
+
+ArmModel ik_model() {
+  ArmModel model = fr3::model();
+  model.chain = ik_chain();
+  return model;
+}
+
+VectorXd posture() { return Eigen::Map<const pf::Vector7d>(pf::IK_POSTURE_JOINTS.data()); }
+
+// The parameters of the live IK of positronic-franka 0.12.7.
+ReachParams franka_params() {
+  ReachParams p;
+  p.window = pf::IK_MAX_JOINT_STEP;
+  p.posture = posture();
+  p.posture_pull = pf::IK_POSTURE_PULL_PER_COMMAND;
+  return p;
+}
+
+ReachSolver fr3_solver(const std::vector<Plane>& planes = {}, ReachParams params = franka_params()) {
+  return ReachSolver(Guard(ik_model(), planes), fr3::kFlange, Isometry3d::Identity(), std::move(params));
+}
+
+// The pose (tx, ty, tz, qw, qx, qy, qz) as the solver takes it: the rotation of the normalized quaternion.
+Isometry3d pose_of(const pf::Vector7d& wxyz) {
+  Isometry3d t = Isometry3d::Identity();
+  t.translation() = wxyz.head<3>();
+  t.linear() = Eigen::Quaterniond(wxyz(3), wxyz(4), wxyz(5), wxyz(6)).normalized().toRotationMatrix();
+  return t;
+}
+
+pf::Vector7d flange_wxyz(const VectorXd& q) { return pf::pose_wxyz(pf::fr3_flange(q).pose); }
+
+VectorXd clamp_to(const VectorXd& q, const Chain& chain) {
+  return q.cwiseMax(chain.lower_limits()).cwiseMin(chain.upper_limits());
+}
+
+Vector3d random_unit(std::mt19937& rng) {
+  std::normal_distribution<double> n(0.0, 1.0);
+  return Vector3d(n(rng), n(rng), n(rng)).normalized();
+}
+
+struct Case {
+  VectorXd q_ref;
+  pf::Vector7d target;
+};
+
+// q_ref near the posture of the live IK, or anywhere in the FR3 limits (joint 4 can start above its IK bound).
+// The targets: a pose near q_ref, a pose of joints up to about 2 rad away, and a pose up to 1.2 m out and 1 rad turned.
+std::vector<Case> franka_cases(unsigned seed, int count) {
+  std::mt19937 rng(seed);
+  std::normal_distribution<double> n(0.0, 1.0);
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  const Chain chain = ik_chain();
+  std::vector<Case> cases;
+  for (int i = 0; i < count; ++i) {
+    VectorXd q_ref = i % 10 == 0 ? fr3::random_q(rng) : clamp_to(posture() + 0.4 * VectorXd::NullaryExpr(7, [&] {
+                                                          return n(rng);
+                                                        }),
+                                                        chain);
+    const VectorXd noise = VectorXd::NullaryExpr(7, [&] { return n(rng); });
+    pf::Vector7d target;
+    if (i % 3 == 0) {
+      target = flange_wxyz(q_ref + 0.15 * noise);
+    } else if (i % 3 == 1) {
+      target = flange_wxyz(q_ref + 0.8 * noise);
+    } else {
+      Isometry3d t(pf::fr3_flange(q_ref).pose);
+      t.translation() += (0.3 + 0.9 * u(rng)) * random_unit(rng);
+      t.linear() = Eigen::AngleAxisd(u(rng), random_unit(rng)).toRotationMatrix() * t.linear();
+      target = pf::pose_wxyz(t.matrix());
+    }
+    cases.push_back({q_ref, target});
+  }
+  return cases;
+}
+
+// Each joint of q stays within `window` of q_ref, and inside the joint range; a joint of q_ref more than `window`
+// past its range moves `window` back toward it.
+void check_in_window(const VectorXd& q, const VectorXd& q_ref, double window, const Chain& chain,
+                     const std::string& label) {
+  check(q.allFinite(), label + ": the joints are not finite");
+  for (int j = 0; j < q.size(); ++j) {
+    const double lo = chain.lower_limits()(j), hi = chain.upper_limits()(j);
+    const std::string joint = label + ", joint " + std::to_string(j) + ": " + str(q(j)) + " from " + str(q_ref(j));
+    check(q(j) >= q_ref(j) - window && q(j) <= q_ref(j) + window, joint + " leaves the window");
+    if (q_ref(j) - window > hi)
+      check(q(j) == q_ref(j) - window, joint + " does not move the window back below its upper limit");
+    else if (q_ref(j) + window < lo)
+      check(q(j) == q_ref(j) + window, joint + " does not move the window back above its lower limit");
+    else
+      check(q(j) >= lo && q(j) <= hi, joint + " leaves the joint range");
+  }
+}
+
+struct Parity {
+  int cases = 0, equal = 0, near = 0, stopped = 0;
+  double worst_free = 0.0;     // rad, where no floor stops the move
+  double worst_stopped = 0.0;  // m, the tool distance where a floor stops the move
+};
+
+// 0.12.7 stops a descent at a step below 1e-9 rad or after 60 steps, and toward a target out of reach it converges
+// linearly. So a change of one ulp in the kinematics moves its own answer by up to about 3e-7 rad.
+constexpr double kNear = 1e-9;
+constexpr double kFreeSpread = 1e-6;  // rad
+
+// 0.12.7 clips the move from the start to its answer with the guard, so the solve and that clip give its result.
+Parity parity_on(const std::vector<Plane>& planes, unsigned seed, int count) {
+  const ReachSolver solver = fr3_solver(planes);
+  const double w = pf::IK_MAX_JOINT_STEP;
+  Parity p;
+  for (const Case& c : franka_cases(seed, count)) {
+    const ReachResult r = solver.solve(pose_of(c.target), c.q_ref);
+    const shared_kinematics::ClipResult ours = solver.guard().clip(r.start, r.q);
+    const VectorXd theirs = pf::solve_pose_ik(pf::fr3_flange, c.target, pf::Vector7d(c.q_ref), w, solver.guard());
+    ++p.cases;
+    const double difference = (ours.q - theirs).cwiseAbs().maxCoeff();
+    p.equal += difference == 0.0 ? 1 : 0;
+    p.near += difference <= kNear ? 1 : 0;
+    if (ours.fraction == 1.0) {
+      p.worst_free = std::max(p.worst_free, difference);
+      continue;
+    }
+    // The walk of the clip stops on a sample grid, so where a floor stops the move, the stop is not continuous.
+    ++p.stopped;
+    const double tool = (solver.tool_pose(ours.q).translation() - solver.tool_pose(theirs).translation()).norm();
+    p.worst_stopped = std::max(p.worst_stopped, tool);
+  }
+  return p;
+}
+
+void report(const std::string& what, const Parity& p) {
+  std::cout << "  " << what << ": " << p.cases << " cases, " << p.equal << " bit-equal, " << p.near << " within "
+            << kNear << " rad; worst " << p.worst_free << " rad where no floor stops the move; " << p.stopped
+            << " stopped by a floor, worst tool distance " << p.worst_stopped << " m\n";
+}
+
+void check_parity(const Parity& p, const Guard& guard) {
+  check(p.near >= 0.9 * p.cases, "only " + std::to_string(p.near) + " results are within 1e-9 rad of the 0.12.7 IK");
+  check(p.worst_free < kFreeSpread, "a result differs from the 0.12.7 IK by " + str(p.worst_free) + " rad");
+  check(p.worst_stopped < 2 * guard.params().path_tolerance,
+        "a stopped result puts the tool " + str(p.worst_stopped) + " m from that of the 0.12.7 IK");
+}
+
+void with_no_box_the_result_equals_the_ik_of_franka_0_12_7_on_a_seeded_corpus() {
+  const Parity p = parity_on({}, 41, 600);
+  report("no box", p);
+  check_parity(p, fr3_solver().guard());
+}
+
+void with_a_box_the_result_equals_the_ik_of_franka_0_12_7_on_a_seeded_corpus() {
+  const Parity p = parity_on(fr3::box(), 43, 600);
+  report("box of 5 sides", p);
+  check_parity(p, fr3_solver(fr3::box()).guard());
+}
+
+// Any finite joints and any rigid target: past the joint range, at a singularity, far out of reach, or on the arm.
+void the_solve_keeps_the_joint_box_for_any_finite_joints_and_target() {
+  std::mt19937 rng(5);
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  const Chain chain = ik_chain();
+  for (double window : {0.0, 0.5, 2.0}) {
+    ReachParams params = franka_params();
+    params.window = window;
+    for (const auto& planes : {std::vector<Plane>{}, fr3::box()}) {
+      const ReachSolver solver = fr3_solver(planes, params);
+      for (int i = 0; i < 150; ++i) {
+        VectorXd q_ref(7);
+        for (int j = 0; j < 7; ++j) {
+          const double lo = chain.lower_limits()(j) - 1.5, hi = chain.upper_limits()(j) + 1.5;
+          q_ref(j) = lo + u(rng) * (hi - lo);
+        }
+        if (i % 25 == 0) q_ref.setZero();  // the elbow and the wrist straight: a singularity
+        Isometry3d target = solver.tool_pose(q_ref);
+        if (i % 5 != 0) {
+          target.translation() = 5.0 * u(rng) * random_unit(rng);
+          target.linear() = Eigen::AngleAxisd(M_PI * u(rng), random_unit(rng)).toRotationMatrix();
+        }
+        const std::string label = "window " + str(window) + ", case " + std::to_string(i);
+        const ReachResult r = solver.solve(target, q_ref);
+        check_in_window(r.q, q_ref, window, chain, label);
+        check(std::isfinite(r.miss_m) && std::isfinite(r.miss_rad), label + ": the miss is not finite");
+      }
+    }
+  }
+}
+
+void a_nearby_pose_is_reached_within_0_1_mm_and_0_1_deg() {
+  std::mt19937 rng(11);
+  std::uniform_real_distribution<double> u(-0.15, 0.15);
+  const ReachSolver solver = fr3_solver();
+  for (int i = 0; i < 300; ++i) {
+    const VectorXd q_target = posture() + VectorXd::NullaryExpr(7, [&] { return u(rng); });
+    const ReachResult r = solver.solve(solver.tool_pose(q_target), posture());
+    check(r.miss_m < 1e-4 && r.miss_rad < 0.1 * M_PI / 180,
+          "miss " + str(r.miss_m * 1e3) + " mm, " + str(r.miss_rad * 180 / M_PI) + " deg");
+  }
+}
+
+void a_target_out_of_reach_brings_the_tool_nearer_and_reports_the_miss() {
+  const ReachSolver solver = fr3_solver();
+  Isometry3d target = solver.tool_pose(posture());
+  target.translation() += Vector3d(1.5, 0.3, 0.2);
+  VectorXd q = posture();
+  const double first = (solver.tool_pose(q).translation() - target.translation()).norm();
+  double last = first;
+  for (int i = 0; i < 20; ++i) {
+    const ReachResult r = solver.solve(target, q);
+    const Isometry3d at = solver.tool_pose(r.q);
+    check(std::abs(r.miss_m - (at.translation() - target.translation()).norm()) < 1e-12, "miss_m is the tool miss");
+    check(r.miss_m < first, "solve " + std::to_string(i) + " takes the tool farther than the start");
+    last = r.miss_m;
+    q = r.q;
+  }
+  check(last < first - 0.1, "the solves do not bring the tool nearer");
+  check(last > 0.5, "the target is out of reach, so a miss stays");
+}
+
+void a_higher_rotation_weight_trades_position_miss_for_rotation_miss() {
+  Isometry3d target = fr3_solver().tool_pose(posture());
+  target.translation() += Vector3d(0.9, 0.0, 0.0);
+  target.linear() = Eigen::AngleAxisd(1.2, Vector3d::UnitY()).toRotationMatrix() * target.linear();
+  std::vector<ReachResult> results;
+  for (double weight : {0.1, 1.0, 10.0}) {
+    ReachParams params = franka_params();
+    params.rotation_weight = weight;
+    params.window = kInf;
+    const ReachSolver solver = fr3_solver({}, params);
+    VectorXd q = posture();
+    for (int i = 0; i < 10; ++i) q = solver.solve(target, q).q;
+    results.push_back(solver.solve(target, q));
+  }
+  check(results[0].miss_rad > results[1].miss_rad && results[1].miss_rad > results[2].miss_rad,
+        "the rotation miss does not fall as its weight grows");
+  check(results[0].miss_m < results[1].miss_m && results[1].miss_m < results[2].miss_m,
+        "the position miss does not grow as the rotation weight grows");
+}
+
+// The miss of a small turn, with a zero window, so q is q_ref: no cancellation near 0.
+void the_rotation_miss_of_a_small_turn_keeps_its_digits() {
+  ReachParams params = franka_params();
+  params.window = 0.0;
+  const ReachSolver solver = fr3_solver({}, params);
+  for (double turn : {1e-5, 1e-7, 1e-9}) {
+    Isometry3d target = solver.tool_pose(posture());
+    target.linear() = target.linear() * Eigen::AngleAxisd(turn, Vector3d(1, 2, 3).normalized()).toRotationMatrix();
+    const ReachResult r = solver.solve(target, posture());
+    check(r.q == posture(), "a zero window moved a joint");
+    check(std::abs(r.miss_rad - turn) < 1e-14, "the miss of a turn of " + str(turn) + " is " + str(r.miss_rad));
+  }
+}
+
+// The least distance of the gripper and the pads above their floors at the desk.
+double above_desk(const Guard& guard, const VectorXd& q) {
+  double least = kInf;
+  for (const auto& row : guard.distances(q).planes)
+    if (row.side == "desk" && (row.body == "pads" || row.body == "gripper"))
+      least = std::min(least, row.distance - row.floor);
+  return least;
+}
+
+// Targets 0.1 to 0.4 m through the desk: the push holds the gripper above its floor; with no push it goes through.
+void the_solve_pushes_the_gripper_away_from_the_desk() {
+  ReachParams no_push = franka_params();
+  no_push.push_weight = 0.0;
+  const ReachSolver pushed = fr3_solver(fr3::box()), unpushed = fr3_solver(fr3::box(), no_push);
+  std::mt19937 rng(3);
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  int through = 0;
+  for (int i = 0; i < 100; ++i) {
+    const VectorXd q_ref = fr3::low() + 0.1 * VectorXd::NullaryExpr(7, [&] { return 2 * u(rng) - 1; });
+    Isometry3d target = pushed.tool_pose(q_ref);
+    target.translation().z() -= 0.1 + 0.3 * u(rng);
+    const double with_push = above_desk(pushed.guard(), pushed.solve(target, q_ref).q);
+    const double without = above_desk(pushed.guard(), unpushed.solve(target, q_ref).q);
+    check(with_push > 0.0, "case " + std::to_string(i) + ": the gripper is " + str(-with_push) + " m past the desk");
+    through += without < -0.05 ? 1 : 0;
+  }
+  check(through >= 50, "with no push, only " + std::to_string(through) + " solves take the gripper 5 cm past the desk");
+}
+
+// No null space, so no posture pull.
+ReachSolver six_joint_solver(const std::vector<Plane>& planes) {
+  return ReachSolver(Guard(fr3::six_joint_model(), planes), fr3::kFlange);
+}
+
+void a_six_joint_arm_reaches_a_nearby_pose_and_keeps_the_window() {
+  const ReachSolver solver = six_joint_solver({}), boxed = six_joint_solver(fr3::box());
+  std::mt19937 rng(13);
+  std::uniform_real_distribution<double> u(-0.1, 0.1);
+  const VectorXd start = fr3::six_of(fr3::low());
+  for (int i = 0; i < 200; ++i) {
+    const VectorXd q_target = start + VectorXd::NullaryExpr(6, [&] { return u(rng); });
+    const ReachResult r = solver.solve(solver.tool_pose(q_target), start);
+    check(r.miss_m < 1e-4 && r.miss_rad < 0.1 * M_PI / 180,
+          "miss " + str(r.miss_m * 1e3) + " mm, " + str(r.miss_rad * 180 / M_PI) + " deg");
+    Isometry3d far = boxed.tool_pose(start);
+    far.translation() += Vector3d(1.0, 0.1 * i / 200.0, 0.2);
+    check_in_window(boxed.solve(far, start).q, start, 0.5, boxed.guard().model().chain,
+                    "far case " + std::to_string(i));
+  }
+}
+
+// The box solve of each Gauss-Newton step, on random problems of 3 to 9 variables.
+void minimize_on_box_meets_the_optimality_conditions() {
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  for (int trial = 0; trial < 700; ++trial) {
+    const int n = 3 + trial % 7;
+    const Eigen::MatrixXd M = Eigen::MatrixXd::NullaryExpr(n, n, [&] { return u(rng); });
+    const Eigen::MatrixXd H = M * M.transpose() + 1e-3 * Eigen::MatrixXd::Identity(n, n);
+    const VectorXd g = VectorXd::NullaryExpr(n, [&] { return 3.0 * u(rng); });
+    const VectorXd lo = VectorXd::NullaryExpr(n, [&] { return -std::abs(u(rng)); });
+    const VectorXd hi = VectorXd::NullaryExpr(n, [&] { return trial % 10 == 0 ? 0.0 : std::abs(u(rng)); });
+    const VectorXd d = shared_kinematics::minimize_on_box(H, g, lo, hi);
+    const VectorXd grad = H * d + g;
+    for (int i = 0; i < n; ++i) {
+      check(d(i) >= lo(i) - 1e-12 && d(i) <= hi(i) + 1e-12, "the solution is inside the box");
+      const bool at_lower = d(i) <= lo(i) + 1e-12, at_upper = d(i) >= hi(i) - 1e-12;
+      const bool stationary =
+          (at_lower && grad(i) >= -1e-8) || (at_upper && grad(i) <= 1e-8) || std::abs(grad(i)) < 1e-8;
+      check(stationary, "no variable can lower the cost by moving inside the box");
+    }
+  }
+}
+
+void expect_invalid(const std::function<void()>& call, const std::string& what) {
+  try {
+    call();
+  } catch (const std::invalid_argument&) {
+    return;
+  }
+  throw Failure{what + " is not refused"};
+}
+
+void each_input_with_no_meaning_is_refused() {
+  const ReachSolver solver = fr3_solver();
+  const Isometry3d target = solver.tool_pose(posture());
+  expect_invalid([&] { solver.solve(target, VectorXd::Zero(6)); }, "6 joints for the FR3");
+  VectorXd nan = posture();
+  nan(2) = std::nan("");
+  expect_invalid([&] { solver.solve(target, nan); }, "a NaN joint");
+  Isometry3d skewed = target;
+  skewed.matrix()(0, 1) += 0.1;
+  expect_invalid([&] { solver.solve(skewed, posture()); }, "a target that is not rigid");
+  const Guard guard(ik_model());
+  expect_invalid([&] { ReachSolver(guard, 99); }, "a tool link that does not exist");
+  Isometry3d bad_tool = Isometry3d::Identity();
+  bad_tool.matrix()(1, 1) = 2.0;
+  expect_invalid([&] { ReachSolver(guard, fr3::kFlange, bad_tool); }, "a tool that is not rigid");
+  const std::vector<std::pair<std::string, std::function<void(ReachParams&)>>> bad = {
+      {"a negative window", [](ReachParams& p) { p.window = -0.1; }},
+      {"a NaN window", [](ReachParams& p) { p.window = std::nan(""); }},
+      {"no iteration", [](ReachParams& p) { p.max_iterations = 0; }},
+      {"a zero rotation weight", [](ReachParams& p) { p.rotation_weight = 0.0; }},
+      {"a negative damping singular value", [](ReachParams& p) { p.damping_singular_value = -1.0; }},
+      {"a posture of 6 joints", [](ReachParams& p) { p.posture = VectorXd::Zero(6); }},
+      {"a NaN posture", [](ReachParams& p) { p.posture = VectorXd::Constant(7, std::nan("")); }},
+      {"a negative posture pull", [](ReachParams& p) { p.posture_pull = -0.1; }},
+      {"a negative posture weight", [](ReachParams& p) { p.posture_weight = -0.1; }},
+      {"a negative self push band", [](ReachParams& p) { p.self_push_band = -0.01; }},
+      {"a negative plane push band", [](ReachParams& p) { p.plane_push_band = -0.01; }},
+      {"a negative push weight", [](ReachParams& p) { p.push_weight = -1.0; }},
+  };
+  for (const auto& [what, change] : bad) {
+    ReachParams params;
+    change(params);
+    expect_invalid([&] { ReachSolver(guard, fr3::kFlange, Isometry3d::Identity(), params); }, what);
+  }
+}
+
+}  // namespace
+
+int main() {
+  const std::vector<std::pair<const char*, std::function<void()>>> tests = {
+      {"with_no_box_the_result_equals_the_ik_of_franka_0_12_7_on_a_seeded_corpus",
+       with_no_box_the_result_equals_the_ik_of_franka_0_12_7_on_a_seeded_corpus},
+      {"with_a_box_the_result_equals_the_ik_of_franka_0_12_7_on_a_seeded_corpus",
+       with_a_box_the_result_equals_the_ik_of_franka_0_12_7_on_a_seeded_corpus},
+      {"the_solve_keeps_the_joint_box_for_any_finite_joints_and_target",
+       the_solve_keeps_the_joint_box_for_any_finite_joints_and_target},
+      {"a_nearby_pose_is_reached_within_0_1_mm_and_0_1_deg", a_nearby_pose_is_reached_within_0_1_mm_and_0_1_deg},
+      {"a_target_out_of_reach_brings_the_tool_nearer_and_reports_the_miss",
+       a_target_out_of_reach_brings_the_tool_nearer_and_reports_the_miss},
+      {"a_higher_rotation_weight_trades_position_miss_for_rotation_miss",
+       a_higher_rotation_weight_trades_position_miss_for_rotation_miss},
+      {"the_rotation_miss_of_a_small_turn_keeps_its_digits", the_rotation_miss_of_a_small_turn_keeps_its_digits},
+      {"the_solve_pushes_the_gripper_away_from_the_desk", the_solve_pushes_the_gripper_away_from_the_desk},
+      {"a_six_joint_arm_reaches_a_nearby_pose_and_keeps_the_window",
+       a_six_joint_arm_reaches_a_nearby_pose_and_keeps_the_window},
+      {"minimize_on_box_meets_the_optimality_conditions", minimize_on_box_meets_the_optimality_conditions},
+      {"each_input_with_no_meaning_is_refused", each_input_with_no_meaning_is_refused},
+  };
+  int failed = 0;
+  for (const auto& [name, test] : tests) {
+    try {
+      test();
+      std::cout << "PASS " << name << "\n";
+    } catch (const Failure& f) {
+      std::cout << "FAIL " << name << ": " << f.what << "\n";
+      ++failed;
+    } catch (const std::exception& e) {
+      std::cout << "FAIL " << name << ": " << e.what() << "\n";
+      ++failed;
+    }
+  }
+  std::cout << tests.size() - failed << " passed, " << failed << " failed\n";
+  return failed == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+}
