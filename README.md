@@ -1,7 +1,7 @@
 # shared-kinematics
 
-Arm models (kinematics and collision shapes), the box and self-collision checks, a joint rate limiter, and the
-closest-reachable-joints IK that the Positronic arm drivers share.
+Arm models (kinematics and collision shapes), the box and self-collision checks, a joint rate limiter, the
+closest-reachable-joints IK, and a tracker that joins them, which the Positronic arm drivers share.
 
 The core is a header-only C++17 library on Eigen (`include/shared_kinematics`). A pybind11 module,
 `shared_kinematics`, gives the same core to Python drivers. The core does not link a vendor library.
@@ -109,6 +109,47 @@ of that clip can leave the window.
 
 `ReachParams` in `include/shared_kinematics/reach.hpp` holds each setting and its default.
 
+### Tracker
+
+`Tracker::step(target, q_read, dt, others)` gives the joints to send in one tick for a streamed target. It joins the
+reach solver, the guard and the rate limiter. It never refuses a target, and it does not change the posture of the
+arm. Nothing calls it yet.
+
+- **Target:** a `PoseTarget` (a tool pose in the arm base frame) or a `JointTarget`. For a pose, the reach solver
+  finds the goal from the joints sent last, with `TrackParams.reach` (8 steps, `rotation_weight` 0.1, `window` 0.5).
+  For joints, the goal is the target inside the joint range, and at most `window` from the joints sent, on the line to
+  the target. A joint target past the joint range is a miss, as a pose out of reach is.
+- **Miss:** `miss_m` and `miss_rad` are the distance and the angle of the tool at the goal from the target, before the
+  guard. `reach` holds when `sqrt(miss_m^2 + (rotation_weight * miss_rad)^2)` is above `reach_tolerance`.
+- **Slide:** each check of the guard (a side, a self pair, another body) less than `slide_band` above its floor at the
+  joints sent or read adds a row `gradient . move >= -(distance above the floor)`. The move to the goal is the move
+  nearest to the wanted move that keeps these rows. So an arm at a side slides along it, and does not stop at the
+  first contact of a straight path that dips into the side. A check that bends the move holds the arm.
+- **Goal clip:** `Guard::clip` checks the part of that move that the joints can travel before they stop: each joint
+  at the speed that it can reach in this tick, then braking at its acceleration cap. When the clip stops it, the goal
+  is the clipped point; else the goal is the whole move.
+- **Ramp:** the rate limiter steps toward the goal from the joints sent last at the speeds of the last step.
+- **Tick check:** the ramp can leave the line that the goal clip checked. So `clip` checks the tick step again, and
+  `speed_scale` slows it at the joints sent and at the joints read, over the tick that the step takes (`dt`, at most
+  `max_dt`). One factor, the smallest, scales the whole step, so it keeps its direction.
+- **Stall:** the joints sent stay within `standoff` of the joints read. When the joints sent last are farther, the
+  arm was moved or did not follow: the tick starts from the nearest joints in the standoff, at rest. When the step
+  would leave the standoff, one factor cuts it at the edge. Both are a stall. `reset(q_read)` starts from
+  `q_read` at rest; call it at start, after a blocking move and after a fault. A tracker with no reset starts from the
+  first `q_read`.
+- **Other bodies:** the reach solver pushes only against the self pairs and the sides. The other bodies, for example
+  the other arm of a pair, act in the slide, the goal clip and the tick check. So the miss is that of the arm alone,
+  and `others` names each other body that stops or slows the arm. The same `others` serve each stage: give the
+  capsules of the committed move of each other body (`swept_capsules`).
+
+`held` names each reason that keeps the joints sent from the target (`Hold`: reach, joint limit, side, self, other,
+speed, accel, stall). `sides` and `others` name the sides and the other bodies that bend, stop or slow the step. Each
+tick keeps the speed cap. Each tick keeps the acceleration cap too, unless the guard cuts or slows the step, a stall
+restarts it, or the limiter brakes at the joint range.
+
+`TrackParams` in `include/shared_kinematics/tracker.hpp` holds each setting and its default. The tracker refuses a guard
+with a side whose name starts with `other:`, because `speed_scale` names another body with that prefix.
+
 ## Python API
 
 ```python
@@ -200,6 +241,12 @@ RateStep step(const VectorXd& q, const VectorXd& dq, const VectorXd& goal, doubl
 shared_kinematics::ReachSolver solver(guard, tool_link, tool = Isometry3d::Identity(), ReachParams{});
 ReachResult solve(const Isometry3d& target, const VectorXd& q_ref) const;  // q, start, miss_m, miss_rad
 Isometry3d tool_pose(const VectorXd& q) const;
+
+shared_kinematics::Tracker tracker(guard, tool_link, tool, TrackParams{max_speed, max_accel, max_dt});
+void reset(const VectorXd& q_read);
+TrackStep step(const PoseTarget& target, const VectorXd& q_read, double dt, const std::vector<OtherBody>& others = {});
+TrackStep step(const JointTarget& target, const VectorXd& q_read, double dt, const std::vector<OtherBody>& others = {});
+// TrackStep: q, dq, goal, miss_m, miss_rad, held, sides, others
 ```
 
 The C++ side has no URDF parser. Python reads the URDF and builds the chain (`chain_from_urdf`).
@@ -266,6 +313,10 @@ g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/inclu
 ./test_rate_limiter
 g++ -std=c++17 -O2 -DNDEBUG -I include -I tests -isystem /usr/include/eigen3 tests/bench_reach.cpp -o bench_reach
 ./bench_reach
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_tracker.cpp -o test_tracker
+./test_tracker
+g++ -std=c++17 -O2 -DNDEBUG -I include -I tests -isystem /usr/include/eigen3 tests/bench_tracker.cpp -o bench_tracker
+./bench_tracker
 ```
 
 ### Parity
