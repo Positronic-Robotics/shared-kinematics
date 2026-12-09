@@ -107,9 +107,7 @@ of that clip can leave the window.
 
 `result.miss_m` and `result.miss_rad` are the distance and the angle of the tool at `result.q` from the target.
 
-`ReachParams` (defaults: the live IK of positronic-franka 0.12.7, with no posture): `window=0.5` (rad, can be
-infinite), `max_iterations=60`, `rotation_weight=1.0` (m per rad), `damping_singular_value=0.1`, `posture` (empty),
-`posture_pull=0.02`, `posture_weight=0.1`, `self_push_band=0.01` (m), `plane_push_band=0.01` (m), `push_weight=20`.
+`ReachParams` in `include/shared_kinematics/reach.hpp` holds each setting and its default.
 
 ## Python API
 
@@ -277,17 +275,9 @@ g++ -std=c++17 -O2 -I include -I tests -isystem /usr/include/eigen3 tests/make_r
 ./make_rate_cases tests/rate_cases.txt
 ```
 
-`tests/reference/positronic_franka_0_12_7_ik.hpp` is a copy of the live-command IK of positronic-franka 0.12.7, with
-the FR3 flange kinematics of its tests. The C++ tests solve a seeded FR3 corpus of 1200 targets with it and with
-`ReachSolver`, with no box and with a box of 5 sides, and clip each result as 0.12.7 does. The two IKs read the FR3
-kinematics from different sources, which agree to about 1e-15. 0.12.7 stops at a step below 1e-9 rad, and toward a
-target out of reach it converges linearly, so a change of one ulp in the kinematics moves its own answer by up to
-about 3e-7 rad. The tests require:
-
-- 90 % of the results or more within 1e-9 rad of 0.12.7;
-- each result within 1e-6 rad where no floor stops the move;
-- where a floor stops the move, the tool within 2 `path_tolerance` of that of 0.12.7, because the walk stops on a
-  sample grid.
+`tests/reference/positronic_franka_0_12_7_ik.hpp` is a copy of the live-command IK of positronic-franka 0.12.7.
+The C++ tests compare `ReachSolver`, with the clip, to it on a seeded FR3 corpus; `tests/test_reach.cpp` states the
+tolerances and why.
 
 ### Fuzzing
 

@@ -106,14 +106,6 @@ class ReachSolver {
   }
 
  private:
-  // Keeps each Gauss-Newton step finite at an exact singularity; it vanishes at the fixed point.
-  static constexpr double kLevenberg = 1e-4;
-  static constexpr double kStepTolerance = 1e-9;  // rad
-  // A backtracking step lowers the cost by at least kSufficientDecrease of the slope's prediction, in at most
-  // kLineSearchSteps trials.
-  static constexpr int kLineSearchSteps = 10;
-  static constexpr double kSufficientDecrease = 1e-4;
-
   // What one solve holds fixed: the target, the joint box, the damping and the null-space pull.
   struct Problem {
     Eigen::Vector3d t_target;
@@ -239,6 +231,8 @@ class ReachSolver {
     const int n = static_cast<int>(at.q.size());
     const double w_sq = params_.posture_weight * params_.posture_weight;
     const double push_sq = params_.push_weight * params_.push_weight;
+    // Keeps each Gauss-Newton step finite at an exact singularity; it vanishes at the fixed point.
+    constexpr double kLevenberg = 1e-4;
     Eigen::MatrixXd H = J.transpose() * J + (p.mu_sq + kLevenberg) * Eigen::MatrixXd::Identity(n, n);
     Eigen::VectorXd g = J.transpose() * at.e + p.mu_sq * (at.q - p.q_ref);
     for (int c = 0; c < p.null_directions.cols(); ++c) {
@@ -255,6 +249,11 @@ class ReachSolver {
   // Gauss-Newton from the start, inside the joint box. With `backtrack`, each step is halved until the cost falls
   // enough.
   Descent descend(const Problem& p, bool backtrack) const {
+    constexpr double kStepTolerance = 1e-9;  // rad
+    // A backtracking step lowers the cost by at least kSufficientDecrease of the slope's prediction, in at most
+    // kLineSearchSteps trials.
+    constexpr int kLineSearchSteps = 10;
+    constexpr double kSufficientDecrease = 1e-4;
     const auto boxed = [&](const Eigen::VectorXd& q) { return Eigen::VectorXd(q.cwiseMax(p.lower).cwiseMin(p.upper)); };
     Iterate at = iterate_at(p, p.start);
     for (int it = 0; it < params_.max_iterations; ++it) {

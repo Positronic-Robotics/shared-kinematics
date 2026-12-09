@@ -157,8 +157,9 @@ struct Parity {
   double worst_stopped = 0.0;  // m, the tool distance where a floor stops the move
 };
 
-// 0.12.7 stops a descent at a step below 1e-9 rad or after 60 steps, and toward a target out of reach it converges
-// linearly. So a change of one ulp in the kinematics moves its own answer by up to about 3e-7 rad.
+// The two IKs read the FR3 kinematics from different sources, which agree to about 1e-15. 0.12.7 stops a descent at a
+// step below 1e-9 rad or after 60 steps, and toward a target out of reach it converges linearly, so a change of one
+// ulp in the kinematics moves its own answer by up to about 3e-7 rad.
 constexpr double kNear = 1e-9;
 constexpr double kFreeSpread = 1e-6;  // rad
 
@@ -212,33 +213,36 @@ void with_a_box_the_result_equals_the_ik_of_franka_0_12_7_on_a_seeded_corpus() {
   check_parity(p, fr3_solver(fr3::box()).guard());
 }
 
-// Any finite joints and any rigid target: past the joint range, at a singularity, far out of reach, or on the arm.
+// Joints up to 1.5 rad past each joint limit, or all 0 (the elbow and the wrist straight: a singularity), and a
+// target on the tool or anywhere within 5 m at any turn.
+void check_a_random_case(const ReachSolver& solver, double window, int i, std::mt19937& rng) {
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  const Chain& chain = solver.guard().model().chain;
+  VectorXd q_ref(7);
+  for (int j = 0; j < 7; ++j) {
+    const double lo = chain.lower_limits()(j) - 1.5, hi = chain.upper_limits()(j) + 1.5;
+    q_ref(j) = lo + u(rng) * (hi - lo);
+  }
+  if (i % 25 == 0) q_ref.setZero();
+  Isometry3d target = solver.tool_pose(q_ref);
+  if (i % 5 != 0) {
+    target.translation() = 5.0 * u(rng) * random_unit(rng);
+    target.linear() = Eigen::AngleAxisd(M_PI * u(rng), random_unit(rng)).toRotationMatrix();
+  }
+  const std::string label = "window " + str(window) + ", case " + std::to_string(i);
+  const ReachResult r = solver.solve(target, q_ref);
+  check_in_window(r.q, q_ref, window, chain, label);
+  check(std::isfinite(r.miss_m) && std::isfinite(r.miss_rad), label + ": the miss is not finite");
+}
+
 void the_solve_keeps_the_joint_box_for_any_finite_joints_and_target() {
   std::mt19937 rng(5);
-  std::uniform_real_distribution<double> u(0.0, 1.0);
-  const Chain chain = ik_chain();
   for (double window : {0.0, 0.5, 2.0}) {
     ReachParams params = franka_params();
     params.window = window;
     for (const auto& planes : {std::vector<Plane>{}, fr3::box()}) {
       const ReachSolver solver = fr3_solver(planes, params);
-      for (int i = 0; i < 150; ++i) {
-        VectorXd q_ref(7);
-        for (int j = 0; j < 7; ++j) {
-          const double lo = chain.lower_limits()(j) - 1.5, hi = chain.upper_limits()(j) + 1.5;
-          q_ref(j) = lo + u(rng) * (hi - lo);
-        }
-        if (i % 25 == 0) q_ref.setZero();  // the elbow and the wrist straight: a singularity
-        Isometry3d target = solver.tool_pose(q_ref);
-        if (i % 5 != 0) {
-          target.translation() = 5.0 * u(rng) * random_unit(rng);
-          target.linear() = Eigen::AngleAxisd(M_PI * u(rng), random_unit(rng)).toRotationMatrix();
-        }
-        const std::string label = "window " + str(window) + ", case " + std::to_string(i);
-        const ReachResult r = solver.solve(target, q_ref);
-        check_in_window(r.q, q_ref, window, chain, label);
-        check(std::isfinite(r.miss_m) && std::isfinite(r.miss_rad), label + ": the miss is not finite");
-      }
+      for (int i = 0; i < 150; ++i) check_a_random_case(solver, window, i, rng);
     }
   }
 }
