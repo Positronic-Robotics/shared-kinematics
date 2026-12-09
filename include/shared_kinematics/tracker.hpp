@@ -231,9 +231,7 @@ class Tracker {
 
   bool misses(const ReachResult& reach) const { return misses(reach.miss_m, reach.miss_rad); }
 
-  // Runs the probe solve one tick further from where it stopped, and again from q0, as the old start can be stuck at a
-  // joint limit. It keeps the nearer result. It misses the target when no joints reach it; a far target in reach is
-  // found in a few ticks.
+  // The probe solve from q0 and, on a miss, from where it stopped in the last tick: the nearer result.
   ReachResult advance_probe(const Eigen::Isometry3d& target, const Eigen::VectorXd& q0) {
     ReachResult probe = probe_.solve(target, q0);
     if (probe_q_ && misses(probe)) {
