@@ -421,6 +421,24 @@ void on_hold_a_miss_while_moving_stops_at_the_last_goal() {
         "the arm does not stop at the last goal");
 }
 
+// One joint about z, with the tool on its axis: a turn past the range drives the probe to the joint limit, where the
+// turn to the next target points out of the range. The probe starts again from the joints sent, so the arm follows.
+void on_hold_a_probe_stuck_at_a_joint_limit_does_not_hold_a_target_in_reach() {
+  ArmModel model;
+  model.chain = shared_kinematics::Chain({{"base", -1, Isometry3d::Identity(), -1, Vector3d::UnitZ()},
+                                          {"arm", 0, Isometry3d::Identity(), 0, Vector3d::UnitZ(), -2.7, 2.7}});
+  Tracker k(Guard(model), 1, Isometry3d::Identity(), holding(1));
+  const auto turned = [](double angle) {
+    Isometry3d t = Isometry3d::Identity();
+    t.linear() = Eigen::AngleAxisd(angle, Vector3d::UnitZ()).toRotationMatrix();
+    return t;
+  };
+  const auto steps = run(k, VectorXd::Constant(1, -1.0), {{pose(turned(M_PI)), 100}, {pose(turned(1.0)), 300}});
+  check(holds(steps[99], Hold::kReach) && steps[99].q(0) == -1.0, "a turn past the range does not hold the arm");
+  check(std::abs(steps.back().q(0) - 1.0) < 1e-9 && steps.back().held.empty(),
+        "the arm holds at " + std::to_string(steps.back().q(0)) + " rad, not at the target in reach");
+}
+
 // A target that only the push of the solve from a side misses is in reach: on_miss hold follows it as follow does.
 void on_hold_a_target_near_a_side_is_followed() {
   const ArmModel model = fr3::model();
@@ -532,6 +550,8 @@ int main() {
        on_hold_the_reach_return_case_holds_still_out_of_reach_and_ramps_back},
       {"on_hold_a_joint_target_past_the_range_holds_the_arm", on_hold_a_joint_target_past_the_range_holds_the_arm},
       {"on_hold_a_miss_while_moving_stops_at_the_last_goal", on_hold_a_miss_while_moving_stops_at_the_last_goal},
+      {"on_hold_a_probe_stuck_at_a_joint_limit_does_not_hold_a_target_in_reach",
+       on_hold_a_probe_stuck_at_a_joint_limit_does_not_hold_a_target_in_reach},
       {"on_hold_a_target_near_a_side_is_followed", on_hold_a_target_near_a_side_is_followed},
       {"a_random_stream_keeps_the_speed_cap_the_box_and_the_standoff",
        a_random_stream_keeps_the_speed_cap_the_box_and_the_standoff},

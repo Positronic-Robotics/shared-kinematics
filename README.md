@@ -123,11 +123,11 @@ arm. Nothing calls it yet.
   guard. `reach` holds when `sqrt(miss_m^2 + (rotation_weight * miss_rad)^2)` is above `reach_tolerance`.
 - **On a miss:** `on_miss` sets what the goal does while the target is out of reach. With `OnMiss::kFollow` (the
   default) the goal is the closest goal that the solve finds, at the edge of reach. With `OnMiss::kHold` the goal
-  stays at the goal of the last tick, so the arm stops there and holds still. A pose target is out of reach when a
-  second solve misses it too: a solve with no window, no damping and no push from a floor, so a far target, or a
-  target that only the push of a side misses, is in reach. This solve goes on from where it stopped in the last tick,
-  so it finds a far target in reach in a few ticks. A joint target is out of reach when it is past the joint range.
-  The miss of a held tick is that of the held goal.
+  stays at the goal of the last tick, so the arm stops there and holds still. A pose target is out of reach when the
+  probe solve misses it too. The probe has no window, no damping and no push from a floor, so a far target, or a
+  target that only the push of a side misses, is in reach. It starts from the joints sent and from where it stopped
+  in the last tick, and keeps the nearer result, so it finds a far target in reach in a few ticks. A joint target is
+  out of reach when it is past the joint range. The miss of a held tick is that of the held goal.
 - **Slide:** each check of the guard (a side, a self pair, another body) less than `slide_band` above its floor at the
   joints sent or read adds a row `gradient . move >= -(distance above the floor)`. The move to the goal is the move
   nearest to the wanted move that keeps these rows. So an arm at a side slides along it, and does not stop at the

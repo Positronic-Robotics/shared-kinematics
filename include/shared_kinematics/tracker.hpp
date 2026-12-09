@@ -220,16 +220,27 @@ class Tracker {
       add_side(out, name);
   }
 
+  // The miss as m of sqrt(dp^2 + (w dtheta)^2).
+  double weighted_miss(double miss_m, double miss_rad) const {
+    return std::hypot(miss_m, params_.reach.rotation_weight * miss_rad);
+  }
+
   bool misses(double miss_m, double miss_rad) const {
-    return std::hypot(miss_m, params_.reach.rotation_weight * miss_rad) > params_.reach_tolerance;
+    return weighted_miss(miss_m, miss_rad) > params_.reach_tolerance;
   }
 
   bool misses(const ReachResult& reach) const { return misses(reach.miss_m, reach.miss_rad); }
 
-  // Runs the probe solve one tick further from where it stopped. It misses the target when no joints reach it; a far
-  // target in reach is found in a few ticks.
+  // Runs the probe solve one tick further from where it stopped, and again from q0, as the old start can be stuck at a
+  // joint limit. It keeps the nearer result. It misses the target when no joints reach it; a far target in reach is
+  // found in a few ticks.
   ReachResult advance_probe(const Eigen::Isometry3d& target, const Eigen::VectorXd& q0) {
-    ReachResult probe = probe_.solve(target, probe_q_.value_or(q0));
+    ReachResult probe = probe_.solve(target, q0);
+    if (probe_q_ && misses(probe)) {
+      ReachResult resumed = probe_.solve(target, *probe_q_);
+      if (weighted_miss(resumed.miss_m, resumed.miss_rad) < weighted_miss(probe.miss_m, probe.miss_rad))
+        probe = std::move(resumed);
+    }
     probe_q_ = probe.q;
     return probe;
   }
