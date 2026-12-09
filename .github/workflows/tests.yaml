@@ -63,6 +63,19 @@ jobs:
             -isystem /usr/include/eigen3 tests/test_reach.cpp -o test_reach_fma
           ./test_reach_fma
 
+      - name: Run the tracker tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            tests/test_tracker.cpp -o test_tracker
+          ./test_tracker
+
+      # The tracker joins the solver and the limiter, so a build with fused multiply-add rounds each tick in another way.
+      - name: Run the tracker tests with fused multiply-add
+        run: |
+          g++ -std=c++17 -O2 -march=x86-64-v3 -ffp-contract=fast -Wall -Wextra -Werror -I include -I tests \
+            -isystem /usr/include/eigen3 tests/test_tracker.cpp -o test_tracker_fma
+          ./test_tracker_fma
+
       - name: Run the oracle tests and the named cases of the clip fuzz target
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
@@ -95,6 +108,12 @@ jobs:
           g++ -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
             tests/bench_reach.cpp -o bench_reach
           ./bench_reach
+
+      - name: Time the tracker
+        run: |
+          g++ -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            tests/bench_tracker.cpp -o bench_tracker
+          ./bench_tracker
 
   # libFuzzer needs clang. Each target (T1 clip, T2 scale) runs for 90 s on 4 workers, under ASan and UBSan and
   # with no sanitizer. It saves no cache: only main grows the cached corpus.

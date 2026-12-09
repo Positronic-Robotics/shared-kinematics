@@ -75,6 +75,9 @@ struct ClipResult {
   std::vector<int> joint_limit;          // the joints whose target clip moved inside the joint range
 };
 
+// ScaleResult::slowest names another body as this prefix and its index.
+inline constexpr const char* kOtherPrefix = "other:";
+
 struct ScaleResult {
   double s = 1.0;
   std::optional<std::string> slowest;  // the side, or "other:<index>", that set s; none when s is 1
@@ -265,7 +268,7 @@ class Guard {
     }
     const int first_other = static_cast<int>(model_.self.pairs.size() + planes_.size() * plane_bodies_.size());
     for (std::size_t k = 0; k < ctx.others.size(); ++k) {
-      const std::string name = "other:" + std::to_string(k);
+      const std::string name = kOtherPrefix + std::to_string(k);
       for (std::size_t i = 0; i < model_.bodies.size(); ++i) {
         const Body& body = model_.bodies[i];
         const auto& [a, b] = ctx.body_seg[i];
