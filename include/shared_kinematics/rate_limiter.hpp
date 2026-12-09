@@ -127,9 +127,7 @@ class RateLimiter {
     return braked;
   }
 
-  // The highest speed of a step of h s after which joint j can still stop within `distance`. The speed v solves
-  // v^2 + 2 a h v = 2 a distance. It leaves v^2 <= 2 a d for the rest d, so the stop speed of a next step of any
-  // length h' is v - a h' or more.
+  // The v of v^2 + 2 a h v = 2 a distance: after the step, joint j can stop in the rest at a next tick of any length.
   double stop_speed(int j, double distance, double h) const {
     if (std::isinf(distance)) return distance;  // no joint limit on that side
     return distance > 0 ? distance * stop_rate(j, distance, h) : 0.0;
