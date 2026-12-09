@@ -55,9 +55,9 @@ struct TrackParams {
 enum class Hold {
   kReach,       // the goal misses the target by more than reach_tolerance
   kJointLimit,  // a joint of the target is past the joint range, or the limiter brakes a joint at it
-  kSide,        // a side stops or slows the step: TrackStep::sides names it
-  kSelf,        // a self pair stops the step
-  kOther,       // another body stops or slows the step: TrackStep::others names it
+  kSide,        // a side bends, stops or slows the step: TrackStep::sides names it
+  kSelf,        // a self pair bends or stops the step
+  kOther,       // another body bends, stops or slows the step: TrackStep::others names it
   kSpeed,       // speed_scale slows the step
   kAccel,       // the acceleration cap cuts the change of speed
   kStall,       // the arm does not follow, or was moved: the step starts at rest or stops at the standoff
@@ -70,8 +70,8 @@ struct TrackStep {
   double miss_m = 0.0;   // the distance of the tool at the goal before the guard from the target, m
   double miss_rad = 0.0;
   std::vector<Hold> held;          // each reason that keeps q from the target
-  std::vector<std::string> sides;  // the sides that stop or slow the step
-  std::vector<int> others;         // the other bodies that stop or slow the step
+  std::vector<std::string> sides;  // the sides that bend, stop or slow the step
+  std::vector<int> others;         // the other bodies that bend, stop or slow the step
 };
 
 // Turns a streamed target into the joints to send in each tick: the closest reachable goal near the joints sent last,
@@ -135,6 +135,9 @@ class Tracker {
   }
 
  private:
+  // A slide row that the move misses by less than this is kept: the rest is rounding.
+  static constexpr double kSlack = 1e-12;
+
   static RateLimits limits_of(const Guard& guard, const TrackParams& p) {
     const Chain& chain = guard.model().chain;
     for (const auto& [caps, name] : {std::pair{&p.max_speed, "max_speed"}, std::pair{&p.max_accel, "max_accel"}})
@@ -195,20 +198,39 @@ class Tracker {
     return q0;
   }
 
+  // The check of a slide row: a side, a self pair or another body.
+  struct Contact {
+    Hold hold;
+    std::string side;
+    int other;
+  };
+
+  static void note(const Contact& contact, TrackStep& out) {
+    if (contact.hold == Hold::kSide)
+      add_side(out, contact.side);
+    else if (contact.hold == Hold::kOther)
+      add_other(out, contact.other);
+    else
+      add(out.held, contact.hold);
+  }
+
   // The rows of `g x >= b` that keep each check within slide_band of its floor from passing the floor, to first order.
-  void add_contacts(const Distances& rows, Eigen::MatrixXd& g, Eigen::VectorXd& b) const {
-    const auto row = [&](double above, const Eigen::VectorXd& gradient) {
+  void add_contacts(const Distances& rows, Eigen::MatrixXd& g, Eigen::VectorXd& b, std::vector<Contact>& checks) const {
+    const auto row = [&](double above, const Eigen::VectorXd& gradient, Contact contact) {
       if (above >= params_.slide_band || gradient.squaredNorm() == 0) return;
       g.conservativeResize(g.rows() + 1, gradient.size());
       b.conservativeResize(b.size() + 1);
       g.row(g.rows() - 1) = gradient.transpose();
       b(b.size() - 1) = -std::max(above, 0.0);
+      checks.push_back(std::move(contact));
     };
-    for (const PlaneDistance& plane : rows.planes) row(plane.distance - plane.floor, plane.gradient);
+    for (const PlaneDistance& plane : rows.planes)
+      row(plane.distance - plane.floor, plane.gradient, {Hold::kSide, plane.side, -1});
     for (std::size_t k = 0; k < rows.pairs.size(); ++k)
-      row(rows.pairs[k].clearance - guard().self_pair_limit(static_cast<int>(k)), rows.pairs[k].gradient);
+      row(rows.pairs[k].clearance - guard().self_pair_limit(static_cast<int>(k)), rows.pairs[k].gradient,
+          {Hold::kSelf, {}, -1});
     for (const OtherDistance& other : rows.others)
-      row(other.clearance - guard().params().other_clearance, other.gradient);
+      row(other.clearance - guard().params().other_clearance, other.gradient, {Hold::kOther, {}, other.other});
   }
 
   // The move nearest to `move` with g x >= b, by an active set. b <= 0, so x = 0 is always a solution.
@@ -239,7 +261,7 @@ class Tracker {
         continue;
       }
       int add = -1;
-      double worst = -1e-12;
+      double worst = -kSlack;
       for (int k = 0; k < m; ++k)
         if (!active[k] && g.row(k).dot(x) - b(k) < worst) {
           worst = g.row(k).dot(x) - b(k);
@@ -281,12 +303,17 @@ class Tracker {
     // The goal move does not drive a check near its floor past it, to first order, at the joints sent or read.
     Eigen::MatrixXd g(0, q0.size());
     Eigen::VectorXd b(0);
-    add_contacts(guard().distances(q0, others), g, b);
-    if (q_read != q0) add_contacts(guard().distances(q_read, others), g, b);
+    std::vector<Contact> checks;
+    add_contacts(guard().distances(q0, others), g, b, checks);
+    if (q_read != q0) add_contacts(guard().distances(q_read, others), g, b, checks);
     // The clip checks the part of the move that the joints can travel before they stop. Past it, the joints can brake
     // when a later tick finds a floor.
     const double h = std::min(dt, limiter_.limits().max_dt);
-    const Eigen::VectorXd move = slide(goal - q0, g, b);
+    const Eigen::VectorXd wanted = goal - q0;
+    const Eigen::VectorXd move = slide(wanted, g, b);
+    // Each check that bends the move holds the arm, also when the slide leaves no move for the clip to stop.
+    for (Eigen::Index k = 0; k < g.rows(); ++k)
+      if (g.row(k).dot(wanted) - b(k) < -kSlack) note(checks[k], out);
     const ClipResult cut = guard().clip(q0, q0 + within_horizon(move, h), others);
     note(cut, out);
     out.goal = cut.fraction < 1.0 ? cut.q : Eigen::VectorXd(q0 + move);
@@ -300,8 +327,8 @@ class Tracker {
     if (delta.cwiseAbs().maxCoeff() > 0) {
       const ClipResult tick = guard().clip(q0, ramp.q, others);
       if (tick.fraction < 1.0) note(tick, out);
-      const ScaleResult sent = guard().speed_scale(q0, delta, dt, others);
-      const ScaleResult read = guard().speed_scale(q_read, delta, dt, others);
+      const ScaleResult sent = guard().speed_scale(q0, delta, h, others);
+      const ScaleResult read = guard().speed_scale(q_read, delta, h, others);
       const ScaleResult& slowest = read.s < sent.s ? read : sent;
       note(slowest, out);
       const double kept = standoff_part(q0, delta, q_read);

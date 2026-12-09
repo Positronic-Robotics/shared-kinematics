@@ -124,14 +124,14 @@ arm. Nothing calls it yet.
 - **Slide:** each check of the guard (a side, a self pair, another body) less than `slide_band` above its floor at the
   joints sent or read adds a row `gradient . move >= -(distance above the floor)`. The move to the goal is the move
   nearest to the wanted move that keeps these rows. So an arm at a side slides along it, and does not stop at the
-  first contact of a straight path that dips into the side.
+  first contact of a straight path that dips into the side. A check that bends the move holds the arm.
 - **Goal clip:** `Guard::clip` checks the part of that move that the joints can travel before they stop: each joint
   at the speed that it can reach in this tick, then braking at its acceleration cap. When the clip stops it, the goal
   is the clipped point; else the goal is the whole move.
 - **Ramp:** the rate limiter steps toward the goal from the joints sent last at the speeds of the last step.
 - **Tick check:** the ramp can leave the line that the goal clip checked. So `clip` checks the tick step again, and
-  `speed_scale` slows it at the joints sent and at the joints read. One factor, the smallest, scales the whole step,
-  so it keeps its direction.
+  `speed_scale` slows it at the joints sent and at the joints read, over the tick that the step takes (`dt`, at most
+  `max_dt`). One factor, the smallest, scales the whole step, so it keeps its direction.
 - **Stall:** the joints sent stay within `standoff` of the joints read. When the joints sent last are farther, the
   arm was moved or did not follow: the tick starts from the nearest joints in the standoff, at rest. When the step
   would leave the standoff, one factor cuts it at the edge. Both are a stall. `reset(q_read)` starts from
@@ -143,8 +143,9 @@ arm. Nothing calls it yet.
   capsules of the committed move of each other body (`swept_capsules`).
 
 `held` names each reason that keeps the joints sent from the target (`Hold`: reach, joint limit, side, self, other,
-speed, accel, stall). `sides` and `others` name the sides and the other bodies that stop or slow the step. Each tick keeps the speed cap. Each tick keeps the acceleration cap too,
-unless the guard cuts or slows the step, a stall restarts it, or the limiter brakes at the joint range.
+speed, accel, stall). `sides` and `others` name the sides and the other bodies that bend, stop or slow the step. Each
+tick keeps the speed cap. Each tick keeps the acceleration cap too, unless the guard cuts or slows the step, a stall
+restarts it, or the limiter brakes at the joint range.
 
 `TrackParams` in `include/shared_kinematics/tracker.hpp` holds each setting and its default.
 

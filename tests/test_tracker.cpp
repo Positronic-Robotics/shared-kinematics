@@ -229,6 +229,62 @@ void a_late_tick_does_not_catch_up() {
   check((late.q - before).cwiseAbs().maxCoeff() <= kSpeed * kDt * (1 + kRounding), "a late tick catches up");
 }
 
+// A late tick near a side keeps the approach speed of speed_scale over the tick that the step takes, not over dt.
+void a_late_tick_near_a_side_keeps_the_approach_speed() {
+  const ArmModel model = fr3::model();
+  Tracker k = tracker(model, fr3::box());
+  Isometry3d down = k.solver().tool_pose(fr3::low());
+  down.translation().z() -= 0.1;
+  k.reset(fr3::low());
+  VectorXd q = fr3::low();
+  int slowed = 0;
+  for (int i = 0; i < 100; ++i) {
+    Tracker late = k;
+    const TrackStep step = late.step(PoseTarget{down}, q, 5 * kDt);
+    const double s = k.guard().speed_scale(q, step.q - q, kDt).s;
+    check(s >= 1 - 1e-6, "tick " + std::to_string(i) + ": a late step passes the approach speed by " +
+                             std::to_string(1 / s) + " times");
+    if (holds(step, Hold::kSpeed)) ++slowed;
+    q = k.step(PoseTarget{down}, q, kDt).q;
+  }
+  check(slowed > 0, "speed_scale never slows a late step: the test does not hold the case");
+}
+
+// The slide bends a move along a side that the arm rests on. The step names the side, as the clip would.
+void a_side_that_bends_the_move_is_named() {
+  const ArmModel model = fr3::model();
+  Tracker k = tracker(model, fr3::box());
+  const Guard& guard = k.guard();
+  // The desk row of the moving body nearest to the desk.
+  const auto nearest = [&](const VectorXd& q) {
+    auto rows = guard.distances(q).planes;
+    const auto fixed = [](const auto& row) { return row.gradient.squaredNorm() == 0; };
+    rows.erase(std::remove_if(rows.begin(), rows.end(), fixed), rows.end());
+    return *std::min_element(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+      return a.distance - a.floor < b.distance - b.floor;
+    });
+  };
+  const auto into = [&](const VectorXd& q) { return VectorXd(q - 0.05 * nearest(q).gradient.normalized()); };
+  VectorXd below = fr3::low();
+  below(1) += 0.3;
+  const VectorXd touch = guard.clip(fr3::low(), below).q;
+  // The arm settles on the desk.
+  const VectorXd rest = run(k, touch, {{joints(into(touch)), 100}}).back().q;
+  check(nearest(rest).side == "desk" && nearest(rest).distance - nearest(rest).floor < 1e-6,
+        "the arm does not rest on the desk");
+  // A target into the desk and along it: the slide keeps the part along the desk, which neither the clip nor
+  // speed_scale stops or slows.
+  const VectorXd normal = nearest(rest).gradient.normalized();
+  VectorXd along = VectorXd::Zero(7);
+  along(0) = 1.0;
+  along -= along.dot(normal) * normal;
+  k.reset(rest);
+  const TrackStep step = k.step(JointTarget{VectorXd(into(rest) + 0.1 * along.normalized())}, rest, kDt);
+  check((step.q - rest).norm() > 1e-4, "the arm does not slide along the desk");
+  check(holds(step, Hold::kSide), "the step does not name a side as its reason");
+  check(std::find(step.sides.begin(), step.sides.end(), "desk") != step.sides.end(), "the step does not name the desk");
+}
+
 // Positronic-Robotics/internal#4194: an arm pushed against a side returns to a free target whose straight joint path
 // dips into that side. With no slide (slide_band 0), each tick stops at the side and the arm crawls.
 void an_arm_at_a_side_returns_to_a_free_target_and_does_not_crawl() {
@@ -380,6 +436,8 @@ int main() {
       {"a_reset_starts_at_rest_and_a_first_step_starts_from_the_joints_read",
        a_reset_starts_at_rest_and_a_first_step_starts_from_the_joints_read},
       {"a_late_tick_does_not_catch_up", a_late_tick_does_not_catch_up},
+      {"a_late_tick_near_a_side_keeps_the_approach_speed", a_late_tick_near_a_side_keeps_the_approach_speed},
+      {"a_side_that_bends_the_move_is_named", a_side_that_bends_the_move_is_named},
       {"an_arm_at_a_side_returns_to_a_free_target_and_does_not_crawl",
        an_arm_at_a_side_returns_to_a_free_target_and_does_not_crawl},
       {"another_body_holds_the_arm_and_the_miss_is_that_of_the_arm_alone",
