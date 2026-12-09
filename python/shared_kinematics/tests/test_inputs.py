@@ -16,7 +16,7 @@ from shared_kinematics import _core, box, tables
 # The fields whose sign has a meaning: a side offset, an allowance, a joint limit.
 SIGNED = {'d', 'pad_allowance', 'rigid_allowance', 'lower', 'upper'}
 # An infinite joint limit is no limit on that side.
-NO_LIMIT = {'lower': -math.inf, 'upper': math.inf}
+NO_LIMIT = {'lower': -math.inf, 'upper': math.inf, 'window': math.inf}
 # The values that each int field or index refuses: a count below its least, an index outside its list.
 INT_BAD = {
     'least_samples': [0],
@@ -27,11 +27,22 @@ INT_BAD = {
     'link': [-1, 99],
     'a': [[-1], [99]],
     'b': [[-1], [99]],
+    'max_iterations': [0],
+    'tool_link': [-1, 99],
 }
 # The properties that the core computes and no caller sets.
 DERIVED = {'joint_count', 'self_rate_bounds', 'plane_rate_bounds'}
 # The types that the core returns and never takes.
-OUTPUTS = {'ClipResult', 'ScaleResult', 'PlaneDistance', 'PairDistance', 'OtherDistance', 'Distances', 'RateStep'}
+OUTPUTS = {
+    'ClipResult',
+    'ScaleResult',
+    'PlaneDistance',
+    'PairDistance',
+    'OtherDistance',
+    'Distances',
+    'RateStep',
+    'ReachResult',
+}
 
 Q = np.zeros(7)
 ONES = np.ones(2)
@@ -98,6 +109,8 @@ def _models(fr3):
             {'limits': sk.RateLimits(max_speed=ONES, max_accel=ONES, lower=-ONES, upper=ONES, max_dt=0.01)},
             lambda r: r,
         ),
+        'ReachParams': ({'posture': Q}, lambda p: sk.ReachSolver(sk.Guard(fr3), 1, params=p)),
+        'ReachSolver': ({'guard': sk.Guard(fr3), 'tool_link': 1, 'tool': np.eye(4)}, lambda s: s),
     }
 
 

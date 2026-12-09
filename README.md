@@ -137,6 +137,10 @@ now = guard.capsules_at(q)  # list[WorldCapsule], rig frame, for speed_scale
 
 limiter = sk.RateLimiter(sk.RateLimits(max_speed=v, max_accel=a, lower=lower, upper=upper, max_dt=0.01))
 step = limiter.step(q, dq, goal, dt)  # -> RateStep
+
+solver = sk.ReachSolver(guard, tool_link, tool=np.eye(4), params=sk.ReachParams())
+reach = solver.solve(target, q_ref)  # -> ReachResult; target is a 4x4 tool pose in the arm base frame
+step = guard.clip(reach.start, reach.q)  # the caller clips the move
 ```
 
 | Name | Signature |
@@ -160,13 +164,17 @@ step = limiter.step(q, dq, goal, dt)  # -> RateStep
 | `RateLimits` | `max_speed`, `max_accel`, `lower`, `upper`: one entry per joint (rad/s, rad/s², rad); `max_dt: float`: the control period (s) |
 | `RateStep` | `q`, `dq`, `accel_bound: bool` (the acceleration cap cut the change of speed), `joint_limit: list[int]` |
 | `Attachment` | `name`, `mount_type`, `link`, `a`, `b`, `radius`, `pairs_with: list[str] \| None = None`, `self_clearance: float \| None = None` |
+| `ReachSolver` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: ReachParams = ReachParams())`; `solve(target: ndarray[4, 4], q_ref) -> ReachResult`; `tool_pose(q) -> ndarray[4, 4]` |
+| `ReachResult` | `q`, `start` (the point of the joint box nearest `q_ref`), `miss_m: float`, `miss_rad: float` |
+| `ReachParams` | `window=0.5` (rad, can be infinite), `max_iterations=60`, `rotation_weight=1.0` (m per rad), `damping_singular_value=0.1`, `posture` (empty: no pull), `posture_pull=0.02`, `posture_weight=0.1`, `self_push_band=0.01`, `plane_push_band=0.01`, `push_weight=20.0` |
 
 Joint vectors are numpy arrays in the joint order of the arm table. Lengths are in metres, angles in radians.
 
 Each numeric input must be finite. A length, a radius, a clearance, a speed and a gain must also be 0 or more, and
 `path_tolerance`, `swept_spacing` and `dt` above 0. An index must name an item that exists, and a link joint is -1
 (fixed) or more. A pose must be a rigid transform. A side offset and an allowance
-keep their sign. A joint limit may be infinite: then that side has no limit. The core raises `ValueError` (C++:
+keep their sign. A joint limit may be infinite: then that side has no limit. The reach `window` may be infinite too,
+`max_iterations` is 1 or more, and `rotation_weight` is above 0. The core raises `ValueError` (C++:
 `std::invalid_argument`) that names the input; the tables raise a pydantic `ValidationError`.
 
 ## C++ API

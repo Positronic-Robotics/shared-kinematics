@@ -16,10 +16,14 @@ Eigen::Isometry3d isometry(const Eigen::Matrix4d& m) {
   return t;
 }
 
+Eigen::Matrix4d matrix(const Eigen::Isometry3d& t) { return t.matrix(); }
+
 }  // namespace
 
 PYBIND11_MODULE(_core, m) {
-  m.doc() = "The C++ core of shared_kinematics: the arm model, clip, speed_scale, distances and the rate limiter.";
+  m.doc() =
+      "The C++ core of shared_kinematics: the arm model, clip, speed_scale, distances, the rate limiter and the "
+      "reach solver.";
 
   py::class_<sk::Link>(m, "Link")
       .def(py::init([](std::string name, int parent, const Eigen::Matrix4d& origin, int joint,
@@ -233,4 +237,55 @@ PYBIND11_MODULE(_core, m) {
       .def_property_readonly("limits", &sk::RateLimiter::limits)
       .def_property_readonly("joint_count", &sk::RateLimiter::joint_count)
       .def("step", &sk::RateLimiter::step, py::arg("q"), py::arg("dq"), py::arg("goal"), py::arg("dt"));
+
+  const sk::ReachParams reach{};
+  py::class_<sk::ReachParams>(m, "ReachParams")
+      .def(py::init([](double window, int max_iterations, double rotation_weight, double damping_singular_value,
+                       Eigen::VectorXd posture, double posture_pull, double posture_weight, double self_push_band,
+                       double plane_push_band, double push_weight) {
+             return sk::ReachParams{window,       max_iterations, rotation_weight, damping_singular_value,
+                                    std::move(posture), posture_pull, posture_weight, self_push_band,
+                                    plane_push_band,    push_weight};
+           }),
+           py::kw_only(), py::arg("window") = reach.window, py::arg("max_iterations") = reach.max_iterations,
+           py::arg("rotation_weight") = reach.rotation_weight,
+           py::arg("damping_singular_value") = reach.damping_singular_value, py::arg("posture") = reach.posture,
+           py::arg("posture_pull") = reach.posture_pull, py::arg("posture_weight") = reach.posture_weight,
+           py::arg("self_push_band") = reach.self_push_band, py::arg("plane_push_band") = reach.plane_push_band,
+           py::arg("push_weight") = reach.push_weight)
+      .def_readonly("window", &sk::ReachParams::window)
+      .def_readonly("max_iterations", &sk::ReachParams::max_iterations)
+      .def_readonly("rotation_weight", &sk::ReachParams::rotation_weight)
+      .def_readonly("damping_singular_value", &sk::ReachParams::damping_singular_value)
+      .def_readonly("posture", &sk::ReachParams::posture)
+      .def_readonly("posture_pull", &sk::ReachParams::posture_pull)
+      .def_readonly("posture_weight", &sk::ReachParams::posture_weight)
+      .def_readonly("self_push_band", &sk::ReachParams::self_push_band)
+      .def_readonly("plane_push_band", &sk::ReachParams::plane_push_band)
+      .def_readonly("push_weight", &sk::ReachParams::push_weight);
+
+  py::class_<sk::ReachResult>(m, "ReachResult")
+      .def_readonly("q", &sk::ReachResult::q)
+      .def_readonly("start", &sk::ReachResult::start)
+      .def_readonly("miss_m", &sk::ReachResult::miss_m)
+      .def_readonly("miss_rad", &sk::ReachResult::miss_rad);
+
+  py::class_<sk::ReachSolver>(m, "ReachSolver")
+      .def(py::init([](sk::Guard guard, int tool_link, const Eigen::Matrix4d& tool, sk::ReachParams params) {
+             return sk::ReachSolver(std::move(guard), tool_link, isometry(tool), std::move(params));
+           }),
+           py::arg("guard"), py::arg("tool_link"), py::arg("tool") = Eigen::Matrix4d::Identity().eval(),
+           py::arg("params") = sk::ReachParams{})
+      .def_property_readonly("guard", &sk::ReachSolver::guard)
+      .def_property_readonly("tool_link", &sk::ReachSolver::tool_link)
+      .def_property_readonly("tool", [](const sk::ReachSolver& s) { return matrix(s.tool()); })
+      .def_property_readonly("params", &sk::ReachSolver::params)
+      .def("tool_pose", [](const sk::ReachSolver& s, const Eigen::VectorXd& q) { return matrix(s.tool_pose(q)); },
+           py::arg("q"))
+      .def(
+          "solve",
+          [](const sk::ReachSolver& s, const Eigen::Matrix4d& target, const Eigen::VectorXd& q_ref) {
+            return s.solve(isometry(target), q_ref);
+          },
+          py::arg("target"), py::arg("q_ref"), py::call_guard<py::gil_scoped_release>());
 }
