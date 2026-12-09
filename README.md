@@ -1,7 +1,7 @@
 # shared-kinematics
 
-Arm models (kinematics and collision shapes), the box and self-collision checks, and a joint rate limiter that the
-Positronic arm drivers share.
+Arm models (kinematics and collision shapes), the box and self-collision checks, a joint rate limiter, and the
+closest-reachable-joints IK that the Positronic arm drivers share.
 
 The core is a header-only C++17 library on Eigen (`include/shared_kinematics`). A pybind11 module,
 `shared_kinematics`, gives the same core to Python drivers. The core does not link a vendor library.
@@ -78,6 +78,36 @@ stall. The limiter keeps no state. Each joint has a speed cap `max_speed` and an
   cap. It passes the cap only when the input speed is too high to stop in the range, for example after a goal change
   near a limit. `joint_limit` names each joint that the brake slows.
 - **Late tick:** a step counts `min(dt, max_dt)` s, with `max_dt` the control period. A late tick does not catch up.
+
+### ReachSolver
+
+`ReachSolver::solve(target, q_ref)` finds the joints near `q_ref` that put a tool closest to a target pose. It is
+the live-command IK of positronic-franka 0.12.7, for any number of joints. It never refuses a finite `q_ref` and a
+rigid target: a target out of reach gives the closest joints and the miss.
+
+- The tool is a pose `tool` fixed to the link `tool_link`. The target is a tool pose in the arm base frame.
+- **Closest** is the least `|dp|^2 + (rotation_weight * dtheta)^2` over the joint box, from `q_ref`, by Gauss-Newton
+  steps with a backtracking line search. The steps do not leave the posture of `q_ref` for another IK branch.
+- **The joint box**: each joint stays within `window` of `q_ref`, and inside the joint range of the guard. A joint of
+  `q_ref` more than `window` past its range takes the point of the window nearest the range, so it moves back by
+  `window` on each solve.
+- **Damping**: when the smallest singular value of the tool Jacobian at `q_ref` is below `damping_singular_value`, a
+  cost on `q - q_ref` damps the move (Chiaverini's law).
+- **Posture pull**: on an arm with more than 6 joints, a cost pulls the joints along the null space of the tool
+  Jacobian toward `posture`, by `posture_pull` of the offset per solve. An empty `posture` turns it off.
+- **Push terms**: a self pair less than `self_push_band` above its limit, and a bounded part less than
+  `plane_push_band` above its floor at a side, add a cost that pushes them apart. 1 cm inside a band costs as much as
+  `push_weight` cm of tool miss.
+- A descent stops at a step below 1e-9 rad, or after `max_iterations` steps. When the full steps do not settle, a
+  second descent backtracks each step until the cost falls.
+
+The solve does not clip. `result.q` is in the joint box, and `result.start` is the point of the joint box nearest
+`q_ref`. To get the result of positronic-franka 0.12.7, clip the move: `guard.clip(result.start, result.q)`. A slide
+of that clip can leave the window.
+
+`result.miss_m` and `result.miss_rad` are the distance and the angle of the tool at `result.q` from the target.
+
+`ReachParams` in `include/shared_kinematics/reach.hpp` holds each setting and its default.
 
 ## Python API
 
@@ -158,6 +188,10 @@ double self_pair_limit(int pair) const;
 
 shared_kinematics::RateLimiter limiter(RateLimits{max_speed, max_accel, lower, upper, max_dt});
 RateStep step(const VectorXd& q, const VectorXd& dq, const VectorXd& goal, double dt) const;
+
+shared_kinematics::ReachSolver solver(guard, tool_link, tool = Isometry3d::Identity(), ReachParams{});
+ReachResult solve(const Isometry3d& target, const VectorXd& q_ref) const;  // q, start, miss_m, miss_rad
+Isometry3d tool_pose(const VectorXd& q) const;
 ```
 
 The C++ side has no URDF parser. Python reads the URDF and builds the chain (`chain_from_urdf`).
@@ -215,11 +249,15 @@ C++ tests and the timing run:
 ```bash
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_guard.cpp -o test_guard
 ./test_guard
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_reach.cpp -o test_reach
+./test_reach
 g++ -std=c++17 -O2 -DNDEBUG -I include -I tests -isystem /usr/include/eigen3 tests/bench_guard.cpp -o bench_guard
 ./bench_guard
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_rate_limiter.cpp \
   -o test_rate_limiter
 ./test_rate_limiter
+g++ -std=c++17 -O2 -DNDEBUG -I include -I tests -isystem /usr/include/eigen3 tests/bench_reach.cpp -o bench_reach
+./bench_reach
 ```
 
 ### Parity
@@ -236,6 +274,10 @@ compare the result of each step to it. After a change to the limiter, write the 
 g++ -std=c++17 -O2 -I include -I tests -isystem /usr/include/eigen3 tests/make_rate_cases.cpp -o make_rate_cases
 ./make_rate_cases tests/rate_cases.txt
 ```
+
+`tests/reference/positronic_franka_0_12_7_ik.hpp` is a copy of the live-command IK of positronic-franka 0.12.7.
+The C++ tests compare `ReachSolver`, with the clip, to it on a seeded FR3 corpus; `tests/test_reach.cpp` states the
+tolerances and why.
 
 ### Fuzzing
 
