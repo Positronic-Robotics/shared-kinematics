@@ -86,6 +86,11 @@ class Tracker {
     require::positive(params_.standoff, "TrackParams.standoff");
     require::nonnegative(params_.slide_band, "TrackParams.slide_band");
     require::nonnegative(params_.reach_tolerance, "TrackParams.reach_tolerance");
+    // speed_scale names another body with this prefix, so a side name with it would read as another body.
+    const std::string other = kOtherPrefix;
+    for (const Plane& plane : solver_.guard().planes())
+      if (plane.name.compare(0, other.size(), other) == 0)
+        throw std::invalid_argument("the side " + plane.name + " starts with " + other + ", which names another body");
   }
 
   const Guard& guard() const { return solver_.guard(); }

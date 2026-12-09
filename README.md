@@ -147,7 +147,8 @@ speed, accel, stall). `sides` and `others` name the sides and the other bodies t
 tick keeps the speed cap. Each tick keeps the acceleration cap too, unless the guard cuts or slows the step, a stall
 restarts it, or the limiter brakes at the joint range.
 
-`TrackParams` in `include/shared_kinematics/tracker.hpp` holds each setting and its default.
+`TrackParams` in `include/shared_kinematics/tracker.hpp` holds each setting and its default. The tracker refuses a guard
+with a side whose name starts with `other:`, because `speed_scale` names another body with that prefix.
 
 ## Python API
 

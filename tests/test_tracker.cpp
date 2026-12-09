@@ -399,6 +399,9 @@ void each_input_with_no_meaning_is_refused() {
   TrackParams params = yam_like(6);
   params.max_speed = VectorXd::Constant(7, kSpeed);
   check(refused([&] { tracker(model, {}, params); }), "a speed cap per joint of another arm is taken");
+  const std::vector<Plane> named_as_other = {
+      fr3::side("other:wall", shared_kinematics::SideKind::kVirtual, {0, -1, 0}, {0, 0.6, 0}, 0.0)};
+  check(refused([&] { tracker(model, named_as_other); }), "a side named as another body is taken");
   for (double standoff : {0.0, -1.0, std::nan("")}) {
     params = yam_like(6);
     params.standoff = standoff;
