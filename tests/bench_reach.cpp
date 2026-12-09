@@ -74,9 +74,11 @@ void time_solver(const std::string& arm, const shared_kinematics::ArmModel& mode
     ReachParams params;
     params.max_iterations = iterations;
     const ReachSolver solver(Guard(model, fr3::box()), fr3::kFlange, Isometry3d::Identity(), params);
-    for (const auto& [what, load] : loads(solver, home, calls))
+    for (const auto& [what, load] : loads(solver, home, calls)) {
+      const Load& cases = load;
       report(arm + ", " + std::to_string(iterations) + " steps, " + what,
-             time_each(calls, [&](int i) { solver.solve(load.target[i], load.q_ref[i]); }));
+             time_each(calls, [&](int i) { solver.solve(cases.target[i], cases.q_ref[i]); }));
+    }
   }
 }
 

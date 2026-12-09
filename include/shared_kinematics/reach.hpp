@@ -260,9 +260,10 @@ class ReachSolver {
       const auto [H, g] = model_at(p, at);
       const Eigen::VectorXd d = minimize_on_box(H, g, p.lower - at.q, p.upper - at.q);
       if (d.norm() < kStepTolerance) return {boxed(at.q + d), true};
+      const double slope = g.dot(d);
       double part = 1.0;
       Iterate next = iterate_at(p, boxed(at.q + d));
-      const auto too_high = [&] { return backtrack && next.cost > at.cost + kSufficientDecrease * part * g.dot(d); };
+      const auto too_high = [&] { return backtrack && next.cost > at.cost + kSufficientDecrease * part * slope; };
       for (int ls = 1; ls < kLineSearchSteps && too_high(); ++ls) {
         part *= 0.5;
         next = iterate_at(p, boxed(at.q + part * d));
