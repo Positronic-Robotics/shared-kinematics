@@ -106,7 +106,13 @@ def test_with_random_tick_lengths_a_run_keeps_the_caps_and_rests_on_the_goal():
     assert np.array_equal(q, goal) and not dq.any()
 
 
-REST_CASES = [(0.8, 0.0, -1.0, 0.0), (-0.8, 0.0, -1.0, 0.0), (0.8, 0.5, -1.0, 0.5), (0.8, -0.5, 0.0, 0.0)]
+REST_CASES = [
+    (0.8, 0.0, -1.0, 0.0),
+    (-0.8, 0.0, -1.0, 0.0),
+    (1e-30, 0.0, -1.0, 0.0),
+    (0.8, 0.5, -1.0, 0.5),
+    (0.8, -0.5, 0.0, 0.0),
+]
 
 
 @pytest.mark.parametrize(('start', 'goal', 'lower', 'rest'), REST_CASES)

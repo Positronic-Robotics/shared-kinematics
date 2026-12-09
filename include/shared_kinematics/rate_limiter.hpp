@@ -67,9 +67,13 @@ class RateLimiter {
       if (std::find(limited.begin(), limited.end(), j) == limited.end()) limited.push_back(j);
     std::sort(limited.begin(), limited.end());
     out.q = q + speeds * h;
-    // The clamp removes the rounding of an arrival on a joint limit.
-    for (int j = 0; j < joint_count(); ++j)
+    // The clamps remove rounding only, for example of a fused multiply-add: a step that no cap cuts goes along the
+    // line and stops short of the aim, and no step passes the joint range.
+    const bool uncut = !out.accel_bound && braked.empty();
+    for (int j = 0; j < joint_count(); ++j) {
+      if (uncut) out.q(j) = std::clamp(out.q(j), std::min(aim(j), q(j)), std::max(aim(j), q(j)));
       out.q(j) = std::clamp(out.q(j), std::min(limits_.lower(j), q(j)), std::max(limits_.upper(j), q(j)));
+    }
     out.dq = (out.q - q) / h;
     return out;
   }

@@ -7,6 +7,7 @@
 #include <iostream>
 #include <limits>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -194,10 +195,16 @@ void a_joint_rests_exactly_on_a_goal_or_a_limit_at_zero() {
     double from, goal, lower, upper, rest;
   };
   for (const Case& c : {Case{0.8, 0.0, -1.0, 1.0, 0.0}, Case{-0.8, 0.0, -1.0, 1.0, 0.0},
-                        Case{0.8, 0.5, -1.0, 1.0, 0.5}, Case{0.8, -0.5, 0.0, 1.0, 0.0}}) {
+                        Case{1e-30, 0.0, -1.0, 1.0, 0.0}, Case{0.8, 0.5, -1.0, 1.0, 0.5},
+                        Case{0.8, -0.5, 0.0, 1.0, 0.0}}) {
     const std::vector<RateStep> r = one_joint_run(c.from, c.goal, c.lower, c.upper);
-    const std::string move = "from " + std::to_string(c.from) + " toward " + std::to_string(c.goal);
-    const std::string rest = std::to_string(c.rest);
+    const auto text = [](double x) {
+      std::ostringstream out;
+      out << x;
+      return out.str();
+    };
+    const std::string move = "from " + text(c.from) + " toward " + text(c.goal);
+    const std::string rest = text(c.rest);
     check(r.back().q(0) == c.rest && r.back().dq(0) == 0.0, move + " does not rest exactly on " + rest);
     for (const RateStep& s : r) check((s.q(0) - c.rest) * (c.from - c.rest) >= 0, move + " passes " + rest);
   }
