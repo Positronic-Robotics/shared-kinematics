@@ -309,6 +309,24 @@ void a_point_past_a_floor_can_move_back_in_only() {
   check(guard.clip(low, up).q == up, "the move back in stops");
 }
 
+// The desk row of link1 is past its floor, and no move changes it: link1 turns about the vertical axis of joint 1.
+// Rounding still moves the row by about 5e-17 m with joint 1. That dip does not stop a move.
+void a_check_past_its_floor_that_no_move_changes_does_not_stop_a_move() {
+  const Guard guard(fr3::model(), {fr3::box()[0]});
+  for (const auto& row : guard.distances(fr3::low()).planes)
+    if (row.body == "link1")
+      check(row.distance < row.floor && row.gradient.squaredNorm() == 0, "link1 is not past the desk, or can move");
+  int stopped = 0;
+  for (double from = -2.6; from <= 2.6; from += 0.05)
+    for (double to = -2.6; to <= 2.6; to += 0.25) {
+      VectorXd a = fr3::low(), b = fr3::low();
+      a(0) = from;
+      b(0) = to;
+      if (guard.clip(a, b).q != b) ++stopped;
+    }
+  check(stopped == 0, std::to_string(stopped) + " moves of joint 1 stop at the desk");
+}
+
 // A target down through the desk and to the side: the move stops at the desk and slides along it.
 void the_slide_keeps_the_motion_along_a_side() {
   const VectorXd low = fr3::low();
@@ -874,6 +892,8 @@ int main() {
       {"a_target_past_a_wall_stops_within_1_mm_of_the_floor_in_true_fk",
        a_target_past_a_wall_stops_within_1_mm_of_the_floor_in_true_fk},
       {"a_point_past_a_floor_can_move_back_in_only", a_point_past_a_floor_can_move_back_in_only},
+      {"a_check_past_its_floor_that_no_move_changes_does_not_stop_a_move",
+       a_check_past_its_floor_that_no_move_changes_does_not_stop_a_move},
       {"the_slide_keeps_the_motion_along_a_side", the_slide_keeps_the_motion_along_a_side},
       {"a_corner_of_two_sides_binds_both", a_corner_of_two_sides_binds_both},
       {"a_target_past_a_joint_limit_stops_the_margin_inside_it", a_target_past_a_joint_limit_stops_the_margin_inside_it},

@@ -31,8 +31,8 @@ A driver holds one `Guard` per arm. The guard knows the arm model, the box of th
   from every side. `Box` sets the allowances by the desk rule: a pad keeps `pad_margin` (default 0) from every side,
   and may go below a `surface` desk by the finger-bend travel of the gripper less `pad_margin`; every rigid part keeps
   `margin`.
-- The floor of each check is its limit, or its value at `q_from` when that is less. So a part that is already past
-  its floor can move back in, and cannot move further out.
+- The floor of each check is its limit, or its value at `q_from` less 1e-9 m (for rounding) when that is less. So a
+  part that is already past its floor can move back in, and cannot move further out.
 - Between two checked points of the walk, a check falls at most `path_tolerance` (1 mm) below its floor. The sample
   count comes from the per-joint rate bound of each check, with 16 samples at least, then 8 bisections. `clip`
   refuses a move whose count does not fit an `int`.

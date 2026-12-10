@@ -187,8 +187,8 @@ class Guard {
   // The target is q_to with each joint kept joint_limit_margin inside its limits, or at its value at q_from when
   // q_from is past that. The result is the point of the straight joint move from q_from to the target farthest
   // along it whose path keeps each check at its floor. The floor of a check is its limit, or its value at q_from
-  // when that is less. When a side or another body stops the move, one slide drops the rest of the move along the
-  // binding checks and walks again.
+  // less kFloorRounding when that is less. When a side or another body stops the move, one slide drops the rest of
+  // the move along the binding checks and walks again.
   ClipResult clip(const Eigen::VectorXd& q_from, const Eigen::VectorXd& q_to,
                   const std::vector<OtherBody>& others = {}) const {
     model_.chain.check_joints(q_from);
@@ -525,12 +525,16 @@ class Guard {
     return params_.other_clearance;
   }
 
+  // A check that a move does not change still rounds by about 1e-16 m in each frame product. The floor at the value
+  // of q_from sits this far below it, m: far above that rounding, and far below path_tolerance.
+  static constexpr double kFloorRounding = 1e-9;
+
   std::vector<double> floors_at(Context& ctx, const Eigen::VectorXd& q) const {
     pose(ctx, q);
     std::vector<double> floors(check_count(ctx));
     for (int k = 0; k < check_count(ctx); ++k) {
       const double limit = limit_of(ctx, k);
-      floors[k] = std::min(limit, evaluate(ctx, k, false).value);
+      floors[k] = std::min(limit, evaluate(ctx, k, false).value - kFloorRounding);
     }
     return floors;
   }
