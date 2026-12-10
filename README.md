@@ -21,7 +21,8 @@ A driver holds one `Guard` per arm. The guard knows the arm model, the box of th
 - `speed_scale(q, dq_step, dt, others)` runs once per tick of the fast loop. It gives one factor in [0, 1] on the
   whole joint step, so the step keeps its direction and stays on the straight joint line that clip checked.
 - `distances(q, others)` gives each plane distance, each self-pair clearance and each clearance to another body, with
-  its gradient in the joints. Use it for a plan check, for a summary, and for the IK push terms.
+  its gradient in the joints. Use it for a summary and for the IK push terms. A plan check that reads no gradient
+  uses `check_values` (C++ only), which gives the same values in the same order.
 
 ### The floors
 
@@ -248,6 +249,8 @@ ClipResult clip(const VectorXd& q_from, const VectorXd& q_to, const std::vector<
 ScaleResult speed_scale(const VectorXd& q, const VectorXd& dq_step, double dt,
                         const std::vector<OtherBody>& others = {}) const;
 Distances distances(const VectorXd& q, const std::vector<OtherBody>& others = {}) const;
+// The values of distances() in its order (pairs, planes, others), with no gradient.
+std::vector<double> check_values(const VectorXd& q, const std::vector<OtherBody>& others = {}) const;
 OtherBody swept_capsules(const VectorXd& q_from, const VectorXd& q_to) const;
 OtherBody capsules_at(const VectorXd& q) const;
 double self_pair_limit(int pair) const;

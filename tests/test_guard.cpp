@@ -411,6 +411,26 @@ void a_joint_past_its_limit_can_move_back_in_only() {
   check(back.q == in && back.joint_limit.empty() && back.fraction == 1.0, "the move back inside the limit stops");
 }
 
+// check_values gives the values of distances in its order, with a box and another body: arm B 1.4 m away, facing A.
+void check_values_are_the_values_of_distances_in_their_order() {
+  Eigen::Isometry3d b_pose = Eigen::Isometry3d::Identity();
+  b_pose.translation() = Vector3d(1.4, 0, 0);
+  b_pose.linear() = Eigen::AngleAxisd(M_PI, Vector3d::UnitZ()).toRotationMatrix();
+  const Guard a(fr3::model(), fr3::box()), b(fr3::model(b_pose));
+  const OtherBody other = b.capsules_at(fr3::low());
+  std::mt19937 rng(11);
+  for (int i = 0; i < 200; ++i) {
+    const VectorXd q = fr3::random_q(rng);
+    const shared_kinematics::Distances rows = a.distances(q, {other});
+    std::vector<double> expected;
+    for (const auto& row : rows.pairs) expected.push_back(row.clearance);
+    for (const auto& row : rows.planes) expected.push_back(row.distance);
+    for (const auto& row : rows.others) expected.push_back(row.clearance);
+    check(!rows.pairs.empty() && !rows.planes.empty() && !rows.others.empty(), "a kind of check is missing");
+    check(a.check_values(q, {other}) == expected, "check_values differs from distances");
+  }
+}
+
 // ---- Two arms ---------------------------------------------------------------------------------------------
 
 // Arm B faces arm A 1.4 m away and reaches 10 cm toward it. Arm A reaches 30 cm toward B.
@@ -911,6 +931,8 @@ int main() {
        a_strict_path_tolerance_never_lets_a_move_through_another_body},
       {"a_small_swept_spacing_gives_the_most_swept_samples", a_small_swept_spacing_gives_the_most_swept_samples},
       {"a_large_finite_direction_gives_a_unit_normal_and_axis", a_large_finite_direction_gives_a_unit_normal_and_axis},
+      {"check_values_are_the_values_of_distances_in_their_order",
+       check_values_are_the_values_of_distances_in_their_order},
       {"self_pair_limit_gives_the_limit_of_each_self_pair",
        self_pair_limit_gives_the_limit_of_each_self_pair},
       {"a_self_pair_with_its_own_clearance_keeps_it", a_self_pair_with_its_own_clearance_keeps_it},

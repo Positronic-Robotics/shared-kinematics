@@ -326,6 +326,17 @@ class Guard {
     return out;
   }
 
+  // The value of each check of distances() at q, in its order, with no gradient: each self-pair clearance, then each
+  // plane distance of each bounded part, then each clearance to another body.
+  std::vector<double> check_values(const Eigen::VectorXd& q, const std::vector<OtherBody>& others = {}) const {
+    model_.chain.check_joints(q);
+    Context ctx = context(others);
+    pose(ctx, q);
+    std::vector<double> out(check_count(ctx));
+    for (int k = 0; k < check_count(ctx); ++k) out[k] = evaluate(ctx, k, false).value;
+    return out;
+  }
+
   // The capsules of every body at q, in the rig frame.
   OtherBody capsules_at(const Eigen::VectorXd& q) const {
     model_.chain.check_joints(q);
