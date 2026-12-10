@@ -431,8 +431,8 @@ void check_values_are_the_values_of_distances_in_their_order() {
   }
 }
 
-// Each self pair of check_values and distances is the least clearance of its capsule pairs, the first of them on a
-// tie, with the gradient of that capsule pair.
+// Each self pair of check_values and distances is the least clearance of its capsule pairs, with the gradient of
+// that capsule pair.
 void a_self_pair_check_is_the_least_clearance_of_its_capsule_pairs() {
   const Guard guard(fr3::model(), fr3::box());
   const shared_kinematics::ArmModel& m = guard.model();
@@ -462,8 +462,11 @@ void a_self_pair_check_is_the_least_clearance_of_its_capsule_pairs() {
           gradient = ga - gb;
         }
       multiple += pair.a.size() * pair.b.size() > 1 ? 1 : 0;
-      check(values[k] == least && rows.pairs[k].clearance == least, "a self pair is not its least capsule pair");
-      check(rows.pairs[k].gradient == gradient, "a self pair has not the gradient of its least capsule pair");
+      // A build that fuses multiply and add rounds each copy of the same sum in its own way.
+      check(std::abs(values[k] - least) < 1e-12 && std::abs(rows.pairs[k].clearance - least) < 1e-12,
+            "a self pair is not its least capsule pair");
+      check((rows.pairs[k].gradient - gradient).cwiseAbs().maxCoeff() < 1e-12,
+            "a self pair has not the gradient of its least capsule pair");
     }
   }
   check(multiple > 0, "no self pair has more than one capsule pair");
