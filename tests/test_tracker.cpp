@@ -56,6 +56,12 @@ TrackParams yam_like(int joints) {
   return p;
 }
 
+TrackParams following(int joints) {
+  TrackParams p = yam_like(joints);
+  p.on_miss = OnMiss::kFollow;
+  return p;
+}
+
 Tracker tracker(const ArmModel& model, const std::vector<Plane>& planes = {}, TrackParams params = yam_like(0)) {
   if (params.max_speed.size() == 0) params = yam_like(model.chain.joint_count());
   return Tracker(Guard(model, planes), fr3::kFlange, Isometry3d::Identity(), std::move(params));
@@ -107,11 +113,11 @@ void check_caps(const std::vector<TrackStep>& steps, const std::string& what) {
 }
 
 // The reach-return case: a pose in reach for 2 s, a pose 0.95 m out for 3 s, then a pose in reach 0.8 rad of joint 1
-// away.
-void the_reach_return_case_ramps_reports_the_miss_and_keeps_the_posture() {
+// away. With on_miss follow, the arm follows the far pose to the edge of reach.
+void on_follow_the_reach_return_case_ramps_reports_the_miss_and_keeps_the_posture() {
   for (double lag : {1.0, 0.3}) {
     const ArmModel model = fr3::six_joint_model();
-    Tracker k = tracker(model);
+    Tracker k = tracker(model, {}, following(6));
     const VectorXd held = fr3::six_of(fr3::low());
     VectorXd back = held;
     back(0) += 0.8;
@@ -128,8 +134,8 @@ void the_reach_return_case_ramps_reports_the_miss_and_keeps_the_posture() {
   }
 }
 
-void a_seven_joint_arm_takes_the_reach_return_case_within_the_caps() {
-  Tracker k = tracker(fr3::model());
+void on_follow_a_seven_joint_arm_takes_the_reach_return_case_within_the_caps() {
+  Tracker k = tracker(fr3::model(), {}, following(7));
   const VectorXd held = fr3::low();
   VectorXd back = held;
   back(0) += 0.8;
@@ -141,10 +147,10 @@ void a_seven_joint_arm_takes_the_reach_return_case_within_the_caps() {
   check(steps.back().miss_m < 1e-6 && steps.back().miss_rad < 1e-6, "the miss does not fall on the return");
 }
 
-// A joint target past the joint range is a miss, and the move to it ramps like any other.
-void a_joint_target_past_the_range_ramps_and_is_a_miss() {
+// With on_miss follow, a joint target past the joint range is a miss, and the move to it ramps like any other.
+void on_follow_a_joint_target_past_the_range_ramps_and_is_a_miss() {
   const ArmModel model = fr3::six_joint_model();
-  Tracker k = tracker(model);
+  Tracker k = tracker(model, {}, following(6));
   const VectorXd held = fr3::six_of(fr3::low());
   VectorXd past = held, back = held;
   past(0) = model.chain.lower_limits()(0) - 0.3;
@@ -355,17 +361,11 @@ void another_body_holds_the_arm_and_the_miss_is_that_of_the_arm_alone() {
   check(first.miss_m == no_pole.miss_m && first.miss_rad == no_pole.miss_rad, "the miss counts the pole");
 }
 
-TrackParams holding(int joints) {
-  TrackParams p = yam_like(joints);
-  p.on_miss = OnMiss::kHold;
-  return p;
-}
-
-// With on_miss hold, the reach-return case holds the arm still out of reach, then ramps it back.
+// With on_miss hold, the default, the reach-return case holds the arm still out of reach, then ramps it back.
 void on_hold_the_reach_return_case_holds_still_out_of_reach_and_ramps_back() {
   for (double lag : {1.0, 0.3}) {
     const ArmModel model = fr3::six_joint_model();
-    Tracker k = tracker(model, {}, holding(6));
+    Tracker k = tracker(model);
     const VectorXd held = fr3::six_of(fr3::low());
     VectorXd back = held;
     back(0) += 0.8;
@@ -387,7 +387,7 @@ void on_hold_the_reach_return_case_holds_still_out_of_reach_and_ramps_back() {
 // With on_miss hold, a joint target past the joint range holds the arm, and the return ramps.
 void on_hold_a_joint_target_past_the_range_holds_the_arm() {
   const ArmModel model = fr3::six_joint_model();
-  Tracker k = tracker(model, {}, holding(6));
+  Tracker k = tracker(model);
   const VectorXd held = fr3::six_of(fr3::low());
   VectorXd past = held, back = held;
   past(0) = model.chain.lower_limits()(0) - 0.3;
@@ -403,7 +403,7 @@ void on_hold_a_joint_target_past_the_range_holds_the_arm() {
 // With on_miss hold, an arm on its way to a goal goes on to that goal and stops there when the target leaves reach.
 void on_hold_a_miss_while_moving_stops_at_the_last_goal() {
   const ArmModel model = fr3::six_joint_model();
-  Tracker k = tracker(model, {}, holding(6));
+  Tracker k = tracker(model);
   const VectorXd start = fr3::six_of(fr3::low());
   VectorXd turned = start;
   turned(0) += 0.4;
@@ -427,7 +427,7 @@ void on_hold_a_probe_stuck_at_a_joint_limit_does_not_hold_a_target_in_reach() {
   ArmModel model;
   model.chain = shared_kinematics::Chain({{"base", -1, Isometry3d::Identity(), -1, Vector3d::UnitZ()},
                                           {"arm", 0, Isometry3d::Identity(), 0, Vector3d::UnitZ(), -2.7, 2.7}});
-  Tracker k(Guard(model), 1, Isometry3d::Identity(), holding(1));
+  Tracker k(Guard(model), 1, Isometry3d::Identity(), yam_like(1));
   const auto turned = [](double angle) {
     Isometry3d t = Isometry3d::Identity();
     t.linear() = Eigen::AngleAxisd(angle, Vector3d::UnitZ()).toRotationMatrix();
@@ -442,10 +442,8 @@ void on_hold_a_probe_stuck_at_a_joint_limit_does_not_hold_a_target_in_reach() {
 // A target that only the push of the solve from a side misses is in reach: on_miss hold follows it as follow does.
 void on_hold_a_target_near_a_side_is_followed() {
   const ArmModel model = fr3::model();
-  TrackParams params = yam_like(7);
-  Tracker follow = tracker(model, fr3::box(), params);
-  params.on_miss = OnMiss::kHold;
-  Tracker hold = tracker(model, fr3::box(), params);
+  Tracker follow = tracker(model, fr3::box(), following(7));
+  Tracker hold = tracker(model, fr3::box());
   Isometry3d down = follow.solver().tool_pose(fr3::low());
   down.translation().z() -= 0.04;
   const auto followed = run(follow, fr3::low(), {{pose(down), 100}});
@@ -530,11 +528,12 @@ void each_input_with_no_meaning_is_refused() {
 
 int main() {
   const std::vector<std::pair<const char*, std::function<void()>>> tests = {
-      {"the_reach_return_case_ramps_reports_the_miss_and_keeps_the_posture",
-       the_reach_return_case_ramps_reports_the_miss_and_keeps_the_posture},
-      {"a_seven_joint_arm_takes_the_reach_return_case_within_the_caps",
-       a_seven_joint_arm_takes_the_reach_return_case_within_the_caps},
-      {"a_joint_target_past_the_range_ramps_and_is_a_miss", a_joint_target_past_the_range_ramps_and_is_a_miss},
+      {"on_follow_the_reach_return_case_ramps_reports_the_miss_and_keeps_the_posture",
+       on_follow_the_reach_return_case_ramps_reports_the_miss_and_keeps_the_posture},
+      {"on_follow_a_seven_joint_arm_takes_the_reach_return_case_within_the_caps",
+       on_follow_a_seven_joint_arm_takes_the_reach_return_case_within_the_caps},
+      {"on_follow_a_joint_target_past_the_range_ramps_and_is_a_miss",
+       on_follow_a_joint_target_past_the_range_ramps_and_is_a_miss},
       {"a_held_arm_keeps_the_joints_sent_within_the_standoff", a_held_arm_keeps_the_joints_sent_within_the_standoff},
       {"an_arm_moved_away_starts_at_rest_within_the_standoff", an_arm_moved_away_starts_at_rest_within_the_standoff},
       {"a_reset_starts_at_rest_and_a_first_step_starts_from_the_joints_read",
