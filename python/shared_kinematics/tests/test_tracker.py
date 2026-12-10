@@ -112,6 +112,21 @@ def test_a_pose_target_out_of_reach_is_followed_to_the_edge_and_back_in_the_same
     np.testing.assert_allclose(steps[-1].q, BACK, atol=1e-6)
 
 
+@pytest.mark.parametrize('lag', [1.0, 0.3])
+def test_on_hold_a_pose_target_out_of_reach_holds_the_arm_and_the_return_ramps(yam, lag):
+    tracker = _tracker(sk.guard(yam), _params(on_miss=sk.OnMiss.HOLD))
+    held, back = (sk.PoseTarget(tracker.solver.tool_pose(q)) for q in (HELD, BACK))
+    far_pose = held.pose.copy()
+    far_pose[:3, 3] += (0.6, 0.15, 0.03)
+    steps = _run(tracker, HELD, [(held, 50), (sk.PoseTarget(far_pose), 300), (back, 300)], lag)
+    _check_caps(steps)
+    for step in steps[50:350]:
+        np.testing.assert_allclose(step.q, HELD, atol=ROUNDING)
+        assert sk.Hold.REACH in step.held and step.miss_m == pytest.approx(np.linalg.norm((0.6, 0.15, 0.03)))
+    np.testing.assert_allclose(steps[-1].q, BACK, atol=1e-6)
+    assert steps[-1].held == []
+
+
 # Positronic-Robotics/internal#4194: the right arm, pushed by joint 1 against the side toward the other arm, returns
 # to a free target whose straight joint path dips into that side. With no slide, each tick stops at the side.
 TOUCHING = np.array([
@@ -173,6 +188,7 @@ def test_the_tracker_keeps_its_params_and_the_joints_sent(yam):
     params = _params(standoff=0.3)
     assert (params.standoff, params.slide_band, params.reach_tolerance) == (0.3, 0.02, 0.001)
     assert (params.reach.max_iterations, params.reach.rotation_weight) == (8, 0.1)
+    assert params.on_miss == sk.OnMiss.FOLLOW
     tracker = _tracker(sk.guard(yam), params)
     assert tracker.sent is None and tracker.params.standoff == 0.3
     tracker.reset(HELD)

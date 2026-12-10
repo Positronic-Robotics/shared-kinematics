@@ -121,6 +121,13 @@ arm. Nothing calls it yet.
   the target. A joint target past the joint range is a miss, as a pose out of reach is.
 - **Miss:** `miss_m` and `miss_rad` are the distance and the angle of the tool at the goal from the target, before the
   guard. `reach` holds when `sqrt(miss_m^2 + (rotation_weight * miss_rad)^2)` is above `reach_tolerance`.
+- **On a miss:** `on_miss` sets what the goal does while the target is out of reach. With `OnMiss::kFollow` (the
+  default) the goal is the closest goal that the solve finds, at the edge of reach. With `OnMiss::kHold` the goal
+  stays at the goal of the last tick, so the arm stops there and holds still. A pose target is out of reach when the
+  probe solve misses it too. The probe has no window, no damping and no push from a floor, so a far target, or a
+  target that only the push of a side misses, is in reach. It starts from the joints sent and from where it stopped
+  in the last tick, and keeps the nearer result, so it finds a far target in reach in a few ticks. A joint target is
+  out of reach when it is past the joint range. The miss of a held tick is that of the held goal.
 - **Slide:** each check of the guard (a side, a self pair, another body) less than `slide_band` above its floor at the
   joints sent or read adds a row `gradient . move >= -(distance above the floor)`. The move to the goal is the move
   nearest to the wanted move that keeps these rows. So an arm at a side slides along it, and does not stop at the
@@ -212,7 +219,8 @@ step = tracker.step(sk.PoseTarget(target), q_read, dt, others=[])  # -> TrackSte
 | `ReachSolver` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: ReachParams = ReachParams())`; `solve(target: ndarray[4, 4], q_ref) -> ReachResult`; `tool_pose(q) -> ndarray[4, 4]` |
 | `ReachResult` | `q`, `start` (the point of the joint box nearest `q_ref`), `miss_m: float`, `miss_rad: float` |
 | `Tracker` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: TrackParams)`; `reset(q_read)`; `step(target: PoseTarget \| JointTarget, q_read, dt: float, others: list[list[WorldCapsule]] = []) -> TrackStep`; `sent` (the joints sent last, or `None`). Two threads may share a tracker: their steps run in turn |
-| `TrackParams` | `max_speed`, `max_accel`: one entry per joint; `max_dt: float`; `standoff=0.4` (rad), `slide_band=0.02` (m), `reach_tolerance=0.001`, `reach=ReachParams(max_iterations=8, rotation_weight=0.1)` |
+| `TrackParams` | `max_speed`, `max_accel`: one entry per joint; `max_dt: float`; `standoff=0.4` (rad), `slide_band=0.02` (m), `reach_tolerance=0.001`, `reach=ReachParams(max_iterations=8, rotation_weight=0.1)`, `on_miss=OnMiss.FOLLOW` |
+| `OnMiss` | `FOLLOW` (the goal follows the target to the edge of reach), `HOLD` (the goal stays at the goal of the last tick) |
 | `PoseTarget`, `JointTarget` | `(pose: ndarray[4, 4])`: a tool pose in the arm base frame; `(q)`: the joints |
 | `TrackStep` | `q`, `dq`, `goal`, `miss_m: float`, `miss_rad: float`, `held: list[Hold]`, `sides: list[str]`, `others: list[int]` |
 | `Hold` | `REACH`, `JOINT_LIMIT`, `SIDE`, `SELF`, `OTHER`, `SPEED`, `ACCEL`, `STALL` |

@@ -63,9 +63,14 @@ void time_tracker(const std::string& arm, const shared_kinematics::ArmModel& mod
   const Isometry3d held = k.solver().tool_pose(home), returned = k.solver().tool_pose(back);
   Isometry3d far = held;
   far.translation().x() += 0.95;
-  report(arm + ", reach-return case", time_stream(k, home, 700, [&](Tracker& t, int i, const VectorXd& read) {
-           t.step(PoseTarget{i < 200 ? held : i < 500 ? far : returned}, read, kDt);
-         }));
+  const auto reach_return = [&](Tracker& t, int i, const VectorXd& read) {
+    t.step(PoseTarget{i < 200 ? held : i < 500 ? far : returned}, read, kDt);
+  };
+  report(arm + ", reach-return case", time_stream(k, home, 700, reach_return));
+  TrackParams holding = params;
+  holding.on_miss = shared_kinematics::OnMiss::kHold;
+  Tracker hold(Guard(model, box), fr3::kFlange, Isometry3d::Identity(), holding);
+  report(arm + ", reach-return case, on_miss hold", time_stream(hold, home, 700, reach_return));
   // A new random target every 0.1 s: a pose of joints about 0.5 rad away, moved up to 0.3 m, or joints 0.8 rad away.
   std::mt19937 rng(7);
   std::normal_distribution<double> g(0.0, 1.0);
