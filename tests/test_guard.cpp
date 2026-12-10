@@ -431,6 +431,44 @@ void check_values_are_the_values_of_distances_in_their_order() {
   }
 }
 
+// Each self pair of check_values and distances is the least clearance of its capsule pairs, the first of them on a
+// tie, with the gradient of that capsule pair.
+void a_self_pair_check_is_the_least_clearance_of_its_capsule_pairs() {
+  const Guard guard(fr3::model(), fr3::box());
+  const shared_kinematics::ArmModel& m = guard.model();
+  std::mt19937 rng(13);
+  int multiple = 0;
+  for (int i = 0; i < 300; ++i) {
+    const VectorXd q = fr3::random_q(rng);
+    const shared_kinematics::Frames f = m.chain.frames(q);
+    const std::vector<double> values = guard.check_values(q);
+    const shared_kinematics::Distances rows = guard.distances(q);
+    for (std::size_t k = 0; k < m.self.pairs.size(); ++k) {
+      const shared_kinematics::SelfPair& pair = m.self.pairs[k];
+      double least = std::numeric_limits<double>::infinity();
+      VectorXd gradient = VectorXd::Zero(7), ga, gb;
+      for (int a : pair.a)
+        for (int b : pair.b) {
+          const shared_kinematics::Capsule &ca = m.self.capsules[a], &cb = m.self.capsules[b];
+          const auto [pa, pb] = shared_kinematics::closest_points_of_segments(
+              f[ca.link] * ca.a, f[ca.link] * ca.b, f[cb.link] * cb.a, f[cb.link] * cb.b, pair.parallel);
+          const double distance = (pa - pb).norm();
+          const double clearance = distance - ca.radius - cb.radius;
+          if (!(clearance < least)) continue;
+          least = clearance;
+          const Vector3d n = distance > 1e-9 ? Vector3d((pa - pb) / distance) : Vector3d::Zero();
+          m.chain.point_speed_along(f, ca.link, pa, n, ga);
+          m.chain.point_speed_along(f, cb.link, pb, n, gb);
+          gradient = ga - gb;
+        }
+      multiple += pair.a.size() * pair.b.size() > 1 ? 1 : 0;
+      check(values[k] == least && rows.pairs[k].clearance == least, "a self pair is not its least capsule pair");
+      check(rows.pairs[k].gradient == gradient, "a self pair has not the gradient of its least capsule pair");
+    }
+  }
+  check(multiple > 0, "no self pair has more than one capsule pair");
+}
+
 // ---- Two arms ---------------------------------------------------------------------------------------------
 
 // Arm B faces arm A 1.4 m away and reaches 10 cm toward it. Arm A reaches 30 cm toward B.
@@ -933,6 +971,8 @@ int main() {
       {"a_large_finite_direction_gives_a_unit_normal_and_axis", a_large_finite_direction_gives_a_unit_normal_and_axis},
       {"check_values_are_the_values_of_distances_in_their_order",
        check_values_are_the_values_of_distances_in_their_order},
+      {"a_self_pair_check_is_the_least_clearance_of_its_capsule_pairs",
+       a_self_pair_check_is_the_least_clearance_of_its_capsule_pairs},
       {"self_pair_limit_gives_the_limit_of_each_self_pair",
        self_pair_limit_gives_the_limit_of_each_self_pair},
       {"a_self_pair_with_its_own_clearance_keeps_it", a_self_pair_with_its_own_clearance_keeps_it},
