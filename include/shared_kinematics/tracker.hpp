@@ -56,7 +56,7 @@ struct TrackParams {
   // A goal whose tool misses the target by more than this holds for reach, m of sqrt(dp^2 + (w dtheta)^2).
   double reach_tolerance = 0.001;
   ReachParams reach = tracker_reach_params();
-  OnMiss on_miss = OnMiss::kFollow;
+  OnMiss on_miss = OnMiss::kHold;
 };
 
 // A reason that keeps the joints sent from the target.
