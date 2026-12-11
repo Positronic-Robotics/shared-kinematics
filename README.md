@@ -191,7 +191,9 @@ turn.
 
 The Python module builds with `-ffp-contract=off`, and the check does each sum and product in scalar steps, with no
 Eigen product. So a CPU with fused multiply-add rounds each of them as a CPU with none, and an aarch64 wheel rounds as
-an x86-64 wheel does. The sine and the cosine of a joint come from the C library of each machine.
+an x86-64 wheel does. The sine and the cosine of a joint come from the C library of each machine. glibc on x86-64
+can give another last bit for them on a CPU with no fused multiply-add, so two machines can give steps that differ in
+the last bits.
 
 ## Python API
 
@@ -230,8 +232,13 @@ tracker = sk.Tracker(guard, tool_link, tool=np.eye(4), params=sk.TrackParams(max
 tracker.reset(q_read)  # at start, after a blocking move, after a fault
 step = tracker.step(sk.PoseTarget(target), q_read, dt, others=[])  # -> TrackStep; or sk.JointTarget(q)
 
-check = sk.ObstacleCheck(chain, [sk.LinkPoints(link, points, cover, clearance)], [sk.Obstacle(lower, upper)],
-                         base_pose=np.eye(4), params=sk.ObstacleCheckParams())
+check = sk.ObstacleCheck(
+    chain,
+    [sk.LinkPoints(link, points, cover, clearance)],
+    [sk.Obstacle(lower, upper)],
+    base_pose=np.eye(4),
+    params=sk.ObstacleCheckParams(),
+)
 step = check.clear_step(sent, measured, step, rate, low, high, within_farthest=True)  # -> ndarray
 gap = check.least_gap(q)  # -> float, inf with no obstacle
 ```
