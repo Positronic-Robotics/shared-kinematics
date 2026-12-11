@@ -177,6 +177,15 @@ void a_point_inside_an_obstacle_can_move_out() {
   check(c.least_gap(q + deeper) >= c.least_gap(q) - 1e-9, "a step goes deeper into the table");
 }
 
+void a_chain_with_no_joints_keeps_its_empty_step() {
+  const sk::Chain fixed({{"base", -1, Eigen::Isometry3d::Identity(), -1}, {"hand", 0, at(0, 0, 0), -1}});
+  sk::ObstacleCheck c(fixed, {{1, Eigen::Matrix3Xd(Vector3d(0, 0, -0.1)), VectorXd::Constant(1, 0.01), 0.01}},
+                      table_and_wall());
+  const VectorXd none(0);
+  check(c.least_gap(none) < 0, "the hand does not start in the table");
+  check(c.clear_step(none, none, none, kRate, none, none, true).size() == 0, "the step of no joints is not empty");
+}
+
 void each_input_with_no_meaning_is_refused() {
   const auto refuses = [](const std::function<void()>& f, const std::string& what) {
     try {
@@ -226,6 +235,7 @@ int main(int argc, char** argv) {
        each_step_keeps_the_approach_rate_and_enters_no_clearance},
       {"each_step_is_in_its_range", each_step_is_in_its_range},
       {"a_point_inside_an_obstacle_can_move_out", a_point_inside_an_obstacle_can_move_out},
+      {"a_chain_with_no_joints_keeps_its_empty_step", a_chain_with_no_joints_keeps_its_empty_step},
       {"each_input_with_no_meaning_is_refused", each_input_with_no_meaning_is_refused},
   };
   int failed = 0;

@@ -718,6 +718,7 @@ class ObstacleCheck {
 
   Eigen::VectorXd clear(const Eigen::VectorXd& sent, const Eigen::VectorXd& measured, Eigen::VectorXd step, double rate,
                         const Eigen::VectorXd& low, const Eigen::VectorXd& high, bool within_farthest) {
+    if (step.size() == 0) return step;  // a chain with no joints has no step to cut
     prepare(sent, measured);
     if (spheres_keep_clear(rate, step)) return step;
     // A step whose least approach of a link to an obstacle is no less than this keeps each pair of the two
