@@ -19,6 +19,33 @@
 #include "reference/positronic_franka_32.hpp"
 #include "shared_kinematics/shared_kinematics.hpp"
 
+// The glibc allocator. The wrappers below count each heap allocation of a thread, from operator new and from Eigen.
+extern "C" void* __libc_malloc(std::size_t);
+extern "C" void* __libc_calloc(std::size_t, std::size_t);
+extern "C" void* __libc_realloc(void*, std::size_t);
+extern "C" void* __libc_memalign(std::size_t, std::size_t);
+
+namespace {
+thread_local long heap_allocations = 0;
+}  // namespace
+
+extern "C" void* malloc(std::size_t size) noexcept {
+  ++heap_allocations;
+  return __libc_malloc(size);
+}
+extern "C" void* calloc(std::size_t count, std::size_t size) noexcept {
+  ++heap_allocations;
+  return __libc_calloc(count, size);
+}
+extern "C" void* realloc(void* p, std::size_t size) noexcept {
+  ++heap_allocations;
+  return __libc_realloc(p, size);
+}
+extern "C" void* aligned_alloc(std::size_t alignment, std::size_t size) noexcept {
+  ++heap_allocations;
+  return __libc_memalign(alignment, size);
+}
+
 namespace {
 
 using Eigen::Vector3d;
@@ -938,6 +965,111 @@ void speed_scale_lets_a_part_inside_the_clearance_of_another_body_move_back_out(
 
 }  // namespace
 
+// ---- Scratch calls -----------------------------------------------------------------------------------------
+
+// The guard of fr3::box() with side names too long for the small-string buffer, so a copy of a name allocates.
+Guard guard_with_long_side_names() {
+  std::vector<Plane> planes = fr3::box();
+  for (Plane& plane : planes) plane.name = "the " + plane.name + " side of the workspace box";
+  return Guard(fr3::model(), planes);
+}
+
+// The poses, steps and other bodies of the Scratch tests: arm B 1.1 m away, facing A, at random poses.
+struct ScratchCase {
+  positronic_franka::Vector7d q, dq;
+  std::vector<OtherBody> others;
+};
+
+std::vector<ScratchCase> scratch_cases(int count, int others) {
+  Eigen::Isometry3d b_pose = Eigen::Isometry3d::Identity();
+  b_pose.translation() = Vector3d(1.1, 0.1, 0);
+  b_pose.linear() = Eigen::AngleAxisd(M_PI, Vector3d::UnitZ()).toRotationMatrix();
+  const Guard b(fr3::model(b_pose));
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<double> u(-0.002, 0.002);
+  std::vector<ScratchCase> cases(count);
+  for (ScratchCase& c : cases) {
+    c.q = fr3::random_q(rng);
+    for (int j = 0; j < 7; ++j) c.dq(j) = u(rng);
+    for (int k = 0; k < others; ++k) c.others.push_back(b.capsules_at(fr3::random_q(rng)));
+  }
+  return cases;
+}
+
+// After a first call, each Scratch call with the same scratch, outputs and count of other bodies takes no heap memory:
+// with a fixed-size joint vector, with long side names, and with another body.
+void a_scratch_call_after_the_first_takes_no_heap_memory() {
+  const Guard guard = guard_with_long_side_names();
+  const shared_kinematics::Chain& chain = guard.model().chain;
+  for (int others : {0, 1}) {
+    const std::vector<ScratchCase> cases = scratch_cases(200, others);
+    Guard::Scratch scratch;
+    shared_kinematics::Distances rows;
+    std::vector<double> values;
+    shared_kinematics::Frames frames;
+    std::vector<std::pair<Vector3d, Vector3d>> motions;
+    const auto call = [&](const ScratchCase& c) {
+      guard.distances(c.q, scratch, rows, c.others);
+      guard.check_values(c.q, scratch, values, c.others);
+      guard.speed_scale(c.q, c.dq, 0.001, scratch, c.others);
+      for (int k = 0; k < static_cast<int>(guard.model().self.pairs.size()); ++k) guard.self_pair_limit(k);
+      chain.check_joints(c.q);
+      chain.frames(c.q, frames);
+      chain.link_motions(frames, c.dq, motions);
+    };
+    call(cases.front());
+    const long before = heap_allocations;
+    for (const ScratchCase& c : cases) call(c);
+    const long made = heap_allocations - before;
+    check(made == 0, std::to_string(cases.size()) + " rounds of Scratch calls with " + std::to_string(others) +
+                         " other bodies make " + std::to_string(made) + " heap allocations");
+  }
+}
+
+// A Scratch call gives each bit of its value call, with one scratch that passes between guards and other-body counts.
+void a_scratch_call_gives_the_bits_of_its_value_call() {
+  const Guard boxed = guard_with_long_side_names(), bare(fr3::model());
+  Guard::Scratch scratch;
+  shared_kinematics::Distances rows;
+  std::vector<double> values;
+  int round = 0;
+  for (int others : {1, 0, 2}) {
+    for (const ScratchCase& c : scratch_cases(100, others)) {
+      const Guard& guard = ++round % 3 == 0 ? bare : boxed;
+      const shared_kinematics::Distances expected = guard.distances(c.q, c.others);
+      guard.distances(c.q, scratch, rows, c.others);
+      check(rows.pairs.size() == expected.pairs.size() && rows.planes.size() == expected.planes.size() &&
+                rows.others.size() == expected.others.size(),
+            "distances gives other rows");
+      for (std::size_t k = 0; k < rows.pairs.size(); ++k)
+        check(rows.pairs[k].pair == expected.pairs[k].pair && rows.pairs[k].clearance == expected.pairs[k].clearance &&
+                  rows.pairs[k].gradient == expected.pairs[k].gradient,
+              "a pair row of distances differs");
+      for (std::size_t k = 0; k < rows.planes.size(); ++k)
+        check(rows.planes[k].side == expected.planes[k].side && rows.planes[k].body == expected.planes[k].body &&
+                  rows.planes[k].distance == expected.planes[k].distance &&
+                  rows.planes[k].floor == expected.planes[k].floor &&
+                  rows.planes[k].gradient == expected.planes[k].gradient,
+              "a plane row of distances differs");
+      for (std::size_t k = 0; k < rows.others.size(); ++k)
+        check(rows.others[k].other == expected.others[k].other && rows.others[k].body == expected.others[k].body &&
+                  rows.others[k].clearance == expected.others[k].clearance &&
+                  rows.others[k].gradient == expected.others[k].gradient,
+              "an other-body row of distances differs");
+      guard.check_values(c.q, scratch, values, c.others);
+      check(values == guard.check_values(c.q, c.others), "check_values differs");
+      const shared_kinematics::ScaleResult scale = guard.speed_scale(c.q, c.dq, 0.001, c.others);
+      const shared_kinematics::ScaleBound bound = guard.speed_scale(c.q, c.dq, 0.001, scratch, c.others);
+      const int planes = static_cast<int>(guard.planes().size());
+      const std::optional<std::string> slowest =
+          bound.slowest < 0         ? std::nullopt
+          : bound.slowest < planes ? std::optional<std::string>(guard.planes()[bound.slowest].name)
+                                   : shared_kinematics::kOtherPrefix + std::to_string(bound.slowest - planes);
+      check(bound.s == scale.s && slowest == scale.slowest, "speed_scale differs");
+    }
+  }
+}
+
 int main() {
   const std::vector<std::pair<const char*, std::function<void()>>> tests = {
       {"the_chain_frames_match_the_fr3_dh_frames_within_0_5_mm", the_chain_frames_match_the_fr3_dh_frames_within_0_5_mm},
@@ -996,6 +1128,8 @@ int main() {
        speed_scale_slows_a_part_that_approaches_another_body},
       {"speed_scale_stops_a_part_past_a_side_at_a_subnormal_scale",
        speed_scale_stops_a_part_past_a_side_at_a_subnormal_scale},
+      {"a_scratch_call_after_the_first_takes_no_heap_memory", a_scratch_call_after_the_first_takes_no_heap_memory},
+      {"a_scratch_call_gives_the_bits_of_its_value_call", a_scratch_call_gives_the_bits_of_its_value_call},
   };
   int failed = 0, skipped = 0;
   for (const auto& [name, test] : tests) {
