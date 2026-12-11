@@ -194,7 +194,7 @@ class Guard {
   // The clearance limit of self pair `pair`: gripper_clearance for a gripper pair, else the pair's own clearance,
   // else the clearance of the self-collision model. clip keeps the pair at this limit, or at its clearance at q_from
   // when that is lower.
-  // It takes no heap memory, so a control tick may call it.
+  // It takes no heap memory.
   double self_pair_limit(int pair) const {
     require::index(pair, static_cast<int>(model_.self.pairs.size()), "the self pair index");
     const SelfPair& p = model_.self.pairs[pair];
