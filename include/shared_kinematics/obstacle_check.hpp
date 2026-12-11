@@ -688,6 +688,34 @@ class ObstacleCheck {
     chosen_bounds_.push_back(bound);
   }
 
+  // The first index in [start, end) of the largest sign times values[i].
+  static std::size_t largest(const std::vector<double>& values, double sign, std::size_t start, std::size_t end) {
+    double best = -std::numeric_limits<double>::infinity();
+    std::size_t at = start;
+    for (std::size_t i = start; i < end; ++i)
+      if (sign * values[i] > best) best = sign * values[i], at = i;
+    return at;
+  }
+
+  // Of each link and obstacle that the step brings too near, chooses the nearest point and the point it breaks most.
+  void choose_broken(const std::vector<double>& bounds, const std::vector<double>& slack) {
+    picks_.clear();
+    const std::size_t n = pairs_.size();
+    for (std::size_t start = 0; start < n;) {
+      const int b = body_of_[pairs_[start].point], k = pairs_[start].box;
+      std::size_t end = start;
+      bool broken = false;
+      for (; end < n && body_of_[pairs_[end].point] == b && pairs_[end].box == k; ++end)
+        if (slack[end] < -1e-12) broken = true;
+      if (broken) {
+        picks_.push_back(largest(bounds, 1.0, start, end));
+        picks_.push_back(largest(slack, -1.0, start, end));
+      }
+      start = end;
+    }
+    for (std::size_t at : picks_) choose(pairs_[at], bounds[at]);
+  }
+
   Eigen::VectorXd clear(const Eigen::VectorXd& sent, const Eigen::VectorXd& measured, Eigen::VectorXd step, double rate,
                         const Eigen::VectorXd& low, const Eigen::VectorXd& high, bool within_farthest) {
     prepare(sent, measured);
@@ -719,27 +747,7 @@ class ObstacleCheck {
         // The linear bound of a pair that curves into its clearance grows by how far the point curves
         for (const auto& [q, extra] : entered_) choose(q, -rate * std::max(gap_[slot(q)], 0.0) + extra);
       } else {
-        // Of each link and obstacle that the step brings too near, the nearest point and the point it breaks most
-        picks_.clear();
-        for (std::size_t start = 0; start < n;) {
-          const int b = body_of_[pairs_[start].point], k = pairs_[start].box;
-          std::size_t end = start;
-          bool broken = false;
-          for (; end < n && body_of_[pairs_[end].point] == b && pairs_[end].box == k; ++end)
-            if (slack[end] < -1e-12) broken = true;
-          if (broken)
-            for (int kind = 0; kind < 2; ++kind) {
-              double best = -std::numeric_limits<double>::infinity();
-              std::size_t at = start;
-              for (std::size_t i = start; i < end; ++i) {
-                const double v = kind == 0 ? bounds[i] : -slack[i];
-                if (v > best) best = v, at = i;
-              }
-              picks_.push_back(at);
-            }
-          start = end;
-        }
-        for (std::size_t at : picks_) choose(pairs_[at], bounds[at]);
+        choose_broken(bounds, slack);
       }
       std::vector<std::size_t> order(codes_.size());
       std::iota(order.begin(), order.end(), 0);
@@ -758,17 +766,17 @@ class ObstacleCheck {
     // approach rate either
     const Eigen::VectorXd rest = Eigen::VectorXd::Zero(n_);
     const Eigen::VectorXd slowest = rest.cwiseMax(low).cwiseMin(high);
-    bool two = (slowest.array() != 0.0).any();
-    Eigen::VectorXd toward = two ? slowest : rest;
+    bool toward_slowest = (slowest.array() != 0.0).any();
+    Eigen::VectorXd toward = toward_slowest ? slowest : rest;
     double part = kept_part(rate, step, slowest);
     if (std::isnan(part) && std::isnan(kept_part(1.0, slowest, slowest))) {
-      two = false;
+      toward_slowest = false;
       toward = rest;
       part = kept_part(rate, step, rest);
     }
     step = toward + (step - toward) * (std::isnan(part) ? 0.0 : part);
     // A step that curves into a clearance halves toward the same steps, and toward rest where those curve in too
-    const bool use[2] = {(toward.array() != step.array()).any(), two && (rest.array() != step.array()).any()};
+    const bool use[2] = {(toward.array() != step.array()).any(), toward_slowest && (rest.array() != step.array()).any()};
     for (int t = 0; t < 2; ++t) {
       if (!use[t]) continue;
       const Eigen::VectorXd& to = t == 0 ? toward : rest;

@@ -1,7 +1,8 @@
 """Write data/yam_obstacle_cases.npz: the YAM model, points and obstacles of the positronic YAM driver, and calls of its
 obstacle check with the step that its numpy check gives for each. The tests of ObstacleCheck read it.
 
-Run it again when the YAM model, its points or the numpy check of positronic changes, then review and commit the file:
+The numpy check is `positronic/drivers/roboarm/tests/yam_obstacle_reference.py` of the positronic checkout. Run the
+tool again when the YAM model, its points or that check changes, then review and commit the file:
 
     uv run --project <positronic> --extra yam python tools/yam_obstacle_cases.py <positronic> <calls.npz>
 
@@ -13,11 +14,25 @@ Run it again when the YAM model, its points or the numpy check of positronic cha
 import argparse
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
 OUT = Path(__file__).resolve().parents[1] / 'data' / 'yam_obstacle_cases.npz'
 CHANGED, KEPT, EARLY, POSES = 400, 150, 50, 200  # calls of each kind, and poses of the least gap
+
+
+class Call(NamedTuple):
+    arm: int
+    sent: np.ndarray
+    measured: np.ndarray
+    step: np.ndarray
+    rate: float
+    low: np.ndarray
+    high: np.ndarray
+    within_farthest: bool
+    out: np.ndarray
+    early: bool  # the sphere limits alone keep the step
 
 
 def main() -> None:
@@ -29,7 +44,7 @@ def main() -> None:
     import mujoco as mj  # noqa: PLC0415
     import positronic.cfg.hardware.roboarm as roboarm_cfg  # noqa: PLC0415
     from positronic import geom  # noqa: PLC0415
-    from positronic.drivers.roboarm.obstacles import box_distances  # noqa: PLC0415
+    from positronic.drivers.roboarm.tests import yam_obstacle_reference as ref  # noqa: PLC0415
     from positronic.drivers.roboarm.yam import driver as yam  # noqa: PLC0415
     from positronic.drivers.roboarm.yam.kinematics import YamKinematics  # noqa: PLC0415
 
@@ -76,10 +91,10 @@ def main() -> None:
         arm._kin, arm._obstacles, arm._stream = kin, obstacles, Stream()
         arm._base_pose = geom.Transform3D(base)
         arm.__dict__['_joint_range'] = (r['lower'][0].copy(), r['upper'][0].copy())
-        arm._scene = yam._Scene(kin, obstacles, arm._base_pose)
         return arm
 
     arms = [arm_at(b) for b in bases]
+    scenes = [ref.Scene(kin, obstacles, arm._base_pose) for arm in arms]
     rng = np.random.default_rng(0)
     rows = []
     for i in range(len(r['sent'])):
@@ -92,14 +107,14 @@ def main() -> None:
         sent, step = r['sent'][i].copy(), r['step'][i].copy()
         rate = obstacles.approach_rate_per_s * (cap.elapsed if capped else since)
         low, high = arm._step_range(sent, step, cap)
-        gaps = yam._Gaps(arm._scene, sent, arm._measured_joints)
-        early = yam._Arm._spheres_keep_clear(gaps.least, rate, step)
-        out = arm._kept_clear(sent, step, cap)
-        rows.append((arms.index(arm), sent, arm._measured_joints, step, rate, low, high, not capped, out, early))
+        gaps = ref.Gaps(scenes[arms.index(arm)], sent, arm._measured_joints)
+        early = ref.spheres_keep_clear(gaps.least, rate, step)
+        out = ref.kept_clear(arm, sent, step, cap)
+        rows.append(Call(arms.index(arm), sent, arm._measured_joints, step, rate, low, high, not capped, out, early))
     kinds = {
-        'changed': [i for i, row in enumerate(rows) if np.any(row[8] != row[3])],
-        'kept': [i for i, row in enumerate(rows) if np.all(row[8] == row[3]) and not row[9]],
-        'early': [i for i, row in enumerate(rows) if row[9]],
+        'changed': [i for i, row in enumerate(rows) if np.any(row.out != row.step)],
+        'kept': [i for i, row in enumerate(rows) if np.all(row.out == row.step) and not row.early],
+        'early': [i for i, row in enumerate(rows) if row.early],
     }
     print({k: len(v) for k, v in kinds.items()})
     picked = np.sort(
@@ -109,25 +124,13 @@ def main() -> None:
             rng.choice(kinds['early'], EARLY, replace=False),
         ])
     )
-    calls = {
-        name: np.array([rows[i][f] for i in picked])
-        for f, name in enumerate(['arm', 'sent', 'measured', 'step', 'rate', 'low', 'high', 'within_farthest', 'out'])
-    }
+    calls = {name: np.array([getattr(rows[i], name) for i in picked]) for name in Call._fields if name != 'early'}
 
     # The least gap of each point at a pose, over every point and obstacle
     pose_rows = rng.choice(len(rows), POSES, replace=False)
-    pose_arm = np.array([rows[i][0] for i in pose_rows])
-    poses = np.array([rows[i][1] for i in pose_rows])
-    least = []
-    for a, q in zip(pose_arm, poses, strict=True):
-        scene = arms[a]._scene
-        frames = kin.clear_bodies(q)
-        rotations = scene.rotation @ frames.rotations
-        origins = frames.origins @ scene.rotation.T + scene.shift
-        body = np.repeat(np.arange(len(shapes)), np.diff(model['first']))
-        world = np.einsum('nij,nj->ni', rotations[body], model['points']) + origins[body]
-        distance = box_distances(world[:, None, :], model['lower'], model['upper'])[0]
-        least.append(float(np.min(distance - (model['cover'] + model['clearance'][body])[:, None])))
+    pose_arm = np.array([rows[i].arm for i in pose_rows])
+    poses = np.array([rows[i].sent for i in pose_rows])
+    least = [ref.least_gap(scenes[a], q) for a, q in zip(pose_arm, poses, strict=True)]
     base_pose = np.tile(np.eye(4), (len(bases), 1, 1))
     base_pose[:, :3, 3] = bases
     np.savez_compressed(

@@ -32,8 +32,6 @@ struct LockedObstacleCheck {
   std::mutex lock;
 };
 
-using PointRows = Eigen::Matrix<double, Eigen::Dynamic, 3, Eigen::RowMajor>;
-
 }  // namespace
 
 PYBIND11_MODULE(_core, m) {
@@ -388,6 +386,7 @@ PYBIND11_MODULE(_core, m) {
       .def("step", step(sk::JointTarget{}), py::arg("target"), py::arg("q_read"), py::arg("dt"),
            py::arg("others") = Others{}, py::call_guard<py::gil_scoped_release>());
 
+  using PointRows = Eigen::Matrix<double, Eigen::Dynamic, 3, Eigen::RowMajor>;
   py::class_<sk::LinkPoints>(m, "LinkPoints")
       .def(py::init([](int link, const PointRows& points, const Eigen::VectorXd& cover, double clearance) {
              return sk::LinkPoints{link, points.transpose(), cover, clearance};
