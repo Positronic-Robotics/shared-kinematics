@@ -83,10 +83,17 @@ struct ScaleResult {
   std::optional<std::string> slowest;  // the side, or "other:<index>", that set s; none when s is 1
 };
 
+// What set the factor of a speed_scale: side `index` of Guard::planes(), or other body `index`.
+struct Slowest {
+  enum class Kind { kSide, kOther };
+  Kind kind = Kind::kSide;
+  int index = 0;
+};
+
 // The speed_scale of a Guard::Scratch call. It names what set s by index, so it holds no string.
 struct ScaleBound {
   double s = 1.0;
-  int slowest = -1;  // the side in Guard::planes(), or planes().size() + k for other body k; -1 when s is 1
+  std::optional<Slowest> slowest;  // none when s is 1
 };
 
 struct PlaneDistance {
@@ -187,6 +194,7 @@ class Guard {
   // The clearance limit of self pair `pair`: gripper_clearance for a gripper pair, else the pair's own clearance,
   // else the clearance of the self-collision model. clip keeps the pair at this limit, or at its clearance at q_from
   // when that is lower.
+  // It takes no heap memory, so a control tick may call it.
   double self_pair_limit(int pair) const {
     require::index(pair, static_cast<int>(model_.self.pairs.size()), "the self pair index");
     const SelfPair& p = model_.self.pairs[pair];
@@ -253,12 +261,14 @@ class Guard {
     Scratch scratch;
     const ScaleBound bound = speed_scale(q, dq_step, dt, scratch, others);
     ScaleResult result{bound.s, std::nullopt};
-    const int planes = static_cast<int>(planes_.size());
-    if (bound.slowest >= planes)
-      result.slowest = kOtherPrefix + std::to_string(bound.slowest - planes);
-    else if (bound.slowest >= 0)
-      result.slowest = planes_[bound.slowest].name;
+    if (bound.slowest) result.slowest = name_of(*bound.slowest);
     return result;
+  }
+
+  // The name of `slowest` in a ScaleResult: the side, or kOtherPrefix and the index of the other body.
+  std::string name_of(const Slowest& slowest) const {
+    if (slowest.kind == Slowest::Kind::kOther) return kOtherPrefix + std::to_string(slowest.index);
+    return planes_.at(slowest.index).name;
   }
 
   // speed_scale in the storage of `scratch`.
@@ -278,7 +288,7 @@ class Guard {
       return Eigen::Vector3d((motion[link].first.cross(p) + motion[link].second) / dt);
     };
     // A ratio, not allowed >= s * approach: that product underflows to 0 at a subnormal s.
-    const auto limit = [&](double approach, double allowed, int slowest) {
+    const auto limit = [&](double approach, double allowed, const Slowest& slowest) {
       if (approach <= 0 || allowed / approach >= result.s) return;
       result.s = std::max(0.0, allowed / approach);
       result.slowest = slowest;
@@ -291,13 +301,13 @@ class Guard {
         for (const Eigen::Vector3d* end : {&ctx.body_seg[i].first, &ctx.body_seg[i].second}) {
           const double to_floor = n.dot(*end) + d - body.capsule.radius + allowance;
           const double approach = -n.dot(velocity(body.capsule.link, *end));
-          limit(approach, allowed_speed(body.role, allowance, to_floor), static_cast<int>(p));
+          limit(approach, allowed_speed(body.role, allowance, to_floor), {Slowest::Kind::kSide, static_cast<int>(p)});
         }
       }
     }
     const int first_other = static_cast<int>(model_.self.pairs.size() + planes_.size() * plane_bodies_.size());
     for (std::size_t k = 0; k < ctx.others.size(); ++k) {
-      const int other = static_cast<int>(planes_.size() + k);
+      const Slowest other{Slowest::Kind::kOther, static_cast<int>(k)};
       for (std::size_t i = 0; i < model_.bodies.size(); ++i) {
         const Body& body = model_.bodies[i];
         const auto& [a, b] = ctx.body_seg[i];

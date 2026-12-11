@@ -263,7 +263,8 @@ void distances(const JointsRef& q, Guard::Scratch& scratch, Distances& out,
                const std::vector<OtherBody>& others = {}) const;
 void check_values(const JointsRef& q, Guard::Scratch& scratch, std::vector<double>& out,
                   const std::vector<OtherBody>& others = {}) const;
-// ScaleBound: s, and slowest: the side in planes(), or planes().size() + k for other body k; -1 when s is 1.
+// ScaleBound: s, and slowest: a Slowest (kind kSide or kOther, and its index), none when s is 1. name_of(slowest)
+// gives the name that ScaleResult holds.
 ScaleBound speed_scale(const JointsRef& q, const JointsRef& dq_step, double dt, Guard::Scratch& scratch,
                        const std::vector<OtherBody>& others = {}) const;
 

@@ -1026,6 +1026,40 @@ void a_scratch_call_after_the_first_takes_no_heap_memory() {
   }
 }
 
+// Whether the rows of two distances calls are the same to the bit.
+bool same_rows(const shared_kinematics::Distances& a, const shared_kinematics::Distances& b) {
+  if (a.pairs.size() != b.pairs.size() || a.planes.size() != b.planes.size() || a.others.size() != b.others.size())
+    return false;
+  for (std::size_t k = 0; k < a.pairs.size(); ++k)
+    if (a.pairs[k].pair != b.pairs[k].pair || a.pairs[k].clearance != b.pairs[k].clearance ||
+        a.pairs[k].gradient != b.pairs[k].gradient)
+      return false;
+  for (std::size_t k = 0; k < a.planes.size(); ++k)
+    if (a.planes[k].side != b.planes[k].side || a.planes[k].body != b.planes[k].body ||
+        a.planes[k].distance != b.planes[k].distance || a.planes[k].floor != b.planes[k].floor ||
+        a.planes[k].gradient != b.planes[k].gradient)
+      return false;
+  for (std::size_t k = 0; k < a.others.size(); ++k)
+    if (a.others[k].other != b.others[k].other || a.others[k].body != b.others[k].body ||
+        a.others[k].clearance != b.others[k].clearance || a.others[k].gradient != b.others[k].gradient)
+      return false;
+  return true;
+}
+
+// Checks each Scratch call of `guard` at case `c` against its value call.
+void check_scratch_calls_at(const Guard& guard, const ScratchCase& c, Guard::Scratch& scratch,
+                            shared_kinematics::Distances& rows, std::vector<double>& values) {
+  guard.distances(c.q, scratch, rows, c.others);
+  check(same_rows(rows, guard.distances(c.q, c.others)), "distances differs");
+  guard.check_values(c.q, scratch, values, c.others);
+  check(values == guard.check_values(c.q, c.others), "check_values differs");
+  const shared_kinematics::ScaleResult scale = guard.speed_scale(c.q, c.dq, 0.001, c.others);
+  const shared_kinematics::ScaleBound bound = guard.speed_scale(c.q, c.dq, 0.001, scratch, c.others);
+  const std::optional<std::string> slowest =
+      bound.slowest ? std::optional<std::string>(guard.name_of(*bound.slowest)) : std::nullopt;
+  check(bound.s == scale.s && slowest == scale.slowest, "speed_scale differs");
+}
+
 // A Scratch call gives each bit of its value call, with one scratch that passes between guards and other-body counts.
 void a_scratch_call_gives_the_bits_of_its_value_call() {
   const Guard boxed = guard_with_long_side_names(), bare(fr3::model());
@@ -1033,41 +1067,9 @@ void a_scratch_call_gives_the_bits_of_its_value_call() {
   shared_kinematics::Distances rows;
   std::vector<double> values;
   int round = 0;
-  for (int others : {1, 0, 2}) {
-    for (const ScratchCase& c : scratch_cases(100, others)) {
-      const Guard& guard = ++round % 3 == 0 ? bare : boxed;
-      const shared_kinematics::Distances expected = guard.distances(c.q, c.others);
-      guard.distances(c.q, scratch, rows, c.others);
-      check(rows.pairs.size() == expected.pairs.size() && rows.planes.size() == expected.planes.size() &&
-                rows.others.size() == expected.others.size(),
-            "distances gives other rows");
-      for (std::size_t k = 0; k < rows.pairs.size(); ++k)
-        check(rows.pairs[k].pair == expected.pairs[k].pair && rows.pairs[k].clearance == expected.pairs[k].clearance &&
-                  rows.pairs[k].gradient == expected.pairs[k].gradient,
-              "a pair row of distances differs");
-      for (std::size_t k = 0; k < rows.planes.size(); ++k)
-        check(rows.planes[k].side == expected.planes[k].side && rows.planes[k].body == expected.planes[k].body &&
-                  rows.planes[k].distance == expected.planes[k].distance &&
-                  rows.planes[k].floor == expected.planes[k].floor &&
-                  rows.planes[k].gradient == expected.planes[k].gradient,
-              "a plane row of distances differs");
-      for (std::size_t k = 0; k < rows.others.size(); ++k)
-        check(rows.others[k].other == expected.others[k].other && rows.others[k].body == expected.others[k].body &&
-                  rows.others[k].clearance == expected.others[k].clearance &&
-                  rows.others[k].gradient == expected.others[k].gradient,
-              "an other-body row of distances differs");
-      guard.check_values(c.q, scratch, values, c.others);
-      check(values == guard.check_values(c.q, c.others), "check_values differs");
-      const shared_kinematics::ScaleResult scale = guard.speed_scale(c.q, c.dq, 0.001, c.others);
-      const shared_kinematics::ScaleBound bound = guard.speed_scale(c.q, c.dq, 0.001, scratch, c.others);
-      const int planes = static_cast<int>(guard.planes().size());
-      const std::optional<std::string> slowest =
-          bound.slowest < 0         ? std::nullopt
-          : bound.slowest < planes ? std::optional<std::string>(guard.planes()[bound.slowest].name)
-                                   : shared_kinematics::kOtherPrefix + std::to_string(bound.slowest - planes);
-      check(bound.s == scale.s && slowest == scale.slowest, "speed_scale differs");
-    }
-  }
+  for (int others : {1, 0, 2})
+    for (const ScratchCase& c : scratch_cases(100, others))
+      check_scratch_calls_at(++round % 3 == 0 ? bare : boxed, c, scratch, rows, values);
 }
 
 int main() {
