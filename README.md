@@ -158,6 +158,43 @@ restarts it, or the limiter brakes at the joint range.
 `TrackParams` in `include/shared_kinematics/tracker.hpp` holds each setting and its default. The tracker refuses a guard
 with a side whose name starts with `other:`, because `speed_scale` names another body with that prefix.
 
+### ObstacleCheck
+
+`ObstacleCheck::clear_step(sent, measured, step, rate, low, high, within_farthest)` gives the joint step nearest to
+`step` that keeps the points of an arm clear of fixed axis-aligned boxes (`Obstacle`). A driver calls it once per
+command.
+
+- **Points:** each link of the chain that keeps clear has points that stand for its mesh (`LinkPoints`). A point has
+  a cover: how far the mesh near it reaches from it. The gap of a point is its distance to an obstacle less its cover
+  and the clearance of its link. A clearance can be negative, so that a fingertip presses on a table.
+- **Two poses:** the check reads each gap at the joints sent and at the joints read, so an arm that sags below its
+  command keeps clear too.
+- **Rate:** to first order in the step, a point moves toward an obstacle no farther than `rate` times its gap.
+  `rate` is the approach rate times the time of the step. Along an obstacle, a point moves freely.
+- **Curve:** a joint step turns a point on an arc. The joints that the step reaches hold each point no deeper in its
+  clearance than at the start. A step that a pair curves into halves toward the slowest step, at most `halvings`
+  times, then the arm stops.
+- **Projection:** the step that breaks a pair bound goes to the nearest step that keeps the bounds of the points that
+  it breaks, `rounds` times. Then it shrinks toward the slowest step in `[low, high]`, or toward rest, until it keeps
+  every bound.
+- **Spheres:** a sphere around the points of each link gives a lower limit of the gaps of the link and of its
+  approach. A step that the spheres keep clear returns at once, bit for bit. Else the check finds the gap of a point
+  only for a link and an obstacle whose sphere can come near. The constructor refuses a `reach` lower than the
+  farthest that a sphere can be from a joint axis that turns it.
+- **Range:** `step` is in `[low, high]`, and so is each joint of the result. With `within_farthest`, no joint of the
+  result turns farther than the farthest joint of `step`.
+
+`least_gap(q)` gives the least gap of any point to any obstacle at joints `q`. `ObstacleCheckParams` in
+`include/shared_kinematics/obstacle_check.hpp` holds each setting and its default. One instance keeps its work arrays
+between calls, so in C++ one thread uses it at a time; in Python two threads may share it, and their calls run in
+turn.
+
+The Python module builds with `-ffp-contract=off`, and the check does each sum and product in scalar steps, with no
+Eigen product. So a CPU with fused multiply-add rounds each of them as a CPU with none, and an aarch64 wheel rounds as
+an x86-64 wheel does. The sine and the cosine of a joint come from the C library of each machine. glibc on x86-64
+can give another last bit for them on a CPU with no fused multiply-add, so two machines can give steps that differ in
+the last bits.
+
 ## Python API
 
 ```python
@@ -194,6 +231,16 @@ step = guard.clip(reach.start, reach.q)  # the caller clips the move
 tracker = sk.Tracker(guard, tool_link, tool=np.eye(4), params=sk.TrackParams(max_speed=v, max_accel=a, max_dt=0.01))
 tracker.reset(q_read)  # at start, after a blocking move, after a fault
 step = tracker.step(sk.PoseTarget(target), q_read, dt, others=[])  # -> TrackStep; or sk.JointTarget(q)
+
+check = sk.ObstacleCheck(
+    chain,
+    [sk.LinkPoints(link, points, cover, clearance)],
+    [sk.Obstacle(lower, upper)],
+    base_pose=np.eye(4),
+    params=sk.ObstacleCheckParams(),
+)
+step = check.clear_step(sent, measured, step, rate, low, high, within_farthest=True)  # -> ndarray
+gap = check.least_gap(q)  # -> float, inf with no obstacle
 ```
 
 | Name | Signature |
@@ -225,6 +272,10 @@ step = tracker.step(sk.PoseTarget(target), q_read, dt, others=[])  # -> TrackSte
 | `PoseTarget`, `JointTarget` | `(pose: ndarray[4, 4])`: a tool pose in the arm base frame; `(q)`: the joints |
 | `TrackStep` | `q`, `dq`, `goal`, `miss_m: float`, `miss_rad: float`, `held: list[Hold]`, `sides: list[str]`, `others: list[int]` |
 | `Hold` | `REACH`, `JOINT_LIMIT`, `SIDE`, `SELF`, `OTHER`, `SPEED`, `ACCEL`, `STALL` |
+| `ObstacleCheck` | `(chain: Chain, links: list[LinkPoints], obstacles: list[Obstacle], base_pose: ndarray[4, 4] = eye(4), params: ObstacleCheckParams = ObstacleCheckParams())`; `clear_step(sent, measured, step, rate: float, low, high, within_farthest: bool) -> ndarray`; `least_gap(q) -> float` |
+| `LinkPoints` | `(link: int, points: ndarray[n, 3], cover: ndarray[n], clearance: float)`: points in the link axes |
+| `Obstacle` | `(lower: (x, y, z), upper: (x, y, z))`: an axis-aligned box in the world frame |
+| `ObstacleCheckParams` | `rounding=1e-9` (m), `reach=1.0` (m), `rounds=3`, `halvings=4`, `passes=8` |
 | `ReachParams` | `window=0.5` (rad, can be infinite), `max_iterations=60`, `rotation_weight=1.0` (m per rad), `damping_singular_value=0.1`, `posture` (empty: no pull), `posture_pull=0.02`, `posture_weight=0.1`, `self_push_band=0.01`, `plane_push_band=0.01`, `push_weight=20.0` |
 
 Joint vectors are numpy arrays in the joint order of the arm table. Lengths are in metres, angles in radians.
@@ -267,6 +318,11 @@ void reset(const VectorXd& q_read);
 TrackStep step(const PoseTarget& target, const VectorXd& q_read, double dt, const std::vector<OtherBody>& others = {});
 TrackStep step(const JointTarget& target, const VectorXd& q_read, double dt, const std::vector<OtherBody>& others = {});
 // TrackStep: q, dq, goal, miss_m, miss_rad, held, sides, others
+
+shared_kinematics::ObstacleCheck check(chain, links, obstacles, T_world_base, ObstacleCheckParams{});
+VectorXd clear_step(const VectorXd& sent, const VectorXd& measured, const VectorXd& step, double rate,
+                    const VectorXd& low, const VectorXd& high, bool within_farthest);
+double least_gap(const VectorXd& q);
 ```
 
 The C++ side has no URDF parser. Python reads the URDF and builds the chain (`chain_from_urdf`).
@@ -337,6 +393,9 @@ g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/inclu
 ./test_tracker
 g++ -std=c++17 -O2 -DNDEBUG -I include -I tests -isystem /usr/include/eigen3 tests/bench_tracker.cpp -o bench_tracker
 ./bench_tracker
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_obstacle_check.cpp \
+  -o test_obstacle_check
+./test_obstacle_check
 ```
 
 ### Parity
@@ -353,6 +412,10 @@ compare the result of each step to it. After a change to the limiter, write the 
 g++ -std=c++17 -O2 -I include -I tests -isystem /usr/include/eigen3 tests/make_rate_cases.cpp -o make_rate_cases
 ./make_rate_cases tests/rate_cases.txt
 ```
+
+`data/yam_obstacle_cases.npz` holds the YAM model, points and obstacles of the positronic YAM driver, and recorded
+calls of its numpy obstacle check with the step of each. The Python test compares `ObstacleCheck.clear_step` to each
+step, to 1e-9 rad. `tools/yam_obstacle_cases.py` writes the file again from a positronic checkout.
 
 `tests/reference/positronic_franka_0_12_7_ik.hpp` is a copy of the live-command IK of positronic-franka 0.12.7.
 The C++ tests compare `ReachSolver`, with the clip, to it on a seeded FR3 corpus; `tests/test_reach.cpp` states the
