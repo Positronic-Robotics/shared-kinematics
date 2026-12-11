@@ -1026,6 +1026,52 @@ void a_scratch_call_after_the_first_takes_no_heap_memory() {
   }
 }
 
+// After a first call with each guard, a Scratch call takes no heap memory when a count of rows falls and rises again
+// to no more than before: the count of other bodies, or the count of plane rows when one scratch and one Distances
+// pass from a guard with sides to a guard with none and back.
+void a_scratch_call_takes_no_heap_memory_when_a_count_of_rows_falls_and_rises() {
+  const Guard boxed = guard_with_long_side_names(), bare(fr3::model());
+  struct Call {
+    const Guard* guard;
+    int others;
+  };
+  const std::vector<std::vector<Call>> orders = {
+      {{&boxed, 1}, {&boxed, 0}, {&boxed, 1}},
+      {{&boxed, 2}, {&boxed, 1}, {&boxed, 2}},
+      {{&boxed, 2}, {&boxed, 0}, {&boxed, 1}, {&boxed, 2}},
+      {{&boxed, 0}, {&bare, 0}, {&boxed, 0}, {&bare, 0}, {&boxed, 0}},
+      {{&boxed, 2}, {&bare, 0}, {&boxed, 1}, {&bare, 2}, {&boxed, 2}},
+  };
+  for (const std::vector<Call>& order : orders) {
+    const std::vector<ScratchCase> cases = scratch_cases(order.size(), 2);
+    Guard::Scratch scratch;
+    shared_kinematics::Distances rows;
+    std::vector<double> values;
+    const auto call = [&](const ScratchCase& c, const Call& at) {
+      const std::vector<OtherBody> some(c.others.begin(), c.others.begin() + at.others);  // made before the count
+      const long before = heap_allocations;
+      at.guard->distances(c.q, scratch, rows, some);
+      at.guard->check_values(c.q, scratch, values, some);
+      at.guard->speed_scale(c.q, c.dq, 0.001, scratch, some);
+      return heap_allocations - before;
+    };
+    for (const Guard* guard : {&boxed, &bare})
+      for (const Call& at : order)
+        if (at.guard == guard) {
+          call(cases.front(), at);
+          break;
+        }
+    std::string text;
+    long made = 0;
+    for (std::size_t n = 0; n < order.size(); ++n) {
+      made += call(cases[n], order[n]);
+      text += std::string(n ? " -> " : "") + (order[n].guard == &boxed ? "boxed " : "bare ") +
+              std::to_string(order[n].others);
+    }
+    check(made == 0, "Scratch calls with " + text + " other bodies make " + std::to_string(made) + " heap allocations");
+  }
+}
+
 // Whether the rows of two distances calls are the same to the bit.
 bool same_rows(const shared_kinematics::Distances& a, const shared_kinematics::Distances& b) {
   if (a.pairs.size() != b.pairs.size() || a.planes.size() != b.planes.size() || a.others.size() != b.others.size())
@@ -1131,6 +1177,8 @@ int main() {
       {"speed_scale_stops_a_part_past_a_side_at_a_subnormal_scale",
        speed_scale_stops_a_part_past_a_side_at_a_subnormal_scale},
       {"a_scratch_call_after_the_first_takes_no_heap_memory", a_scratch_call_after_the_first_takes_no_heap_memory},
+      {"a_scratch_call_takes_no_heap_memory_when_a_count_of_rows_falls_and_rises",
+       a_scratch_call_takes_no_heap_memory_when_a_count_of_rows_falls_and_rises},
       {"a_scratch_call_gives_the_bits_of_its_value_call", a_scratch_call_gives_the_bits_of_its_value_call},
   };
   int failed = 0, skipped = 0;

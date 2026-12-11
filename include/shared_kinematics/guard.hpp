@@ -306,7 +306,7 @@ class Guard {
       }
     }
     const int first_other = static_cast<int>(model_.self.pairs.size() + planes_.size() * plane_bodies_.size());
-    for (std::size_t k = 0; k < ctx.others.size(); ++k) {
+    for (std::size_t k = 0; k < ctx.other_count; ++k) {
       const Slowest other{Slowest::Kind::kOther, static_cast<int>(k)};
       for (std::size_t i = 0; i < model_.bodies.size(); ++i) {
         const Body& body = model_.bodies[i];
@@ -360,9 +360,9 @@ class Guard {
     pose(ctx, q);
     const int pairs = static_cast<int>(model_.self.pairs.size());
     const int in_planes = static_cast<int>(planes_.size() * plane_bodies_.size());
-    out.pairs.resize(pairs);
-    out.planes.resize(in_planes);
-    out.others.resize(check_count(ctx) - pairs - in_planes);
+    resize_keeping(out.pairs, pairs, scratch.spare_pairs_);
+    resize_keeping(out.planes, in_planes, scratch.spare_planes_);
+    resize_keeping(out.others, check_count(ctx) - pairs - in_planes, scratch.spare_others_);
     for (int k = 0; k < check_count(ctx); ++k) {
       const Location at = locate(ctx, k);
       if (at.kind == kSelf) {
@@ -441,7 +441,9 @@ class Guard {
   using Segment = std::pair<Eigen::Vector3d, Eigen::Vector3d>;
 
   struct Context {
+    // The first other_count hold the other bodies. The rest keep their storage for a later call.
     std::vector<std::vector<BaseCapsule>> others;
+    std::size_t other_count = 0;
     Frames f;
     std::vector<Segment> self_seg;
     std::vector<Segment> body_seg;
@@ -499,10 +501,28 @@ class Guard {
     return ctx;
   }
 
+  // Sets the size of `rows` to `count`, and keeps the heap storage of each row: a row past `count` moves to the top of
+  // `spare`, and a new row is the top row of `spare`. So each row comes back to its own index.
+  template <typename Row>
+  static void resize_keeping(std::vector<Row>& rows, std::size_t count, std::vector<Row>& spare) {
+    while (rows.size() > count) {
+      spare.push_back(std::move(rows.back()));
+      rows.pop_back();
+    }
+    while (rows.size() < count && !spare.empty()) {
+      rows.push_back(std::move(spare.back()));
+      spare.pop_back();
+    }
+    if (rows.size() == count) return;
+    rows.resize(count);
+    spare.reserve(count);  // room for every row, so that a later move to `spare` takes no heap memory
+  }
+
   // Fills ctx.others with `others` in the base frame.
   void context(Context& ctx, const std::vector<OtherBody>& others) const {
     const Eigen::Isometry3d rig_to_base = model_.base_pose.inverse();
-    ctx.others.resize(others.size());
+    if (ctx.others.size() < others.size()) ctx.others.resize(others.size());
+    ctx.other_count = others.size();
     for (std::size_t k = 0; k < others.size(); ++k) {
       std::vector<BaseCapsule>& capsules = ctx.others[k];
       capsules.clear();
@@ -519,7 +539,7 @@ class Guard {
 
   int check_count(const Context& ctx) const {
     return static_cast<int>(model_.self.pairs.size() + planes_.size() * plane_bodies_.size() +
-                            ctx.others.size() * model_.bodies.size());
+                            ctx.other_count * model_.bodies.size());
   }
 
   Location locate(const Context& ctx, int k) const {
@@ -531,7 +551,7 @@ class Guard {
     if (k < in_planes) return {kPlane, k / per_plane, plane_bodies_[k % per_plane]};
     k -= in_planes;
     const int per_other = static_cast<int>(model_.bodies.size());
-    if (k >= static_cast<int>(ctx.others.size()) * per_other) throw std::out_of_range("no such check");
+    if (k >= static_cast<int>(ctx.other_count) * per_other) throw std::out_of_range("no such check");
     return {kOther, k / per_other, k % per_other};
   }
 
@@ -690,12 +710,12 @@ class Guard {
   Near near_on_move(Context& ctx, const std::vector<double>& floors, const Eigen::VectorXd& from,
                     const Eigen::VectorXd& moved) const {
     Near near;
-    if (ctx.others.empty()) return near;
+    if (ctx.other_count == 0) return near;
     pose(ctx, from);
     const int first = static_cast<int>(model_.self.pairs.size() + planes_.size() * plane_bodies_.size());
     const int per_other = static_cast<int>(model_.bodies.size());
-    near.resize(ctx.others.size());
-    for (std::size_t k = 0; k < ctx.others.size(); ++k) {
+    near.resize(ctx.other_count);
+    for (std::size_t k = 0; k < ctx.other_count; ++k) {
       near[k].resize(model_.bodies.size());
       for (std::size_t i = 0; i < model_.bodies.size(); ++i) {
         const Segment& seg = ctx.body_seg[i];
@@ -718,7 +738,7 @@ class Guard {
     const Eigen::VectorXd moved = (to - from).cwiseAbs();
     double change_over_move = self_rate_.dot(moved);
     if (!planes_.empty()) change_over_move = std::max(change_over_move, plane_rate_.dot(moved));
-    if (!ctx.others.empty()) change_over_move = std::max(change_over_move, body_rate_.dot(moved));
+    if (ctx.other_count > 0) change_over_move = std::max(change_over_move, body_rate_.dot(moved));
     // A count past the int range is refused: fewer samples would let a check fall more than path_tolerance.
     const double needed = std::ceil(change_over_move / (2 * params_.path_tolerance));
     if (!(needed <= std::numeric_limits<int>::max()))
@@ -811,12 +831,18 @@ class Guard {
  public:
   // One Scratch serves one call at a time. It may pass between guards: a call sizes it to its guard. After the first
   // call with a guard, a call with that guard into the outputs of an earlier call takes no heap memory, unless it has
-  // more other bodies, or more capsules in one, than the calls before.
+  // more other bodies, or more capsules in one, than any call before. A count of rows that falls and rises again takes
+  // no heap memory: the scratch keeps the rows that distances() takes off its Distances. So give one scratch one
+  // Distances.
   class Scratch {
    private:
     friend class Guard;
     Context ctx_;
     std::vector<std::pair<Eigen::Vector3d, Eigen::Vector3d>> motion_;
+    // The rows that distances() took off its Distances, for a later call.
+    std::vector<PairDistance> spare_pairs_;
+    std::vector<PlaneDistance> spare_planes_;
+    std::vector<OtherDistance> spare_others_;
   };
 };
 
