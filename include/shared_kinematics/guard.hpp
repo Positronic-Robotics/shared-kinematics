@@ -332,8 +332,12 @@ class Guard {
     model_.chain.check_joints(q);
     Context ctx = context(others);
     pose(ctx, q);
-    std::vector<double> out(check_count(ctx));
-    for (int k = 0; k < check_count(ctx); ++k) out[k] = evaluate(ctx, k, false).value;
+    std::vector<double> out;
+    out.reserve(check_count(ctx));
+    for (const SelfPair& pair : model_.self.pairs) out.push_back(nearest_of(ctx, pair).clearance);
+    for (std::size_t p = 0; p < planes_.size(); ++p)
+      for (int i : plane_bodies_) out.push_back(plane_value(ctx, p, i));
+    for (int k = static_cast<int>(out.size()); k < check_count(ctx); ++k) out.push_back(evaluate(ctx, k, false).value);
     return out;
   }
 
@@ -467,6 +471,35 @@ class Guard {
     }
   }
 
+  // The closest capsules of a self pair at the pose in ctx: the first pair of capsules with the least clearance.
+  struct Nearest {
+    double clearance = std::numeric_limits<double>::infinity();
+    double distance = 0.0;
+    int a = -1, b = -1;
+    Eigen::Vector3d pa, pb;
+  };
+
+  Nearest nearest_of(const Context& ctx, const SelfPair& pair) const {
+    Nearest out;
+    for (int i : pair.a)
+      for (int j : pair.b) {
+        const auto [pa, pb] = closest_points_of_segments(ctx.self_seg[i].first, ctx.self_seg[i].second,
+                                                         ctx.self_seg[j].first, ctx.self_seg[j].second, pair.parallel);
+        const double distance = (pa - pb).norm();
+        const double clearance = distance - model_.self.capsules[i].radius - model_.self.capsules[j].radius;
+        if (!(clearance < out.clearance)) continue;
+        out = {clearance, distance, i, j, pa, pb};
+      }
+    return out;
+  }
+
+  // The distance of bounded body `body` to plane `plane` at the pose in ctx; past the side is negative.
+  double plane_value(const Context& ctx, std::size_t plane, int body) const {
+    const auto& [n, d] = base_planes_[plane];
+    const Segment& seg = ctx.body_seg[body];
+    return std::min(n.dot(seg.first), n.dot(seg.second)) + d - model_.bodies[body].capsule.radius;
+  }
+
   // The value of check k at the pose in ctx. With a finite `below` and no gradient, an other-body check may stop at
   // the first capsule below `below`. An other-body check reads only the capsules in `near`.
   Value evaluate(const Context& ctx, int k, bool with_gradient,
@@ -475,35 +508,29 @@ class Guard {
     Value v;
     if (with_gradient) v.gradient = Eigen::VectorXd::Zero(model_.chain.joint_count());
     if (at.kind == kSelf) {
+      const Nearest near_pair = nearest_of(ctx, model_.self.pairs[at.index]);
+      v.value = near_pair.clearance;
+      if (!with_gradient || near_pair.a < 0) return v;
+      // Crossed axes give no direction to push apart.
+      const Eigen::Vector3d& pa = near_pair.pa;
+      const Eigen::Vector3d& pb = near_pair.pb;
+      const Eigen::Vector3d n = near_pair.distance > 1e-9 ? Eigen::Vector3d((pa - pb) / near_pair.distance)
+                                                           : Eigen::Vector3d::Zero();
       Eigen::VectorXd ga, gb;
-      const SelfPair& pair = model_.self.pairs[at.index];
-      for (int i : pair.a)
-        for (int j : pair.b) {
-          const Capsule &ca = model_.self.capsules[i], &cb = model_.self.capsules[j];
-          const auto [pa, pb] =
-              closest_points_of_segments(ctx.self_seg[i].first, ctx.self_seg[i].second, ctx.self_seg[j].first,
-                                         ctx.self_seg[j].second, pair.parallel);
-          const double distance = (pa - pb).norm();
-          const double clearance = distance - ca.radius - cb.radius;
-          if (!(clearance < v.value)) continue;
-          v.value = clearance;
-          if (!with_gradient) continue;
-          // Crossed axes give no direction to push apart.
-          const Eigen::Vector3d n = distance > 1e-9 ? Eigen::Vector3d((pa - pb) / distance) : Eigen::Vector3d::Zero();
-          model_.chain.point_speed_along(ctx.f, ca.link, pa, n, ga);
-          model_.chain.point_speed_along(ctx.f, cb.link, pb, n, gb);
-          v.gradient = ga - gb;
-        }
+      model_.chain.point_speed_along(ctx.f, model_.self.capsules[near_pair.a].link, pa, n, ga);
+      model_.chain.point_speed_along(ctx.f, model_.self.capsules[near_pair.b].link, pb, n, gb);
+      v.gradient = ga - gb;
       return v;
     }
     const Body& body = model_.bodies[at.body];
     const Segment& seg = ctx.body_seg[at.body];
     if (at.kind == kPlane) {
-      const auto& [n, d] = base_planes_[at.index];
-      const double da = n.dot(seg.first), db = n.dot(seg.second);
-      v.value = std::min(da, db) + d - body.capsule.radius;
-      if (with_gradient)
-        model_.chain.point_speed_along(ctx.f, body.capsule.link, da <= db ? seg.first : seg.second, n, v.gradient);
+      v.value = plane_value(ctx, at.index, at.body);
+      if (with_gradient) {
+        const Eigen::Vector3d& n = base_planes_[at.index].first;
+        const Eigen::Vector3d& end = n.dot(seg.first) <= n.dot(seg.second) ? seg.first : seg.second;
+        model_.chain.point_speed_along(ctx.f, body.capsule.link, end, n, v.gradient);
+      }
       return v;
     }
     const Eigen::Vector3d center = 0.5 * (seg.first + seg.second);

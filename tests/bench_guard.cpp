@@ -1,4 +1,4 @@
-// Times clip and speed_scale on the FR3 model of tests/fr3_fixture.hpp, with a five-sided box and without one.
+// Times clip, speed_scale and check_values on the FR3 model of tests/fr3_fixture.hpp, with a five-sided box and without one.
 
 #include <algorithm>
 #include <chrono>
@@ -87,6 +87,8 @@ int main() {
   report("speed_scale, one tick, box of 5 sides", time_each(kCalls * 5, [&](int i) {
            boxed.speed_scale(tick_q[i], tick_dq[i], 0.001);
          }));
+  report("check_values, one pose, box of 5 sides",
+         time_each(kCalls * 5, [&](int i) { boxed.check_values(tick_q[i]); }));
 
   // A second arm 1.4 m away: its capsules now, and its committed move.
   Eigen::Isometry3d b_pose = Eigen::Isometry3d::Identity();
