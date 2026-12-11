@@ -127,6 +127,8 @@ struct Distances {
 class Guard {
  public:
   // The work storage of the calls that take a Scratch. The Guard keeps none, so one Guard serves many threads.
+  // After the first call with a guard, a call with that guard takes no heap memory. A Scratch that moves to a guard
+  // with another joint count takes heap memory again on that call.
   class Scratch;
 
   explicit Guard(ArmModel model, std::vector<Plane> planes = {}, GuardParams params = {})

@@ -256,7 +256,8 @@ OtherBody capsules_at(const VectorXd& q) const;
 double self_pair_limit(int pair) const;
 
 // distances, check_values and speed_scale in a Guard::Scratch and into outputs that the caller keeps. After the first
-// call with a guard, a call takes no heap memory. One Scratch serves one call at a time; the Guard keeps no work
+// call with a guard, a call with that guard takes no heap memory. A Scratch that moves to a guard with another joint
+// count takes heap memory again on that call. One Scratch serves one call at a time; the Guard keeps no work
 // storage, so one Guard serves many threads. JointsRef is Eigen::Ref<const VectorXd>: it reads a VectorXd, a
 // fixed-size vector or a map with no copy.
 void distances(const JointsRef& q, Guard::Scratch& scratch, Distances& out,
