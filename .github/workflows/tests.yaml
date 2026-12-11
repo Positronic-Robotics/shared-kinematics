@@ -76,6 +76,20 @@ jobs:
             -isystem /usr/include/eigen3 tests/test_tracker.cpp -o test_tracker_fma
           ./test_tracker_fma
 
+      - name: Run the obstacle check tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            tests/test_obstacle_check.cpp -o test_obstacle_check
+          ./test_obstacle_check
+
+      # The wheels build with -ffp-contract=off, so that a CPU with fused multiply-add gives the same bits as one with none.
+      - name: Check the bits of the obstacle check with fused multiply-add and no contraction
+        run: |
+          g++ -std=c++17 -O2 -march=x86-64-v3 -ffp-contract=off -Wall -Wextra -Werror -I include -I tests \
+            -isystem /usr/include/eigen3 tests/test_obstacle_check.cpp -o test_obstacle_check_fma
+          ./test_obstacle_check_fma
+          cmp <(./test_obstacle_check --steps) <(./test_obstacle_check_fma --steps)
+
       - name: Run the oracle tests and the named cases of the clip fuzz target
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \

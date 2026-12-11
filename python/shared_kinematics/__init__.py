@@ -1,4 +1,5 @@
-"""Arm models, the box and clearance checks, the rate limiter, the reach solver and the tracker that drivers share."""
+"""Arm models, the box, clearance and obstacle checks, the rate limiter, the reach solver and the tracker that drivers
+share."""
 
 from ._core import (
     ArmModel,
@@ -12,6 +13,10 @@ from ._core import (
     Hold,
     JointTarget,
     Link,
+    LinkPoints,
+    Obstacle,
+    ObstacleCheck,
+    ObstacleCheckParams,
     OnMiss,
     OtherDistance,
     PairDistance,
@@ -56,6 +61,10 @@ __all__ = [
     'Hold',
     'JointTarget',
     'Link',
+    'LinkPoints',
+    'Obstacle',
+    'ObstacleCheck',
+    'ObstacleCheckParams',
     'OnMiss',
     'OtherDistance',
     'PairDistance',

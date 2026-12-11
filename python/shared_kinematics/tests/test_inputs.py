@@ -15,6 +15,8 @@ from shared_kinematics import _core, box, tables
 
 # The fields whose sign has a meaning: a side offset, an allowance, a joint limit.
 SIGNED = {'d', 'pad_allowance', 'rigid_allowance', 'lower', 'upper'}
+# The fields of one type whose sign has a meaning: the clearance of the points of a fingertip that presses on a table.
+SIGNED_OF = {'LinkPoints': {'clearance'}}
 # An infinite joint limit is no limit on that side.
 NO_LIMIT = {'lower': -math.inf, 'upper': math.inf, 'window': math.inf}
 # The values that each int field or index refuses: a count below its least, an index outside its list.
@@ -29,6 +31,9 @@ INT_BAD = {
     'b': [[-1], [99]],
     'max_iterations': [0],
     'tool_link': [-1, 99],
+    'rounds': [-1],
+    'halvings': [-1],
+    'passes': [0],
 }
 # The properties that the core computes and no caller sets.
 DERIVED = {'joint_count', 'self_rate_bounds', 'plane_rate_bounds'}
@@ -49,6 +54,7 @@ Q = np.zeros(7)
 ONES = np.ones(2)
 CAPS = np.ones(7)
 ROOT = sk.Link('base', -1)
+ARM = sk.Chain([ROOT, sk.Link('arm', 0, np.eye(4), 0, np.array([0.0, 0.0, 1.0]))])
 
 
 def _models(fr3):
@@ -121,13 +127,25 @@ def _models(fr3):
         'Tracker': ({'guard': sk.Guard(fr3), 'tool_link': 1, 'params': track}, lambda t: t),
         'PoseTarget': ({'pose': np.eye(4)}, lambda t: sk.Tracker(sk.Guard(fr3), 1, params=track).step(t, Q, 0.01)),
         'JointTarget': ({'q': Q}, lambda t: sk.Tracker(sk.Guard(fr3), 1, params=track).step(t, Q, 0.01)),
+        'LinkPoints': (
+            {
+                'link': 1,
+                'points': np.array([[0.1, 0.0, 0.0], [0.2, 0.0, 0.0]]),
+                'cover': np.full(2, 0.01),
+                'clearance': 0.0,
+            },
+            lambda p: sk.ObstacleCheck(ARM, [p], []),
+        ),
+        'Obstacle': ({'lower': np.zeros(3), 'upper': np.ones(3)}, lambda o: sk.ObstacleCheck(ARM, [], [o])),
+        'ObstacleCheckParams': ({}, lambda p: sk.ObstacleCheck(ARM, [], [], params=p)),
+        'ObstacleCheck': ({'chain': ARM, 'links': [], 'obstacles': [], 'base_pose': np.eye(4)}, lambda c: c),
     }
 
 
-def _bad_values(name, value):
+def _bad_values(type_name, name, value):
     if isinstance(value, float):
         bad = [v for v in (math.nan, math.inf, -math.inf) if NO_LIMIT.get(name) != v]
-        return bad if name in SIGNED else [*bad, -0.01]
+        return bad if name in SIGNED or name in SIGNED_OF.get(type_name, ()) else [*bad, -0.01]
     if type(value) is int or (isinstance(value, list) and value and all(type(x) is int for x in value)):
         return INT_BAD[name]
     if isinstance(value, np.ndarray) and value.dtype == float:
@@ -161,7 +179,7 @@ def test_each_numeric_field_of_a_bound_type_refuses_a_value_with_no_meaning(fr3,
     default = cls(**kwargs)
     fields = [n for n in dir(cls) if isinstance(getattr(cls, n), property) and n not in DERIVED]
     for field in fields:
-        for bad in _bad_values(field, getattr(default, field)):
+        for bad in _bad_values(type_name, field, getattr(default, field)):
             with pytest.raises(ValueError):
                 use(cls(**{**kwargs, field: bad}))
 
