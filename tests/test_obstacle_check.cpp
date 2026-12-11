@@ -186,6 +186,19 @@ void a_chain_with_no_joints_keeps_its_empty_step() {
   check(c.clear_step(none, none, none, kRate, none, none, true).size() == 0, "the step of no joints is not empty");
 }
 
+void a_check_with_no_point_or_no_obstacle_keeps_each_step() {
+  VectorXd q(3), dq(3);
+  q << 1.2, 0.5, -0.25;  // the hand is in its clearance over the table
+  dq << 0.0, 0.02, 0.0;
+  const VectorXd range = VectorXd::Constant(3, kInf);
+  sk::ObstacleCheck no_point(arm(), {}, table_and_wall());
+  check(no_point.clear_step(q, q, dq, kRate, -range, range, true) == dq, "a check with no point cuts a step");
+  check(std::isinf(no_point.least_gap(q)), "a check with no point gives a gap");
+  sk::ObstacleCheck no_obstacle(arm(), points(), {});
+  check(no_obstacle.clear_step(q, q, dq, kRate, -range, range, true) == dq, "a check with no obstacle cuts a step");
+  check(std::isinf(no_obstacle.least_gap(q)), "a check with no obstacle gives a gap");
+}
+
 void each_input_with_no_meaning_is_refused() {
   const auto refuses = [](const std::function<void()>& f, const std::string& what) {
     try {
@@ -236,6 +249,7 @@ int main(int argc, char** argv) {
       {"each_step_is_in_its_range", each_step_is_in_its_range},
       {"a_point_inside_an_obstacle_can_move_out", a_point_inside_an_obstacle_can_move_out},
       {"a_chain_with_no_joints_keeps_its_empty_step", a_chain_with_no_joints_keeps_its_empty_step},
+      {"a_check_with_no_point_or_no_obstacle_keeps_each_step", a_check_with_no_point_or_no_obstacle_keeps_each_step},
       {"each_input_with_no_meaning_is_refused", each_input_with_no_meaning_is_refused},
   };
   int failed = 0;
