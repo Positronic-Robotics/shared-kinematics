@@ -220,9 +220,13 @@ PYBIND11_MODULE(_core, m) {
       .def("self_pair_limit", &sk::Guard::self_pair_limit, py::arg("pair"))
       .def("clip", &sk::Guard::clip, py::arg("q_from"), py::arg("q_to"), py::arg("others") = Others{},
            py::call_guard<py::gil_scoped_release>())
-      .def("speed_scale", &sk::Guard::speed_scale, py::arg("q"), py::arg("dq_step"), py::arg("dt"),
+      .def("speed_scale",
+           py::overload_cast<const Eigen::VectorXd&, const Eigen::VectorXd&, double, const Others&>(
+               &sk::Guard::speed_scale, py::const_),
+           py::arg("q"), py::arg("dq_step"), py::arg("dt"),
            py::arg("others") = Others{}, py::call_guard<py::gil_scoped_release>())
-      .def("distances", &sk::Guard::distances, py::arg("q"), py::arg("others") = Others{})
+      .def("distances", py::overload_cast<const Eigen::VectorXd&, const Others&>(&sk::Guard::distances, py::const_),
+           py::arg("q"), py::arg("others") = Others{})
       .def("capsules_at", &sk::Guard::capsules_at, py::arg("q"))
       .def("swept_capsules", &sk::Guard::swept_capsules, py::arg("q_from"), py::arg("q_to"));
 

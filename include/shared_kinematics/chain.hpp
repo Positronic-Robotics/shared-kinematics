@@ -28,6 +28,9 @@ struct Link {
 // Base-frame transforms of all links, in link order.
 using Frames = std::vector<Eigen::Isometry3d>;
 
+// A joint vector, read in place: an Eigen::VectorXd, a fixed-size vector or a map, with no copy.
+using JointsRef = Eigen::Ref<const Eigen::VectorXd>;
+
 // A tree of links with revolute joints. Link 0 is the root and its frame is the base frame.
 // The links come in an order where each parent comes before its children.
 class Chain {
@@ -83,14 +86,15 @@ class Chain {
   // The link that joint `j` turns.
   int joint_link(int j) const { return joint_link_.at(j); }
 
-  void check_joints(const Eigen::VectorXd& q) const {
+  void check_joints(const JointsRef& q) const {
     if (q.size() != joint_count())
       throw std::invalid_argument("expected " + std::to_string(joint_count()) + " joints, got " +
                                   std::to_string(q.size()));
     require::finite(q, "the joints");
   }
 
-  void frames(const Eigen::VectorXd& q, Frames& f) const {
+  // Fills f. A call with f of the size of an earlier call takes no heap memory.
+  void frames(const JointsRef& q, Frames& f) const {
     f.resize(links_.size());
     for (std::size_t i = 0; i < links_.size(); ++i) {
       const Link& link = links_[i];
@@ -99,7 +103,7 @@ class Chain {
     }
   }
 
-  Frames frames(const Eigen::VectorXd& q) const {
+  Frames frames(const JointsRef& q) const {
     Frames f;
     frames(q, f);
     return f;
@@ -117,7 +121,7 @@ class Chain {
   }
 
   // The base-frame velocity of a point fixed to `link` when the joints move by `dq`.
-  Eigen::Vector3d point_velocity(const Frames& f, int link, const Eigen::Vector3d& p, const Eigen::VectorXd& dq) const {
+  Eigen::Vector3d point_velocity(const Frames& f, int link, const Eigen::Vector3d& p, const JointsRef& dq) const {
     Eigen::Vector3d v = Eigen::Vector3d::Zero();
     for (int j : moving_[link]) {
       const Eigen::Isometry3d& frame = f[joint_link_[j]];
@@ -127,8 +131,9 @@ class Chain {
     return v;
   }
 
-  // For each link, (w, c): a point p fixed to the link moves by w x p + c when the joints move by `dq`.
-  void link_motions(const Frames& f, const Eigen::VectorXd& dq,
+  // For each link, (w, c): a point p fixed to the link moves by w x p + c when the joints move by `dq`. Fills out as
+  // frames() fills f.
+  void link_motions(const Frames& f, const JointsRef& dq,
                     std::vector<std::pair<Eigen::Vector3d, Eigen::Vector3d>>& out) const {
     out.resize(links_.size());
     for (std::size_t i = 0; i < links_.size(); ++i) {

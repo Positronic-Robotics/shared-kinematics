@@ -306,6 +306,20 @@ OtherBody swept_capsules(const VectorXd& q_from, const VectorXd& q_to) const;
 OtherBody capsules_at(const VectorXd& q) const;
 double self_pair_limit(int pair) const;
 
+// distances, check_values and speed_scale in a Guard::Scratch and into outputs that the caller keeps. After the first
+// call with a guard, a call with that guard takes no heap memory. A Scratch that moves to a guard with another joint
+// count takes heap memory again on that call. One Scratch serves one call at a time; the Guard keeps no work
+// storage, so one Guard serves many threads. JointsRef is Eigen::Ref<const VectorXd>: it reads a VectorXd, a
+// fixed-size vector or a map with no copy.
+void distances(const JointsRef& q, Guard::Scratch& scratch, Distances& out,
+               const std::vector<OtherBody>& others = {}) const;
+void check_values(const JointsRef& q, Guard::Scratch& scratch, std::vector<double>& out,
+                  const std::vector<OtherBody>& others = {}) const;
+// ScaleBound: s, and slowest: a Slowest (kind kSide or kOther, and its index), none when s is 1. name_of(slowest)
+// gives the name that ScaleResult holds.
+ScaleBound speed_scale(const JointsRef& q, const JointsRef& dq_step, double dt, Guard::Scratch& scratch,
+                       const std::vector<OtherBody>& others = {}) const;
+
 shared_kinematics::RateLimiter limiter(RateLimits{max_speed, max_accel, lower, upper, max_dt});
 RateStep step(const VectorXd& q, const VectorXd& dq, const VectorXd& goal, double dt) const;
 

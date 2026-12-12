@@ -83,6 +83,19 @@ struct ScaleResult {
   std::optional<std::string> slowest;  // the side, or "other:<index>", that set s; none when s is 1
 };
 
+// What set the factor of a speed_scale: side `index` of Guard::planes(), or other body `index`.
+struct Slowest {
+  enum class Kind { kSide, kOther };
+  Kind kind = Kind::kSide;
+  int index = 0;
+};
+
+// The speed_scale of a Guard::Scratch call. It names what set s by index, so it holds no string.
+struct ScaleBound {
+  double s = 1.0;
+  std::optional<Slowest> slowest;  // none when s is 1
+};
+
 struct PlaneDistance {
   std::string side;
   std::string body;
@@ -113,6 +126,11 @@ struct Distances {
 // The box and clearance guard of one arm.
 class Guard {
  public:
+  // The work storage of the calls that take a Scratch. The Guard keeps none, so one Guard serves many threads.
+  // After the first call with a guard, a call with that guard takes no heap memory. A Scratch that moves to a guard
+  // with another joint count takes heap memory again on that call.
+  class Scratch;
+
   explicit Guard(ArmModel model, std::vector<Plane> planes = {}, GuardParams params = {})
       : model_(std::move(model)), planes_(std::move(planes)), params_(params) {
     model_.validate();
@@ -178,6 +196,7 @@ class Guard {
   // The clearance limit of self pair `pair`: gripper_clearance for a gripper pair, else the pair's own clearance,
   // else the clearance of the self-collision model. clip keeps the pair at this limit, or at its clearance at q_from
   // when that is lower.
+  // It takes no heap memory.
   double self_pair_limit(int pair) const {
     require::index(pair, static_cast<int>(model_.self.pairs.size()), "the self pair index");
     const SelfPair& p = model_.self.pairs[pair];
@@ -200,7 +219,8 @@ class Guard {
     const Eigen::VectorXd target = q_to.cwiseMax(lowest).cwiseMin(highest);
     for (int j = 0; j < target.size(); ++j)
       if (target(j) != q_to(j)) result.joint_limit.push_back(j);
-    Context ctx = context(others);
+    Context ctx;
+    context(ctx, others);
     result.q = target;
     if (check_count(ctx) == 0) return result;
     const std::vector<double> floors = floors_at(ctx, q_from);
@@ -216,7 +236,11 @@ class Guard {
     if (!slide) return result;
     pose(ctx, stop);
     Eigen::MatrixXd g(binding.size(), q_from.size());
-    for (std::size_t r = 0; r < binding.size(); ++r) g.row(r) = evaluate(ctx, binding[r], true).gradient.transpose();
+    Eigen::VectorXd gradient;
+    for (std::size_t r = 0; r < binding.size(); ++r) {
+      evaluate(ctx, binding[r], &gradient);
+      g.row(r) = gradient.transpose();
+    }
     const Eigen::VectorXd rest = project_onto_cone(target - stop, g);
     if (rest.norm() < 1e-12) return result;
     const Eigen::VectorXd end = (stop + rest).cwiseMax(lowest).cwiseMin(highest);
@@ -236,23 +260,40 @@ class Guard {
   // uses: other_clearance, or the least clearance of the part to that body when that is less.
   ScaleResult speed_scale(const Eigen::VectorXd& q, const Eigen::VectorXd& dq_step, double dt,
                           const std::vector<OtherBody>& others = {}) const {
+    Scratch scratch;
+    const ScaleBound bound = speed_scale(q, dq_step, dt, scratch, others);
+    ScaleResult result{bound.s, std::nullopt};
+    if (bound.slowest) result.slowest = name_of(*bound.slowest);
+    return result;
+  }
+
+  // The name of `slowest` in a ScaleResult: the side, or kOtherPrefix and the index of the other body.
+  std::string name_of(const Slowest& slowest) const {
+    if (slowest.kind == Slowest::Kind::kOther) return kOtherPrefix + std::to_string(slowest.index);
+    return planes_.at(slowest.index).name;
+  }
+
+  // speed_scale in the storage of `scratch`.
+  ScaleBound speed_scale(const JointsRef& q, const JointsRef& dq_step, double dt, Scratch& scratch,
+                         const std::vector<OtherBody>& others = {}) const {
     model_.chain.check_joints(q);
     model_.chain.check_joints(dq_step);
     require::positive(dt, "dt");
-    ScaleResult result;
+    ScaleBound result;
     if (planes_.empty() && others.empty()) return result;
-    Context ctx = context(others);
+    Context& ctx = sized(scratch);
+    context(ctx, others);
     pose(ctx, q, false);
-    std::vector<std::pair<Eigen::Vector3d, Eigen::Vector3d>> motion;
+    auto& motion = scratch.motion_;
     model_.chain.link_motions(ctx.f, dq_step, motion);
     const auto velocity = [&](int link, const Eigen::Vector3d& p) {
       return Eigen::Vector3d((motion[link].first.cross(p) + motion[link].second) / dt);
     };
     // A ratio, not allowed >= s * approach: that product underflows to 0 at a subnormal s.
-    const auto limit = [&](double approach, double allowed, const std::string& name) {
+    const auto limit = [&](double approach, double allowed, const Slowest& slowest) {
       if (approach <= 0 || allowed / approach >= result.s) return;
       result.s = std::max(0.0, allowed / approach);
-      result.slowest = name;
+      result.slowest = slowest;
     };
     for (std::size_t p = 0; p < planes_.size(); ++p) {
       const auto& [n, d] = base_planes_[p];
@@ -262,13 +303,13 @@ class Guard {
         for (const Eigen::Vector3d* end : {&ctx.body_seg[i].first, &ctx.body_seg[i].second}) {
           const double to_floor = n.dot(*end) + d - body.capsule.radius + allowance;
           const double approach = -n.dot(velocity(body.capsule.link, *end));
-          limit(approach, allowed_speed(body.role, allowance, to_floor), planes_[p].name);
+          limit(approach, allowed_speed(body.role, allowance, to_floor), {Slowest::Kind::kSide, static_cast<int>(p)});
         }
       }
     }
     const int first_other = static_cast<int>(model_.self.pairs.size() + planes_.size() * plane_bodies_.size());
-    for (std::size_t k = 0; k < ctx.others.size(); ++k) {
-      const std::string name = kOtherPrefix + std::to_string(k);
+    for (std::size_t k = 0; k < ctx.other_count; ++k) {
+      const Slowest other{Slowest::Kind::kOther, static_cast<int>(k)};
       for (std::size_t i = 0; i < model_.bodies.size(); ++i) {
         const Body& body = model_.bodies[i];
         const auto& [a, b] = ctx.body_seg[i];
@@ -281,7 +322,7 @@ class Guard {
           if (least > 0 && params_.approach_gain * least >= result.s * fastest) continue;
           if (!floor) {
             const int check = first_other + static_cast<int>(k * model_.bodies.size() + i);
-            floor = std::min(params_.other_clearance, evaluate(ctx, check, false).value);
+            floor = std::min(params_.other_clearance, evaluate(ctx, check, nullptr));
           }
           // On parallel axes the closest points form an interval, so its possible ends are held too: the ends
           // of the part and the points of the part nearest to the ends of the other capsule.
@@ -295,7 +336,7 @@ class Guard {
             if (distance < 1e-12) continue;  // the axes meet here: no move brings this point nearer
             const Eigen::Vector3d away = (p - o) / distance;
             const double approach = -away.dot(velocity(body.capsule.link, p));
-            limit(approach, params_.approach_gain * std::max(0.0, to_floor), name);
+            limit(approach, params_.approach_gain * std::max(0.0, to_floor), other);
           }
         }
       }
@@ -306,39 +347,68 @@ class Guard {
   // Each plane distance of each bounded part, each self-pair clearance, and each clearance to another body, with
   // its gradient in the joints.
   Distances distances(const Eigen::VectorXd& q, const std::vector<OtherBody>& others = {}) const {
-    model_.chain.check_joints(q);
-    Context ctx = context(others);
-    pose(ctx, q);
+    Scratch scratch;
     Distances out;
+    distances(q, scratch, out, others);
+    return out;
+  }
+
+  // distances into `out`, in the storage of `scratch`.
+  void distances(const JointsRef& q, Scratch& scratch, Distances& out,
+                 const std::vector<OtherBody>& others = {}) const {
+    model_.chain.check_joints(q);
+    Context& ctx = sized(scratch);
+    context(ctx, others);
+    pose(ctx, q);
+    const int pairs = static_cast<int>(model_.self.pairs.size());
+    const int in_planes = static_cast<int>(planes_.size() * plane_bodies_.size());
+    resize_keeping(out.pairs, pairs, scratch.spare_pairs_);
+    resize_keeping(out.planes, in_planes, scratch.spare_planes_);
+    resize_keeping(out.others, check_count(ctx) - pairs - in_planes, scratch.spare_others_);
     for (int k = 0; k < check_count(ctx); ++k) {
-      const Value v = evaluate(ctx, k, true);
       const Location at = locate(ctx, k);
       if (at.kind == kSelf) {
-        out.pairs.push_back({model_.self.pairs[at.index].name, v.value, v.gradient});
+        PairDistance& row = out.pairs[k];
+        row.pair = model_.self.pairs[at.index].name;
+        row.clearance = evaluate(ctx, k, &row.gradient);
       } else if (at.kind == kPlane) {
         const Body& b = model_.bodies[at.body];
-        out.planes.push_back(
-            {planes_[at.index].name, b.capsule.name, v.value, -allowance_of(planes_[at.index], b.role), v.gradient});
+        PlaneDistance& row = out.planes[k - pairs];
+        row.side = planes_[at.index].name;
+        row.body = b.capsule.name;
+        row.distance = evaluate(ctx, k, &row.gradient);
+        row.floor = -allowance_of(planes_[at.index], b.role);
       } else {
-        out.others.push_back({at.index, model_.bodies[at.body].capsule.name, v.value, v.gradient});
+        OtherDistance& row = out.others[k - pairs - in_planes];
+        row.other = at.index;
+        row.body = model_.bodies[at.body].capsule.name;
+        row.clearance = evaluate(ctx, k, &row.gradient);
       }
     }
-    return out;
   }
 
   // The value of each check of distances() at q, in its order, with no gradient: each self-pair clearance, then each
   // plane distance of each bounded part, then each clearance to another body.
   std::vector<double> check_values(const Eigen::VectorXd& q, const std::vector<OtherBody>& others = {}) const {
-    model_.chain.check_joints(q);
-    Context ctx = context(others);
-    pose(ctx, q);
+    Scratch scratch;
     std::vector<double> out;
+    check_values(q, scratch, out, others);
+    return out;
+  }
+
+  // check_values into `out`, in the storage of `scratch`.
+  void check_values(const JointsRef& q, Scratch& scratch, std::vector<double>& out,
+                    const std::vector<OtherBody>& others = {}) const {
+    model_.chain.check_joints(q);
+    Context& ctx = sized(scratch);
+    context(ctx, others);
+    pose(ctx, q);
+    out.clear();
     out.reserve(check_count(ctx));
     for (const SelfPair& pair : model_.self.pairs) out.push_back(nearest_of(ctx, pair).clearance);
     for (std::size_t p = 0; p < planes_.size(); ++p)
       for (int i : plane_bodies_) out.push_back(plane_value(ctx, p, i));
-    for (int k = static_cast<int>(out.size()); k < check_count(ctx); ++k) out.push_back(evaluate(ctx, k, false).value);
-    return out;
+    for (int k = static_cast<int>(out.size()); k < check_count(ctx); ++k) out.push_back(evaluate(ctx, k, nullptr));
   }
 
   // The capsules of every body at q, in the rig frame.
@@ -373,20 +443,18 @@ class Guard {
   using Segment = std::pair<Eigen::Vector3d, Eigen::Vector3d>;
 
   struct Context {
+    // The first other_count hold the other bodies. The rest keep their storage for a later call.
     std::vector<std::vector<BaseCapsule>> others;
+    std::size_t other_count = 0;
     Frames f;
     std::vector<Segment> self_seg;
     std::vector<Segment> body_seg;
+    Eigen::VectorXd ga, gb;  // the gradients of the two sides of a self pair
   };
 
   // For each other body and each bounded body, the capsules of the other body that one walk can bring below the
   // floor. Empty: every capsule.
   using Near = std::vector<std::vector<std::vector<int>>>;
-
-  struct Value {
-    double value = std::numeric_limits<double>::infinity();
-    Eigen::VectorXd gradient;
-  };
 
   struct Walk {
     double safe = 1.0;
@@ -421,27 +489,59 @@ class Guard {
     return params_.approach_gain * to_floor;
   }
 
-  Context context(const std::vector<OtherBody>& others) const {
-    Context ctx;
+  // The context of `scratch`, with room for each call of this guard, so that the first call of one kind sizes it for
+  // all kinds.
+  Context& sized(Scratch& scratch) const {
+    const std::size_t links = static_cast<std::size_t>(model_.chain.link_count());
+    Context& ctx = scratch.ctx_;
+    ctx.f.reserve(links);
+    ctx.self_seg.reserve(model_.self.capsules.size());
+    ctx.body_seg.reserve(model_.bodies.size());
+    ctx.ga.resize(model_.chain.joint_count());
+    ctx.gb.resize(model_.chain.joint_count());
+    scratch.motion_.reserve(links);
+    return ctx;
+  }
+
+  // Sets the size of `rows` to `count`, and keeps the heap storage of each row: a row past `count` moves to the top of
+  // `spare`, and a new row is the top row of `spare`. So each row comes back to its own index.
+  template <typename Row>
+  static void resize_keeping(std::vector<Row>& rows, std::size_t count, std::vector<Row>& spare) {
+    while (rows.size() > count) {
+      spare.push_back(std::move(rows.back()));
+      rows.pop_back();
+    }
+    while (rows.size() < count && !spare.empty()) {
+      rows.push_back(std::move(spare.back()));
+      spare.pop_back();
+    }
+    if (rows.size() == count) return;
+    rows.resize(count);
+    spare.reserve(count);  // room for every row, so that a later move to `spare` takes no heap memory
+  }
+
+  // Fills ctx.others with `others` in the base frame.
+  void context(Context& ctx, const std::vector<OtherBody>& others) const {
     const Eigen::Isometry3d rig_to_base = model_.base_pose.inverse();
-    for (const OtherBody& other : others) {
-      std::vector<BaseCapsule> capsules;
-      capsules.reserve(other.size());
-      for (const WorldCapsule& w : other) {
+    if (ctx.others.size() < others.size()) ctx.others.resize(others.size());
+    ctx.other_count = others.size();
+    for (std::size_t k = 0; k < others.size(); ++k) {
+      std::vector<BaseCapsule>& capsules = ctx.others[k];
+      capsules.clear();
+      capsules.reserve(others[k].size());
+      for (const WorldCapsule& w : others[k]) {
         require::finite(w.a, "point a of a capsule of another body");
         require::finite(w.b, "point b of a capsule of another body");
         require::nonnegative(w.radius, "the radius of a capsule of another body");
         const Eigen::Vector3d a = rig_to_base * w.a, b = rig_to_base * w.b;
         capsules.push_back({a, b, w.radius, 0.5 * (a + b), 0.5 * (b - a).norm() + w.radius});
       }
-      ctx.others.push_back(std::move(capsules));
     }
-    return ctx;
   }
 
   int check_count(const Context& ctx) const {
     return static_cast<int>(model_.self.pairs.size() + planes_.size() * plane_bodies_.size() +
-                            ctx.others.size() * model_.bodies.size());
+                            ctx.other_count * model_.bodies.size());
   }
 
   Location locate(const Context& ctx, int k) const {
@@ -453,11 +553,11 @@ class Guard {
     if (k < in_planes) return {kPlane, k / per_plane, plane_bodies_[k % per_plane]};
     k -= in_planes;
     const int per_other = static_cast<int>(model_.bodies.size());
-    if (k >= static_cast<int>(ctx.others.size()) * per_other) throw std::out_of_range("no such check");
+    if (k >= static_cast<int>(ctx.other_count) * per_other) throw std::out_of_range("no such check");
     return {kOther, k / per_other, k % per_other};
   }
 
-  void pose(Context& ctx, const Eigen::VectorXd& q, bool self = true) const {
+  void pose(Context& ctx, const JointsRef& q, bool self = true) const {
     model_.chain.frames(q, ctx.f);
     ctx.self_seg.resize(self ? model_.self.capsules.size() : 0);
     for (std::size_t i = 0; i < ctx.self_seg.size(); ++i) {
@@ -500,38 +600,38 @@ class Guard {
     return std::min(n.dot(seg.first), n.dot(seg.second)) + d - model_.bodies[body].capsule.radius;
   }
 
-  // The value of check k at the pose in ctx. With a finite `below` and no gradient, an other-body check may stop at
-  // the first capsule below `below`. An other-body check reads only the capsules in `near`.
-  Value evaluate(const Context& ctx, int k, bool with_gradient,
-                 double below = std::numeric_limits<double>::infinity(), const Near& near = {}) const {
+  // The value of check k at the pose in ctx, and its gradient into `gradient` when that is not null. With a finite
+  // `below` and no gradient, an other-body check may stop at the first capsule below `below`. An other-body check
+  // reads only the capsules in `near`.
+  double evaluate(Context& ctx, int k, Eigen::VectorXd* gradient,
+                  double below = std::numeric_limits<double>::infinity(), const Near& near = {}) const {
     const Location at = locate(ctx, k);
-    Value v;
-    if (with_gradient) v.gradient = Eigen::VectorXd::Zero(model_.chain.joint_count());
+    double value = std::numeric_limits<double>::infinity();
+    if (gradient) gradient->setZero(model_.chain.joint_count());
     if (at.kind == kSelf) {
       const Nearest near_pair = nearest_of(ctx, model_.self.pairs[at.index]);
-      v.value = near_pair.clearance;
-      if (!with_gradient || near_pair.a < 0) return v;
+      value = near_pair.clearance;
+      if (!gradient || near_pair.a < 0) return value;
       // Crossed axes give no direction to push apart.
       const Eigen::Vector3d& pa = near_pair.pa;
       const Eigen::Vector3d& pb = near_pair.pb;
       const Eigen::Vector3d n = near_pair.distance > 1e-9 ? Eigen::Vector3d((pa - pb) / near_pair.distance)
                                                            : Eigen::Vector3d::Zero();
-      Eigen::VectorXd ga, gb;
-      model_.chain.point_speed_along(ctx.f, model_.self.capsules[near_pair.a].link, pa, n, ga);
-      model_.chain.point_speed_along(ctx.f, model_.self.capsules[near_pair.b].link, pb, n, gb);
-      v.gradient = ga - gb;
-      return v;
+      model_.chain.point_speed_along(ctx.f, model_.self.capsules[near_pair.a].link, pa, n, ctx.ga);
+      model_.chain.point_speed_along(ctx.f, model_.self.capsules[near_pair.b].link, pb, n, ctx.gb);
+      *gradient = ctx.ga - ctx.gb;
+      return value;
     }
     const Body& body = model_.bodies[at.body];
     const Segment& seg = ctx.body_seg[at.body];
     if (at.kind == kPlane) {
-      v.value = plane_value(ctx, at.index, at.body);
-      if (with_gradient) {
+      value = plane_value(ctx, at.index, at.body);
+      if (gradient) {
         const Eigen::Vector3d& n = base_planes_[at.index].first;
         const Eigen::Vector3d& end = n.dot(seg.first) <= n.dot(seg.second) ? seg.first : seg.second;
-        model_.chain.point_speed_along(ctx.f, body.capsule.link, end, n, v.gradient);
+        model_.chain.point_speed_along(ctx.f, body.capsule.link, end, n, *gradient);
       }
-      return v;
+      return value;
     }
     const Eigen::Vector3d center = 0.5 * (seg.first + seg.second);
     const double bound = 0.5 * (seg.second - seg.first).norm() + body.capsule.radius;
@@ -540,20 +640,20 @@ class Guard {
     const std::size_t count = kept ? kept->size() : capsules.size();
     for (std::size_t n = 0; n < count; ++n) {
       const BaseCapsule& c = capsules[kept ? (*kept)[n] : n];
-      if ((center - c.center).norm() - bound - c.bound >= std::min(v.value, below)) continue;
+      if ((center - c.center).norm() - bound - c.bound >= std::min(value, below)) continue;
       const auto [p, o] = closest_points_of_segments(seg.first, seg.second, c.a, c.b);
       const double distance = (p - o).norm();
       const double clearance = distance - body.capsule.radius - c.radius;
-      if (!(clearance < v.value)) continue;
-      v.value = clearance;
-      if (with_gradient) {
+      if (!(clearance < value)) continue;
+      value = clearance;
+      if (gradient) {
         const Eigen::Vector3d n = distance > 1e-9 ? Eigen::Vector3d((p - o) / distance) : Eigen::Vector3d::Zero();
-        model_.chain.point_speed_along(ctx.f, body.capsule.link, p, n, v.gradient);
-      } else if (std::isfinite(below) && v.value < below) {
-        return v;
+        model_.chain.point_speed_along(ctx.f, body.capsule.link, p, n, *gradient);
+      } else if (std::isfinite(below) && value < below) {
+        return value;
       }
     }
-    return v;
+    return value;
   }
 
   double limit_of(const Context& ctx, int k) const {
@@ -572,7 +672,7 @@ class Guard {
     std::vector<double> floors(check_count(ctx));
     for (int k = 0; k < check_count(ctx); ++k) {
       const double limit = limit_of(ctx, k);
-      floors[k] = std::min(limit, evaluate(ctx, k, false).value - kFloorRounding);
+      floors[k] = std::min(limit, evaluate(ctx, k, nullptr) - kFloorRounding);
     }
     return floors;
   }
@@ -580,7 +680,7 @@ class Guard {
   bool clear(Context& ctx, const std::vector<double>& floors, const Eigen::VectorXd& q, const Near& near) const {
     pose(ctx, q);
     for (int k = 0; k < check_count(ctx); ++k)
-      if (evaluate(ctx, k, false, floors[k], near).value < floors[k]) return false;
+      if (evaluate(ctx, k, nullptr, floors[k], near) < floors[k]) return false;
     return true;
   }
 
@@ -588,7 +688,7 @@ class Guard {
     pose(ctx, q);
     std::vector<int> out;
     for (int k = 0; k < check_count(ctx); ++k)
-      if (evaluate(ctx, k, false, floors[k]).value < floors[k]) out.push_back(k);
+      if (evaluate(ctx, k, nullptr, floors[k]) < floors[k]) out.push_back(k);
     return out;
   }
 
@@ -612,12 +712,12 @@ class Guard {
   Near near_on_move(Context& ctx, const std::vector<double>& floors, const Eigen::VectorXd& from,
                     const Eigen::VectorXd& moved) const {
     Near near;
-    if (ctx.others.empty()) return near;
+    if (ctx.other_count == 0) return near;
     pose(ctx, from);
     const int first = static_cast<int>(model_.self.pairs.size() + planes_.size() * plane_bodies_.size());
     const int per_other = static_cast<int>(model_.bodies.size());
-    near.resize(ctx.others.size());
-    for (std::size_t k = 0; k < ctx.others.size(); ++k) {
+    near.resize(ctx.other_count);
+    for (std::size_t k = 0; k < ctx.other_count; ++k) {
       near[k].resize(model_.bodies.size());
       for (std::size_t i = 0; i < model_.bodies.size(); ++i) {
         const Segment& seg = ctx.body_seg[i];
@@ -640,7 +740,7 @@ class Guard {
     const Eigen::VectorXd moved = (to - from).cwiseAbs();
     double change_over_move = self_rate_.dot(moved);
     if (!planes_.empty()) change_over_move = std::max(change_over_move, plane_rate_.dot(moved));
-    if (!ctx.others.empty()) change_over_move = std::max(change_over_move, body_rate_.dot(moved));
+    if (ctx.other_count > 0) change_over_move = std::max(change_over_move, body_rate_.dot(moved));
     // A count past the int range is refused: fewer samples would let a check fall more than path_tolerance.
     const double needed = std::ceil(change_over_move / (2 * params_.path_tolerance));
     if (!(needed <= std::numeric_limits<int>::max()))
@@ -729,6 +829,23 @@ class Guard {
   std::vector<int> plane_bodies_;
   std::vector<Eigen::VectorXd> body_reach_;
   Eigen::VectorXd self_rate_, plane_rate_, body_rate_;
+
+ public:
+  // One Scratch serves one call at a time. It may pass between guards: a call sizes it to its guard. After the first
+  // call with a guard, a call with that guard into the outputs of an earlier call takes no heap memory, unless it has
+  // more other bodies, or more capsules in one, than any call before. A count of rows that falls and rises again takes
+  // no heap memory: the scratch keeps the rows that distances() takes off its Distances. So give one scratch one
+  // Distances.
+  class Scratch {
+   private:
+    friend class Guard;
+    Context ctx_;
+    std::vector<std::pair<Eigen::Vector3d, Eigen::Vector3d>> motion_;
+    // The rows that distances() took off its Distances, for a later call.
+    std::vector<PairDistance> spare_pairs_;
+    std::vector<PlaneDistance> spare_planes_;
+    std::vector<OtherDistance> spare_others_;
+  };
 };
 
 }  // namespace shared_kinematics
