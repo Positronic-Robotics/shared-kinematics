@@ -42,18 +42,18 @@ def move(x: float, z: float) -> np.ndarray:
     return t
 
 
-def flange(q: np.ndarray, convention: str) -> np.ndarray:
+def flange(q: np.ndarray, convention: dh_urdf.Convention) -> np.ndarray:
     """The flange frame of `DH` at `q`, as the vendor model computes it."""
     t = np.eye(4)
     for (a, d, alpha, theta), angle in zip(DH, q, strict=True):
-        if convention == 'standard':
+        if convention is dh_urdf.Convention.STANDARD:
             t = t @ rot(2, theta + angle) @ move(0, d) @ move(a, 0) @ rot(0, alpha)
         else:
             t = t @ rot(0, alpha) @ move(a, 0) @ rot(2, theta + angle) @ move(0, d)
     return t
 
 
-def jacobian(q: np.ndarray, convention: str, step: float = 1e-5) -> np.ndarray:
+def jacobian(q: np.ndarray, convention: dh_urdf.Convention, step: float = 1e-5) -> np.ndarray:
     """The flange Jacobian of `DH` at `q` from central differences of `flange`."""
     out = np.zeros((6, len(q)))
     for j in range(len(q)):
@@ -71,8 +71,8 @@ def quat_xyzw(r: np.ndarray) -> np.ndarray:
     return np.array([(r[2, 1] - r[1, 2]) / (4 * w), (r[0, 2] - r[2, 0]) / (4 * w), (r[1, 0] - r[0, 1]) / (4 * w), w])
 
 
-@pytest.fixture(scope='module', params=['standard', 'modified'])
-def samples(request) -> tuple[str, dict[str, np.ndarray]]:
+@pytest.fixture(scope='module', params=list(dh_urdf.Convention))
+def samples(request) -> tuple[dh_urdf.Convention, dict[str, np.ndarray]]:
     rng = np.random.default_rng(7)
     q = rng.uniform(-np.pi, np.pi, (SAMPLES, len(DH)))
     frames = [flange(x, request.param) for x in q]
@@ -87,14 +87,14 @@ def samples(request) -> tuple[str, dict[str, np.ndarray]]:
 
 def test_the_urdf_of_the_samples_convention_matches_their_fk_and_jacobian_at_2000_joint_sets(samples):
     convention, data = samples
-    errors = dh_urdf.compare(dh_urdf.urdf(DH, dh_urdf.Convention(convention), 'arm'), data)
+    errors = dh_urdf.compare(dh_urdf.urdf(DH, convention, 'arm'), data)
     print(f'{convention}: {errors}')
     assert errors.in_tolerance, errors
 
 
 def test_the_urdf_of_the_other_convention_misses_the_samples_by_more_than_1_mm(samples):
     convention, data = samples
-    other = next(c for c in dh_urdf.Convention if c != convention)
+    other = next(c for c in dh_urdf.Convention if c is not convention)
     errors = dh_urdf.compare(dh_urdf.urdf(DH, other, 'arm'), data)
     assert errors.position_mm > 1.0
 
@@ -105,7 +105,7 @@ def test_the_tool_writes_the_urdf_of_the_convention_in_tolerance(samples, tmp_pa
     out = tmp_path / 'arm.urdf'
     monkeypatch.setattr(sys, 'argv', ['dh_urdf', str(tmp_path / 'samples.npz'), '--name', 'arm', '--out', str(out)])
     dh_urdf.main()
-    assert out.read_text() == dh_urdf.urdf(DH, dh_urdf.Convention(convention), 'arm')
+    assert out.read_text() == dh_urdf.urdf(DH, convention, 'arm')
     assert f'{convention}: {SAMPLES} samples' in capsys.readouterr().out
 
 
