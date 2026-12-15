@@ -134,3 +134,23 @@ def test_a_joint_with_limits_is_revolute_and_a_joint_with_none_is_continuous():
 def test_rpy_of_gives_back_the_rotation_of_a_urdf_origin(rpy):
     origin = sk.urdf.origin_matrix([0.0, 0.0, 0.0], rpy)
     np.testing.assert_allclose(sk.urdf.origin_matrix([0.0, 0.0, 0.0], dh_urdf.rpy_of(origin)), origin, atol=1e-12)
+
+
+@pytest.mark.parametrize('key', ['position', 'quat_xyzw', 'jacobian'])
+def test_a_non_finite_sample_puts_the_urdf_out_of_tolerance(samples, key):
+    convention, data = samples
+    broken = {**data, key: data[key].copy()}
+    broken[key][5] = np.nan
+    errors = dh_urdf.compare(dh_urdf.urdf(DH, convention, 'arm'), broken)
+    assert not errors.in_tolerance
+
+
+def test_the_tool_exits_with_an_error_on_a_file_with_no_samples(samples, tmp_path, monkeypatch):
+    _, data = samples
+    empty = {key: value if key == 'dh' else value[:0] for key, value in data.items()}
+    np.savez(tmp_path / 'samples.npz', **empty)
+    out = tmp_path / 'arm.urdf'
+    monkeypatch.setattr(sys, 'argv', ['dh_urdf', str(tmp_path / 'samples.npz'), '--name', 'arm', '--out', str(out)])
+    with pytest.raises(SystemExit, match='no samples'):
+        dh_urdf.main()
+    assert not out.exists()

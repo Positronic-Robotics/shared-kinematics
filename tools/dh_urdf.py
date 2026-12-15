@@ -143,20 +143,23 @@ def flange_jacobian(chain: sk.Chain, frames: list[np.ndarray], flange: int) -> n
 
 
 def compare(text: str, samples: dict[str, np.ndarray]) -> Errors:
-    """The worst errors of the URDF `text` against the vendor samples."""
+    """The worst errors of the URDF `text` against the vendor samples. A non-finite sample gives a NaN error."""
+    if not len(samples['q']):
+        raise ValueError('the sample file has no samples')
     chain = sk.chain_from_urdf(text, [f'joint{i}' for i in range(1, len(samples['dh']) + 1)])
     flange = chain.find('flange')
-    position, rotation, jacobian = 0.0, 0.0, 0.0
+    position, rotation, jacobian = [], [], []
     for q, xyz, quat, theirs in zip(
         samples['q'], samples['position'], samples['quat_xyzw'], samples['jacobian'], strict=True
     ):
         frames = chain.frames(q)
-        position = max(position, float(np.linalg.norm(frames[flange][:3, 3] - xyz)) * 1e3)
+        position.append(np.linalg.norm(frames[flange][:3, 3] - xyz) * 1e3)
         turn = frames[flange][:3, :3].T @ quat_matrix(quat)
-        rotation = max(rotation, float(np.degrees(np.arccos(np.clip((np.trace(turn) - 1) / 2, -1, 1)))))
+        rotation.append(np.degrees(np.arccos(np.clip((np.trace(turn) - 1) / 2, -1, 1))))
         ours = flange_jacobian(chain, frames, flange)
-        jacobian = max(jacobian, float(np.linalg.norm(ours - theirs) / np.linalg.norm(theirs)))
-    return Errors(position, rotation, jacobian)
+        jacobian.append(np.linalg.norm(ours - theirs) / np.linalg.norm(theirs))
+    # np.max keeps a NaN, and a NaN error is out of tolerance
+    return Errors(float(np.max(position)), float(np.max(rotation)), float(np.max(jacobian)))
 
 
 def main() -> None:
@@ -167,6 +170,8 @@ def main() -> None:
     args = parser.parse_args()
     with np.load(args.samples) as file:
         samples = {key: file[key] for key in ('dh', 'q', 'position', 'quat_xyzw', 'jacobian')}
+    if not len(samples['q']):
+        sys.exit('the sample file has no samples')
     passed = None
     for convention in Convention:
         text = urdf(samples['dh'], convention, args.name)
