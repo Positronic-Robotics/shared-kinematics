@@ -3,35 +3,35 @@
   "mount": "The 2F-85 coupler on an ISO 9409-1-50 flange, as positronic grafts it on the FR3 flange: 7 mm out, turned 90 degrees about the flange z axis.",
   "capsules": [
     {
-      "name": "body_0",
+      "name": "body",
       "a": [
-        -0.0004,
-        0.0176,
-        0.0216
+        -0.0,
+        -0.0026,
+        0.0147
       ],
       "b": [
-        -0.0006,
-        0.03,
-        0.1067
+        -0.0091,
+        -0.0027,
+        0.0674
       ],
-      "radius": 0.0466,
+      "radius": 0.043,
       "role": "rigid",
       "in_planes": true
     },
     {
-      "name": "body_1",
+      "name": "left_linkage",
       "a": [
-        -0.0002,
-        -0.0242,
-        0.0267
+        0.0001,
+        -0.0392,
+        0.0838
       ],
       "b": [
-        0.0003,
-        -0.0399,
-        0.1184
+        0.0,
+        -0.0355,
+        0.1125
       ],
-      "radius": 0.0399,
-      "role": "rigid",
+      "radius": 0.0404,
+      "role": "pad",
       "in_planes": true
     },
     {
@@ -47,6 +47,22 @@
         0.1241
       ],
       "radius": 0.0294,
+      "role": "pad",
+      "in_planes": true
+    },
+    {
+      "name": "right_linkage",
+      "a": [
+        -0.0001,
+        0.0392,
+        0.0838
+      ],
+      "b": [
+        -0.0,
+        0.0355,
+        0.1125
+      ],
+      "radius": 0.0404,
       "role": "pad",
       "in_planes": true
     },

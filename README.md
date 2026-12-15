@@ -357,7 +357,8 @@ The C++ side has no URDF parser. Python reads the URDF and builds the chain (`ch
   the box, the other bodies and the attachment pairs.
   `link0` is fixed to the mount and stays out of the plane checks. `link1` turns with joint 1, so the box bounds it.
 - **Gripper table** (`grippers/<gripper>.json`): capsules in the flange axes that hold the gripper over its whole grip
-  range. `robotiq_2f85`: two rigid body capsules and one pad capsule per finger. `linear_4310` (the YAM gripper): one
+  range. `robotiq_2f85`: one rigid capsule for the housing (to 110 mm from the flange), and on each side one pad
+  capsule for the finger linkage and one for the finger, which bend against a desk. `linear_4310` (the YAM gripper): one
   rigid capsule for the housing and one pad capsule per finger over the whole slide. `wxai_v0_follower` (the Trossen
   WidowX AI gripper): one rigid capsule for the housing with both carriages, one for the RealSense D405 mount, one for
   the D405 (the collision box of the URDF), and one pad capsule per finger over the whole slide. The gripper capsules join the plane

@@ -92,6 +92,20 @@ def test_a_pad_meets_the_desk_at_the_touch_speed_of_the_box(fr3, low):
     assert scales[0.01].s == pytest.approx(0.5 * scales[0.02].s, rel=1e-6)
 
 
+def test_the_2f85_fingers_bend_the_whole_travel_into_a_surface_desk_and_the_housing_keeps_the_margin(fr3, low):
+    pads = {b.capsule.name for b in fr3.bodies if b.role == sk.Role.PAD}
+    box = desk_and_walls(z=0.05, finger_bend_travel=0.03)
+    guard = sk.guard(fr3, box)
+    target = low.copy()
+    target[1] += 0.35  # the shoulder forward: the hand goes down and out
+    result = guard.clip(low, target)
+    desk = [r for r in guard.distances(result.q).planes if r.side == 'desk']
+    assert min(r.distance for r in desk if r.body in pads) == pytest.approx(-0.03, abs=0.001)
+    rigid = [r for r in desk if r.body not in pads]
+    assert rigid and all(r.floor == pytest.approx(box.margin) for r in rigid)
+    assert min(r.distance for r in rigid) >= box.margin - sk.GuardParams().path_tolerance
+
+
 def test_a_box_refuses_a_negative_travel_or_margin():
     with pytest.raises(ValueError):
         sk.Box(sides=[], finger_bend_travel=-0.001)

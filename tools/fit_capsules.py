@@ -138,6 +138,12 @@ GRIP_STEPS = 11
 HALF_PI = 1.5707963268
 
 
+# The 2F-85 parts by role: the housing keeps the margin; the linkage and the finger of each side may pass a desk.
+ROBOTIQ_2F85_HOUSING = ('mount', 'base')
+ROBOTIQ_2F85_LINKAGE = ('driver', 'coupler', 'spring_link')
+ROBOTIQ_2F85_FINGER = ('follower', 'pad', 'silicone_pad')
+
+
 def robotiq_2f85_rows(side: str, sign: int, base_yaw: float) -> list[tuple]:
     return [
         (f'{side}_driver', 'base', (0, sign * 0.0306011, 0.054904), (0, 0, base_yaw), (1, 0, 0), 'driver', None),
@@ -199,13 +205,13 @@ def fr3_capsules() -> list[dict]:
 
 
 def robotiq_2f85_capsules() -> list[dict]:
+    """The housing, rigid; and on each side the linkage and the finger, which bend against a desk, as pads."""
     grips = [robotiq_2f85_parts(g) for g in np.linspace(0.0, 1.0, GRIP_STEPS)]
-    body = ['mount', 'base'] + [f'{s}_{p}' for s in ('left', 'right') for p in ('driver', 'coupler', 'spring_link')]
-    out = rows('body', None, fit(np.vstack([g[p] for g in grips for p in body])), 'rigid', True)
+    out = rows('body', None, fit(np.vstack([g[p] for g in grips for p in ROBOTIQ_2F85_HOUSING])), 'rigid', True)
     for side in ('left', 'right'):
-        finger = [f'{side}_{p}' for p in ('follower', 'pad', 'silicone_pad')]
-        points = np.vstack([g[p] for g in grips for p in finger])
-        out += rows(f'{side}_finger', None, [covering(fit_one(points), points)], 'pad', True)
+        for name, parts in (('linkage', ROBOTIQ_2F85_LINKAGE), ('finger', ROBOTIQ_2F85_FINGER)):
+            points = np.vstack([g[f'{side}_{p}'] for g in grips for p in parts])
+            out += rows(f'{side}_{name}', None, [covering(fit_one(points), points)], 'pad', True)
     return out
 
 
