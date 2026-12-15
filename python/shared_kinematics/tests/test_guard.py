@@ -66,6 +66,32 @@ def test_a_target_through_the_desk_stops_the_pads_at_the_pad_margin(fr3, low):
         assert min(pads) == pytest.approx(pad_margin, abs=0.001)
 
 
+def test_the_guard_takes_the_touch_speed_of_the_box_and_keeps_the_other_params(fr3):
+    params = sk.GuardParams(approach_gain=3.0, other_clearance=0.07, joint_limit_margin=0.01)
+    guard = sk.guard(fr3, desk_and_walls(touch_speed=0.02), params)
+    names = [name for name in dir(params) if not name.startswith('_')]
+    assert guard.params.touch_speed == 0.02
+    assert {n: getattr(guard.params, n) for n in names if n != 'touch_speed'} == {
+        n: getattr(params, n) for n in names if n != 'touch_speed'
+    }
+    assert sk.guard(fr3, desk_and_walls()).params.touch_speed == sk.GuardParams().touch_speed
+
+
+def test_a_pad_meets_the_desk_at_the_touch_speed_of_the_box(fr3, low):
+    pads = {b.capsule.name for b in fr3.bodies if b.role == sk.Role.PAD}
+    at_zero = sk.guard(fr3, desk_and_walls(z=0.0)).distances(low).planes
+    top = min(r.distance for r in at_zero if r.side == 'desk' and r.body in pads)  # a pad meets this desk top
+    down = np.zeros(7)
+    down[3] = -0.03  # the hand goes down
+    scales = {
+        v: sk.guard(fr3, desk_and_walls(z=top, finger_bend_travel=0.03, touch_speed=v)).speed_scale(low, down, 0.01)
+        for v in (0.01, 0.02)
+    }
+    assert all(scale.slowest == 'desk' for scale in scales.values())
+    assert scales[0.01].s < 1.0
+    assert scales[0.01].s == pytest.approx(0.5 * scales[0.02].s, rel=1e-6)
+
+
 def test_a_box_refuses_a_negative_travel_or_margin():
     with pytest.raises(ValueError):
         sk.Box(sides=[], finger_bend_travel=-0.001)
@@ -73,6 +99,9 @@ def test_a_box_refuses_a_negative_travel_or_margin():
         sk.Box(sides=[], margin=-0.001)
     with pytest.raises(ValueError):
         sk.Box(sides=[], pad_margin=-0.001)
+    for field in ('touch_speed', 'press_cap'):
+        with pytest.raises(ValueError):
+            sk.Box(sides=[], **{field: 0.0})
 
 
 def test_the_planes_stay_in_the_rig_frame_and_each_arm_reads_them_through_its_base_pose(fr3, low):
