@@ -50,16 +50,22 @@ def test_the_robotiq_2f85_capsules_cover_its_meshes_over_the_grip_range(grip):
     table = sk.gripper_table('robotiq_2f85')
     tool = fit_tool()
     parts = tool.robotiq_2f85_parts(grip)
-    body = [c for c in table.capsules if c.role == 'rigid']
+    housing = [c for c in table.capsules if c.role == 'rigid']
     for side in ('left', 'right'):
-        finger = [c for c in table.capsules if c.name == f'{side}_finger']
-        assert [c.role for c in finger] == ['pad']
-        for part in ('follower', 'pad', 'silicone_pad'):
-            assert outside(parts[f'{side}_{part}'], finger).max() <= 0.0, f'{side}_{part}'
-        for part in ('driver', 'coupler', 'spring_link'):
-            assert outside(parts[f'{side}_{part}'], body).max() <= 0.0, f'{side}_{part}'
-    for part in ('mount', 'base'):
-        assert outside(parts[part], body).max() <= 0.0, part
+        for name, held in (('linkage', tool.ROBOTIQ_2F85_LINKAGE), ('finger', tool.ROBOTIQ_2F85_FINGER)):
+            capsule = [c for c in table.capsules if c.name == f'{side}_{name}']
+            assert [c.role for c in capsule] == ['pad']
+            for part in held:
+                assert outside(parts[f'{side}_{part}'], capsule).max() <= 0.0, f'{side}_{part}'
+    for part in tool.ROBOTIQ_2F85_HOUSING:
+        assert outside(parts[part], housing).max() <= 0.0, part
+
+
+def test_the_robotiq_2f85_housing_is_the_one_rigid_part_and_ends_before_the_fingers():
+    rigid = [c for c in sk.gripper_table('robotiq_2f85').capsules if c.role == 'rigid']
+    assert [c.name for c in rigid] == ['body']
+    # the housing mesh ends 101.8 mm from the flange; the pads reach 179.6 mm
+    assert max(max(c.a[2], c.b[2]) + c.radius for c in rigid) < 0.111
 
 
 def test_the_fr3_self_collision_table_is_the_srdf_pairs_at_0_09_m():

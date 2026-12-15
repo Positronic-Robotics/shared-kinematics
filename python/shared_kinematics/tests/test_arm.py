@@ -12,7 +12,8 @@ def test_the_fr3_model_holds_the_arm_and_gripper_capsules_and_the_32_self_pairs(
     names = [b.capsule.name for b in fr3.bodies]
     assert names[:8] == [f'link{k}' for k in range(8)]
     assert {'left_finger', 'right_finger'} <= set(names)
-    assert {b.capsule.name for b in fr3.bodies if b.role == sk.Role.PAD} == {'left_finger', 'right_finger'}
+    pads = {b.capsule.name for b in fr3.bodies if b.role == sk.Role.PAD}
+    assert pads == {'left_linkage', 'left_finger', 'right_linkage', 'right_finger'}
     assert [p.name for p in fr3.self_collision.pairs] == [
         'link0-link5',
         'link0-link6',
