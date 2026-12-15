@@ -31,7 +31,8 @@ A driver holds one `Guard` per arm. The guard knows the arm model, the box of th
 - A part has a role. A `pad` may go past a side by the pad allowance of that side. A `rigid` part keeps a margin
   from every side. `Box` sets the allowances by the desk rule: a pad keeps `pad_margin` (default 0) from every side,
   and may go below a `surface` desk by the finger-bend travel of the gripper less `pad_margin`; every rigid part keeps
-  `margin`.
+  `margin`. A pad meets the desk at most at the `touch_speed` of the box. `press_cap` is the most force with which a
+  pad below the desk may press. The guard does not read it.
 - The floor of each check is its limit, or its value at `q_from` less 1e-9 m (for rounding) when that is less. So a
   part that is already past its floor can move back in, and cannot move further out.
 - Between two checked points of the walk, a check falls at most `path_tolerance` (1 mm) below its floor. The sample
@@ -247,7 +248,7 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 |---|---|
 | `load_arm` | `(urdf: str, arm: ArmTable, gripper: GripperTable \| None = None, attachments: Sequence[Attachment] = (), base_pose: ndarray[4, 4] \| None = None, gripper_self_pairs: bool = False) -> ArmModel` |
 | `arm_table`, `gripper_table` | `(name: str) -> ArmTable`, `(name: str) -> GripperTable`: the bundled tables, for example `fr3`, `yam`, `wxai`, `robotiq_2f85`, `linear_4310` and `wxai_v0_follower` |
-| `guard` | `(model: ArmModel, box: Box \| None = None, params: GuardParams \| None = None) -> Guard` |
+| `guard` | `(model: ArmModel, box: Box \| None = None, params: GuardParams \| None = None) -> Guard`: with a box, the guard takes the `touch_speed` of the box |
 | `Guard.clip` | `(q_from, q_to, others: list[list[WorldCapsule]] = []) -> ClipResult` |
 | `Guard.speed_scale` | `(q, dq_step, dt: float, others: list[list[WorldCapsule]] = []) -> ScaleResult` |
 | `Guard.distances` | `(q, others = []) -> Distances` |
@@ -258,7 +259,7 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `ScaleResult` | `s: float`, `slowest: str \| None` (a side name, or `other:<index>`) |
 | `Distances` | `planes: list[PlaneDistance]`, `pairs: list[PairDistance]`, `others: list[OtherDistance]`; each row has its gradient |
 | `GuardParams` | `path_tolerance=0.001`, `least_samples=16`, `bisections=8`, `approach_gain=2.0`, `touch_speed=0.05`, `other_clearance=0.05`, `swept_spacing=0.01`, `max_swept_samples=64`, `gripper_clearance=0.01`, `joint_limit_margin=0.0` (rad) |
-| `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005`, `pad_margin: float = 0.0` |
+| `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005`, `pad_margin: float = 0.0`, `touch_speed: float = 0.05` (m/s), `press_cap: float = 10.0` (N) |
 | `Side` | `name: str`, `kind: 'surface' \| 'virtual'`, `n: (x, y, z)`, `d: float` |
 | `RateLimiter` | `(limits: RateLimits)`; `step(q, dq, goal, dt: float) -> RateStep` |
 | `RateLimits` | `max_speed`, `max_accel`, `lower`, `upper`: one entry per joint (rad/s, rad/s², rad); `max_dt: float`: the control period (s) |
