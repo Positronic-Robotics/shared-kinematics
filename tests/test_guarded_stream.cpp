@@ -162,6 +162,22 @@ void report_sends_the_stream_steps_and_names_the_cuts() {
   check(goal_cut && step_cut, "the ticks do not name the cut of a goal past the desk");
 }
 
+// A tick reads `q_read` before the stream steps, also where `q_read` is the joints that the stream keeps.
+void a_tick_reads_the_joints_read_before_its_step() {
+  GuardedStream aliased = boxed(), copied = boxed();
+  aliased.stream().reset(fr3::low(), 0.0);
+  copied.stream().reset(fr3::low(), 0.0);
+  int cuts = 0;
+  for (int i = 1; i <= 200; ++i) {
+    const VectorXd read = copied.stream().sent();
+    const StreamTick a = aliased.tick(below_the_desk(), aliased.stream().sent(), i * kTick);
+    const StreamTick c = copied.tick(below_the_desk(), read, i * kTick);
+    check(a.step.q == c.step.q, "tick " + std::to_string(i) + " reads the joints that its step moves to");
+    cuts += c.step_cut;
+  }
+  check(cuts > 0, "no tick cuts its step");
+}
+
 // kEnforce stops above the desk and says that the goal is cut.
 void enforce_stops_short_of_a_goal_past_the_desk() {
   GuardedStream g = boxed();
@@ -450,6 +466,7 @@ int main() {
       {"a_random_stream_keeps_the_speed_cap_and_the_box", a_random_stream_keeps_the_speed_cap_and_the_box},
       {"a_guard_cut_keeps_the_line_of_the_stream_step", a_guard_cut_keeps_the_line_of_the_stream_step},
       {"report_sends_the_stream_steps_and_names_the_cuts", report_sends_the_stream_steps_and_names_the_cuts},
+      {"a_tick_reads_the_joints_read_before_its_step", a_tick_reads_the_joints_read_before_its_step},
       {"enforce_stops_short_of_a_goal_past_the_desk", enforce_stops_short_of_a_goal_past_the_desk},
       {"a_goal_past_the_joint_range_is_cut", a_goal_past_the_joint_range_is_cut},
       {"the_obstacle_stage_keeps_the_flange_out_of_a_wall", the_obstacle_stage_keeps_the_flange_out_of_a_wall},

@@ -72,6 +72,8 @@ class GuardedStream {
     out.goal_cut = clipped || inside != goal;
     const bool enforce = use == GuardUse::kEnforce;
     const StepBounds bounds = stream_.step_bounds(now);
+    // A copy: `q_read` can be the joints that the stream keeps, which its step changes.
+    const Eigen::VectorXd read = q_read;
     out.step = stream_.step(enforce && clipped ? out.goal_clip.q : goal, now);
     if (out.step.q == sent) return out;
     const double h = out.step.dt;
@@ -79,7 +81,7 @@ class GuardedStream {
     if (obstacles_) {
       const Eigen::VectorXd step = out.step.q - sent;
       // The stream step is inside the bounds up to a rounding; clear_step needs it inside.
-      const Eigen::VectorXd clear = obstacles_->check.clear_step(sent, q_read, step, obstacles_->approach_rate * h,
+      const Eigen::VectorXd clear = obstacles_->check.clear_step(sent, read, step, obstacles_->approach_rate * h,
                                                                 bounds.least.cwiseMin(step),
                                                                 bounds.most.cwiseMax(step), false);
       out.obstacle_cut = clear != step;
@@ -92,14 +94,14 @@ class GuardedStream {
     const Eigen::VectorXd end = in_range < 1.0 ? Eigen::VectorXd(sent + in_range * delta) : checked;
     const double part = std::min({in_range * guard_.clip(sent, end, others).fraction,
                                   guard_.speed_scale(sent, delta, h, others).s,
-                                  guard_.speed_scale(q_read, delta, h, others).s});
+                                  guard_.speed_scale(read, delta, h, others).s});
     out.step_cut = part < 1.0;
     Eigen::VectorXd kept = out.step_cut ? Eigen::VectorXd(sent + part * delta) : checked;
     if (out.step_cut && enforce && obstacles_) {
       // A part of a clear step keeps each first-order bound of the obstacle check, but its pose can curve into a
       // clearance. With its range pinned to the cut step, the check keeps that step or shrinks it toward rest.
       const Eigen::VectorXd cut = part * delta;
-      kept = sent + obstacles_->check.clear_step(sent, q_read, cut, obstacles_->approach_rate * h, cut, cut, false);
+      kept = sent + obstacles_->check.clear_step(sent, read, cut, obstacles_->approach_rate * h, cut, cut, false);
     }
     if (enforce && kept != out.step.q) {
       out.step.q = kept;
