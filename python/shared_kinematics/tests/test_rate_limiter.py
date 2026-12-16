@@ -152,11 +152,22 @@ def test_a_late_tick_moves_as_far_as_one_tick():
     assert np.array_equal(on_time.q, late.q) and np.array_equal(on_time.dq, late.dq)
 
 
+def test_with_no_acceleration_cap_a_step_takes_the_speed_cap_at_once_and_lands_on_a_goal_in_reach():
+    limiter = sk.RateLimiter(yam_like(max_accel=np.full(6, np.inf)))
+    q = np.full(6, 0.5)
+    far = limiter.step(q, np.zeros(6), np.full(6, 1.5), 0.01)
+    np.testing.assert_allclose(far.dq, np.full(6, np.pi), rtol=1e-12)
+    assert not far.accel_bound
+    near = q + np.array([0.02, -0.03, 0.01, 0.0, 0.031, -0.005])
+    assert np.array_equal(limiter.step(q, np.full(6, np.pi), near, 0.01).q, near)
+
+
 @pytest.mark.parametrize(
     'change',
     [
         {'max_speed': np.zeros(6)},
-        {'max_accel': np.full(6, np.inf)},
+        {'max_accel': np.full(6, -1.0)},
+        {'max_accel': np.full(6, np.nan)},
         {'max_dt': 0.0},
         {'upper': np.zeros(5)},
         {'lower': np.full(6, 4.0)},

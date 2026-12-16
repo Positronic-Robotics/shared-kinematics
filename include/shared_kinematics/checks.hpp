@@ -30,6 +30,11 @@ inline void positive(double x, std::string_view what) {
   if (!(std::isfinite(x) && x > 0)) throw std::invalid_argument(std::string(what) + " is not finite and above 0");
 }
 
+// A cap: above 0, and +inf is no cap.
+inline void cap(double x, std::string_view what) {
+  if (!(x > 0)) throw std::invalid_argument(std::string(what) + " is not above 0");
+}
+
 inline void at_least(int x, int least, std::string_view what) {
   if (x < least) throw std::invalid_argument(std::string(what) + " is less than " + std::to_string(least));
 }
