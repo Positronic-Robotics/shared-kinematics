@@ -162,6 +162,37 @@ def test_with_no_acceleration_cap_a_step_takes_the_speed_cap_at_once_and_lands_o
     assert np.array_equal(limiter.step(q, np.full(6, np.pi), near, 0.01).q, near)
 
 
+def test_the_stop_speed_leaves_a_rest_that_the_joint_can_stop_in():
+    rng = np.random.default_rng(9)
+    distance, dt, accel = rng.uniform(1e-6, 5.0, 1000), rng.uniform(1e-4, 0.1, 1000), rng.uniform(0.5, 200.0, 1000)
+    v = sk.RateLimiter.stop_speed(distance, dt, accel)
+    assert v.shape == distance.shape and np.all(v > 0) and np.all(v * dt <= distance)
+    np.testing.assert_allclose(v**2 + 2 * accel * dt * v, 2 * accel * distance, rtol=1e-12, atol=0)
+    assert sk.RateLimiter.stop_speed(float(distance[3]), float(dt[3]), float(accel[3])) == v[3]
+
+
+def test_the_stop_speed_is_zero_at_or_past_the_limit_and_infinite_with_no_limit():
+    stop = sk.RateLimiter.stop_speed(np.array([0.0, -0.3, -np.inf, np.inf]), 0.01, 12.0)
+    assert np.array_equal(stop, np.array([0.0, 0.0, 0.0, np.inf]))
+    assert sk.RateLimiter.stop_speed(0.2, 0.01, np.inf) == 0.2 * (1.0 / 0.01)
+
+
+def test_the_step_bounds_brake_at_the_stop_speed():
+    q = np.full(6, 0.5)
+    q[3] = 1.6 - 0.2
+    most = sk.RateLimiter(yam_like()).step_bounds(q, np.full(6, np.pi), 0.01).most
+    assert most[3] == sk.RateLimiter.stop_speed(1.6 - q[3], 0.01, 12.0) * 0.01
+
+
+@pytest.mark.parametrize(
+    ('distance', 'dt', 'accel', 'name'),
+    [(np.nan, 0.01, 12.0, 'distance'), (0.2, 0.0, 12.0, 'dt'), (0.2, np.inf, 12.0, 'dt'), (0.2, 0.01, 0.0, 'accel')],
+)
+def test_a_stop_speed_with_no_meaning_is_refused(distance, dt, accel, name):
+    with pytest.raises(ValueError, match=name):
+        sk.RateLimiter.stop_speed(distance, dt, accel)
+
+
 @pytest.mark.parametrize(
     'change',
     [

@@ -103,8 +103,8 @@ class RateLimiter {
       const double cap = limits_.max_speed(j);
       const double low = std::max(dq(j) - change, std::min(dq(j), -cap));
       const double high = std::min(dq(j) + change, std::max(dq(j), cap));
-      const double up = stop_speed(j, limits_.upper(j) - q(j), h);
-      const double down = -stop_speed(j, q(j) - limits_.lower(j), h);
+      const double up = stop_speed(limits_.upper(j) - q(j), h, limits_.max_accel(j));
+      const double down = -stop_speed(q(j) - limits_.lower(j), h, limits_.max_accel(j));
       out.least(j) = std::clamp(low, down, up) * h;
       out.most(j) = std::clamp(high, down, up) * h;
     }
@@ -134,7 +134,26 @@ class RateLimiter {
     return part < 1.0 ? Eigen::VectorXd(part * move) : move;
   }
 
+  // The highest speed, rad/s, of a step of `dt` s after which a joint can still stop within the rest of `distance`,
+  // rad, at the acceleration cap `accel`, rad/s^2 (+inf is no cap). 0 for a distance that is not above 0, and +inf for
+  // an infinite distance: no limit on that side.
+  static double stop_speed(double distance, double dt, double accel) {
+    require::not_nan(distance, "distance");
+    require::positive(dt, "dt");
+    require::cap(accel, "accel");
+    if (distance == std::numeric_limits<double>::infinity()) return distance;
+    return distance > 0 ? distance * stop_rate(distance, dt, accel) : 0.0;
+  }
+
  private:
+  // stop_speed / distance, for a distance above 0: the v of v^2 + 2 a h v = 2 a distance, per rad. This root form
+  // does not subtract two near-equal numbers when distance is small.
+  static double stop_rate(double distance, double h, double a) {
+    if (std::isinf(a)) return 1.0 / h;  // the joint stops at once, so it may reach the end of distance in this step
+    const double brake = a * h;
+    return 2.0 * a / (std::sqrt(brake * brake + 2.0 * a * distance) + brake);
+  }
+
   // goal_within_range, and each joint whose goal it moves.
   Eigen::VectorXd inside_range(const Eigen::VectorXd& q, const Eigen::VectorXd& goal, std::vector<int>& cut) const {
     const Eigen::VectorXd aim = goal_within_range(q, goal);
@@ -148,7 +167,8 @@ class RateLimiter {
     double rate = std::numeric_limits<double>::infinity();
     for (int j = 0; j < joint_count(); ++j) {
       const double distance = std::abs(aim(j) - q(j));
-      if (distance > 0) rate = std::min({rate, limits_.max_speed(j) / distance, stop_rate(j, distance, h)});
+      if (distance > 0)
+        rate = std::min({rate, limits_.max_speed(j) / distance, stop_rate(distance, h, limits_.max_accel(j))});
     }
     return rate;
   }
@@ -171,27 +191,13 @@ class RateLimiter {
   std::vector<int> brake_at_range(const Eigen::VectorXd& q, double h, Eigen::VectorXd& speeds) const {
     std::vector<int> braked;
     for (int j = 0; j < joint_count(); ++j) {
-      const double up = stop_speed(j, limits_.upper(j) - q(j), h);
-      const double down = -stop_speed(j, q(j) - limits_.lower(j), h);
+      const double up = stop_speed(limits_.upper(j) - q(j), h, limits_.max_accel(j));
+      const double down = -stop_speed(q(j) - limits_.lower(j), h, limits_.max_accel(j));
       if (speeds(j) <= up && speeds(j) >= down) continue;
       speeds(j) = std::clamp(speeds(j), down, up);
       braked.push_back(j);
     }
     return braked;
-  }
-
-  // The v of v^2 + 2 a h v = 2 a distance: after the step, joint j can stop in the rest at a next tick of any length.
-  double stop_speed(int j, double distance, double h) const {
-    if (std::isinf(distance)) return distance;  // no joint limit on that side
-    return distance > 0 ? distance * stop_rate(j, distance, h) : 0.0;
-  }
-
-  // stop_speed / distance. This root form does not subtract two near-equal numbers when distance is small.
-  double stop_rate(int j, double distance, double h) const {
-    const double a = limits_.max_accel(j);
-    if (std::isinf(a)) return 1.0 / h;  // the joint stops at once, so it may reach the end of distance in this step
-    const double brake = a * h;
-    return 2.0 * a / (std::sqrt(brake * brake + 2.0 * a * distance) + brake);
   }
 
   void check_joints(const Eigen::VectorXd& x, const std::string& what) const {

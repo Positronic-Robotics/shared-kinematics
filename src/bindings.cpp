@@ -2,6 +2,7 @@
 #include <optional>
 
 #include <pybind11/eigen.h>
+#include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -261,7 +262,9 @@ PYBIND11_MODULE(_core, m) {
       .def_property_readonly("limits", &sk::RateLimiter::limits)
       .def_property_readonly("joint_count", &sk::RateLimiter::joint_count)
       .def("step", &sk::RateLimiter::step, py::arg("q"), py::arg("dq"), py::arg("goal"), py::arg("dt"))
-      .def("step_bounds", &sk::RateLimiter::step_bounds, py::arg("q"), py::arg("dq"), py::arg("dt"));
+      .def("step_bounds", &sk::RateLimiter::step_bounds, py::arg("q"), py::arg("dq"), py::arg("dt"))
+      .def_static("stop_speed", py::vectorize(&sk::RateLimiter::stop_speed), py::arg("distance"), py::arg("dt"),
+                  py::arg("accel"));
 
   // sent and speeds are copies: the stream changes them on each step.
   py::class_<sk::JointStream>(m, "JointStream")
