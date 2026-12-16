@@ -1,0 +1,185 @@
+// Checks the GuardedStream of include/shared_kinematics/guarded_stream.hpp on the FR3 model of tests/fr3_fixture.hpp.
+// Needs only Eigen.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <functional>
+#include <iostream>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "fr3_fixture.hpp"
+#include "shared_kinematics/shared_kinematics.hpp"
+
+namespace {
+
+using Eigen::VectorXd;
+using shared_kinematics::Guard;
+using shared_kinematics::GuardedStream;
+using shared_kinematics::GuardUse;
+using shared_kinematics::JointStream;
+using shared_kinematics::RateLimits;
+using shared_kinematics::RateStep;
+using shared_kinematics::StreamTick;
+
+struct Failure {
+  std::string what;
+};
+
+void check(bool ok, const std::string& what) {
+  if (!ok) throw Failure{what};
+}
+
+constexpr double kTick = 0.01;
+constexpr double kSpeed = M_PI;
+
+JointStream stream7() {
+  const VectorXd lower = Eigen::Map<const VectorXd>(fr3::kLower.data(), 7);
+  const VectorXd upper = Eigen::Map<const VectorXd>(fr3::kUpper.data(), 7);
+  return JointStream(RateLimits{VectorXd::Constant(7, kSpeed), VectorXd::Constant(7, 12.0), lower, upper, kTick},
+                     0.04);
+}
+
+GuardedStream boxed() { return GuardedStream(stream7(), Guard(fr3::model(), fr3::box())); }
+
+// Per side and body, the least distance past the floor that `q` keeps: 0, or less when q is past the floor.
+std::vector<double> floors_at(const Guard& guard, const VectorXd& q) {
+  std::vector<double> out;
+  for (const auto& plane : guard.distances(q).planes) out.push_back(std::min(0.0, plane.distance - plane.floor));
+  return out;
+}
+
+void check_box(const Guard& guard, const VectorXd& q, const std::vector<double>& floors) {
+  const auto planes = guard.distances(q).planes;
+  for (std::size_t p = 0; p < planes.size(); ++p)
+    check(planes[p].distance - planes[p].floor > floors[p] - guard.params().path_tolerance,
+          planes[p].body + " passes the side " + planes[p].side);
+}
+
+// The pad point 0.2 m lower than at low(): past the desk, inside the joint range.
+VectorXd below_the_desk() {
+  VectorXd q = fr3::low();
+  q(1) += 0.35;
+  q(3) += 0.25;
+  return q;
+}
+
+// Random goals in the box: no tick passes the speed cap or a side.
+void a_random_stream_keeps_the_speed_cap_and_the_box() {
+  GuardedStream g = boxed();
+  const Guard& guard = g.guard();
+  std::mt19937 rng(3);
+  std::normal_distribution<double> n(0.0, 1.0);
+  const VectorXd start = fr3::low();
+  const std::vector<double> floors = floors_at(guard, start);
+  g.stream().reset(start, 0.0);
+  VectorXd read = start;
+  int cuts = 0;
+  for (int goal = 0; goal < 40; ++goal) {
+    const VectorXd target = start + 0.8 * VectorXd::NullaryExpr(7, [&] { return n(rng); });
+    for (int i = 1; i <= 50; ++i) {
+      const VectorXd before = g.stream().sent();
+      const StreamTick t = g.tick(target, read, (goal * 50 + i) * kTick);
+      cuts += t.step_cut;
+      check((t.step.q - before).cwiseAbs().maxCoeff() <= kSpeed * kTick * (1 + 1e-9), "a tick passes the speed cap");
+      check(g.stream().sent() == t.step.q, "the stream does not keep the step that the tick sends");
+      check_box(guard, t.step.q, floors);
+      read += 0.5 * (t.step.q - read);
+    }
+  }
+  check(cuts > 0, "no step is cut: the test does not reach a side");
+}
+
+// kReport sends the steps of a plain stream and names the cuts that kEnforce makes.
+void report_sends_the_stream_steps_and_names_the_cuts() {
+  GuardedStream g = boxed();
+  JointStream plain = stream7();
+  g.stream().reset(fr3::low(), 0.0);
+  plain.reset(fr3::low(), 0.0);
+  bool goal_cut = false, step_cut = false;
+  for (int i = 1; i <= 200; ++i) {
+    const StreamTick t = g.tick(below_the_desk(), g.stream().sent(), i * kTick, {}, GuardUse::kReport);
+    const RateStep want = plain.step(below_the_desk(), i * kTick);
+    check(t.step.q == want.q && t.step.dq == want.dq, "tick " + std::to_string(i) + " is not the stream step");
+    goal_cut |= t.goal_cut;
+    step_cut |= t.step_cut;
+  }
+  check(plain.sent() == below_the_desk(), "the plain stream does not rest on the goal");
+  check(goal_cut && step_cut, "the ticks do not name the cut of a goal past the desk");
+}
+
+// kEnforce stops above the desk and says that the goal is cut.
+void enforce_stops_short_of_a_goal_past_the_desk() {
+  GuardedStream g = boxed();
+  const std::vector<double> floors = floors_at(g.guard(), fr3::low());
+  g.stream().reset(fr3::low(), 0.0);
+  StreamTick t;
+  for (int i = 1; i <= 300; ++i) {
+    t = g.tick(below_the_desk(), g.stream().sent(), i * kTick);
+    check_box(g.guard(), t.step.q, floors);
+  }
+  check(t.goal_cut, "the last tick does not say that the goal is cut");
+  check((t.step.q - below_the_desk()).norm() > 0.05, "the stream ends near a goal past the desk");
+}
+
+// A goal past the joint range is cut on the first tick, far from the range.
+void a_goal_past_the_joint_range_is_cut() {
+  GuardedStream g(stream7(), Guard(fr3::model()));
+  g.stream().reset(fr3::low(), 0.0);
+  VectorXd goal = fr3::low();
+  goal(3) = 0.2;
+  check(g.tick(goal, fr3::low(), kTick).goal_cut, "a goal past the range of joint 4 is not cut");
+  check(!g.tick(fr3::low(), fr3::low(), 2 * kTick).goal_cut, "a goal inside the range is cut");
+}
+
+void each_call_with_no_meaning_is_refused() {
+  const auto refused = [](const std::function<void()>& call) {
+    try {
+      call();
+    } catch (const std::invalid_argument&) {
+      return true;
+    } catch (const std::logic_error&) {
+      return true;
+    }
+    return false;
+  };
+  const RateLimits six{VectorXd::Ones(6), VectorXd::Ones(6), -VectorXd::Ones(6), VectorXd::Ones(6), kTick};
+  check(refused([&] { GuardedStream(JointStream(six, 0.04), Guard(fr3::model())); }), "a 6-joint stream is taken");
+  GuardedStream g = boxed();
+  const VectorXd q = fr3::low();
+  check(refused([&] { g.tick(q, q, 1.0); }), "a tick before the reset is taken");
+  g.stream().reset(q, 0.0);
+  check(refused([&] { g.tick(q, VectorXd::Constant(7, std::nan("")), 1.0); }), "NaN joints read are taken");
+  check(refused([&] { g.tick(VectorXd::Zero(6), q, 1.0); }), "a goal of 6 joints is taken");
+}
+
+}  // namespace
+
+int main() {
+  const std::vector<std::pair<const char*, std::function<void()>>> tests = {
+      {"a_random_stream_keeps_the_speed_cap_and_the_box", a_random_stream_keeps_the_speed_cap_and_the_box},
+      {"report_sends_the_stream_steps_and_names_the_cuts", report_sends_the_stream_steps_and_names_the_cuts},
+      {"enforce_stops_short_of_a_goal_past_the_desk", enforce_stops_short_of_a_goal_past_the_desk},
+      {"a_goal_past_the_joint_range_is_cut", a_goal_past_the_joint_range_is_cut},
+      {"each_call_with_no_meaning_is_refused", each_call_with_no_meaning_is_refused},
+  };
+  int failed = 0;
+  for (const auto& [name, test] : tests) {
+    try {
+      test();
+      std::cout << "PASS " << name << "\n";
+    } catch (const Failure& f) {
+      std::cout << "FAIL " << name << ": " << f.what << "\n";
+      ++failed;
+    } catch (const std::exception& e) {
+      std::cout << "FAIL " << name << ": " << e.what() << "\n";
+      ++failed;
+    }
+  }
+  std::cout << tests.size() - failed << " passed, " << failed << " failed\n";
+  return failed == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+}

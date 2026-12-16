@@ -107,6 +107,23 @@ the time of that step. Each step goes through a `RateLimiter`, so every step kee
   step from rest keeps them. A driver takes it for the time of a move and its timeout. A stream that does not rest
   within `most` s gives infinity.
 
+### The guarded stream
+
+`GuardedStream(stream, guard)` is a `JointStream` that the guard checks on each tick. `tick(goal, q_read, now,
+others, use)` gives a `StreamTick` in this order:
+
+1. The guard clips the goal move from the joints sent, as far as the joints can travel before they stop
+   (`RateLimiter::within_stop`). A clip of the whole move to a far goal is too slow for a tick; a later tick checks
+   the rest. A cut goal is the goal of the stream.
+2. The stream steps toward the goal.
+3. The guard clips the step and slows it with `speed_scale` at the joints sent and at the joints read, as the tick
+   check of the `Tracker` does. The stream commits a cut step. No step passes a guard cut; a cut step can pass the
+   acceleration cap.
+
+`goal_cut` says that the guard or the joint range moves the goal, so the stream does not rest on it. `step_cut` says
+that the guard cut the step. With `GuardUse::kReport`, the tick runs the same checks and reports their cuts, but
+sends the steps of the stream uncut: for a move that must end where it aims. The caps and the range brake still hold.
+
 ### ReachSolver
 
 `ReachSolver::solve(target, q_ref)` finds the joints near `q_ref` that put a tool closest to a target pose. It is
@@ -358,6 +375,10 @@ VectorXd within_stop(const VectorXd& move, const VectorXd& dq, double dt) const;
 shared_kinematics::JointStream stream(RateLimits{...}, rest_after);  // reset(q, now), step(goal, now), commit(q_sent)
 double travel_time(const VectorXd& goal, double dt, double most = 600.0) const;
 void set_limits(RateLimits limits);  // the same joint count; the state stays
+
+shared_kinematics::GuardedStream guarded(JointStream{...}, guard);  // stream(), guard()
+StreamTick tick(const VectorXd& goal, const VectorXd& q_read, double now, const std::vector<OtherBody>& others = {},
+                GuardUse use = GuardUse::kEnforce);
 
 shared_kinematics::ReachSolver solver(guard, tool_link, tool = Isometry3d::Identity(), ReachParams{});
 ReachResult solve(const Isometry3d& target, const VectorXd& q_ref) const;  // q, start, miss_m, miss_rad
