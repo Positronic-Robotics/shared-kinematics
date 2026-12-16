@@ -46,6 +46,7 @@ OUTPUTS = {
     'OtherDistance',
     'Distances',
     'RateStep',
+    'StepBounds',
     'ReachResult',
     'TrackStep',
 }
