@@ -47,6 +47,7 @@ OUTPUTS = {
     'Distances',
     'RateStep',
     'StepBounds',
+    'StreamTick',
     'ReachResult',
     'TrackStep',
 }
@@ -64,6 +65,7 @@ def _models(fr3):
     self_collision = sk.SelfCollision([], [], 0.05)
     track = sk.TrackParams(max_speed=CAPS, max_accel=CAPS, max_dt=0.01)
     limits = sk.RateLimits(max_speed=ONES, max_accel=ONES, lower=-ONES, upper=ONES, max_dt=0.01)
+    arm_limits = sk.RateLimits(max_speed=CAPS, max_accel=CAPS, lower=-CAPS, upper=CAPS, max_dt=0.01)
     return {
         'GuardParams': ({}, lambda p: sk.guard(fr3, params=p)),
         'Plane': (
@@ -118,6 +120,7 @@ def _models(fr3):
         ),
         'RateLimiter': ({'limits': limits}, lambda r: r),
         'JointStream': ({'limits': limits, 'rest_after': 0.04}, lambda s: s),
+        'GuardedStream': ({'stream': sk.JointStream(arm_limits, 0.04), 'guard': sk.Guard(fr3)}, lambda g: g),
         'ReachParams': ({'posture': Q}, lambda p: sk.ReachSolver(sk.Guard(fr3), 1, params=p)),
         'ReachSolver': ({'guard': sk.Guard(fr3), 'tool_link': 1, 'tool': np.eye(4)}, lambda s: s),
         'TrackParams': (

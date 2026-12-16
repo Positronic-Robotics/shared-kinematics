@@ -311,6 +311,9 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `RateStep` | `q`, `dq`, `accel_bound: bool` (the acceleration cap cut the change of speed), `joint_limit: list[int]`, `dt: float` (the time that the step counts) |
 | `StepBounds` | `least`, `most`: the least and the most turn of each joint in one step (rad) |
 | `JointStream` | `(limits: RateLimits, rest_after: float)`; `reset(q, now: float)`; `step(goal, now: float) -> RateStep`; `commit(q_sent)`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `limits`, `rest_after` |
+| `GuardedStream` | `(stream: JointStream, guard: Guard)`; `reset(q, now: float)`; `tick(goal, q_read, now: float, others: list[list[WorldCapsule]] = [], use: GuardUse = GuardUse.ENFORCE) -> StreamTick`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `guard`. Two threads may share a stream: their calls run in turn |
+| `StreamTick` | `step: RateStep`, `goal_clip: ClipResult`, `goal_cut: bool`, `step_cut: bool` |
+| `GuardUse` | `ENFORCE` (send the goal and the steps as the guard cuts them), `REPORT` (report the cuts, send the steps uncut) |
 | `Attachment` | `name`, `mount_type`, `link`, `a`, `b`, `radius`, `pairs_with: list[str] \| None = None`, `self_clearance: float \| None = None` |
 | `ReachSolver` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: ReachParams = ReachParams())`; `solve(target: ndarray[4, 4], q_ref) -> ReachResult`; `tool_pose(q) -> ndarray[4, 4]` |
 | `ReachResult` | `q`, `start` (the point of the joint box nearest `q_ref`), `miss_m: float`, `miss_rad: float` |

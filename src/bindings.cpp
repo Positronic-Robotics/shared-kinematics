@@ -276,6 +276,69 @@ PYBIND11_MODULE(_core, m) {
       .def("set_limits", &sk::JointStream::set_limits, py::arg("limits"))
       .def("travel_time", &sk::JointStream::travel_time, py::arg("goal"), py::arg("dt"), py::arg("most") = 600.0);
 
+  py::enum_<sk::GuardUse>(m, "GuardUse").value("ENFORCE", sk::GuardUse::kEnforce).value("REPORT", sk::GuardUse::kReport);
+
+  py::class_<sk::StreamTick>(m, "StreamTick")
+      .def_readonly("step", &sk::StreamTick::step)
+      .def_readonly("goal_clip", &sk::StreamTick::goal_clip)
+      .def_readonly("goal_cut", &sk::StreamTick::goal_cut)
+      .def_readonly("step_cut", &sk::StreamTick::step_cut);
+
+  // tick releases the GIL, so each call takes the lock: two threads do not change one stream at once. sent and speeds
+  // are copies.
+  struct Locked {
+    sk::GuardedStream stream;
+    std::mutex lock;
+  };
+  py::class_<Locked>(m, "GuardedStream")
+      .def(py::init([](sk::JointStream stream, sk::Guard guard) {
+             return new Locked{sk::GuardedStream(std::move(stream), std::move(guard)), {}};
+           }),
+           py::arg("stream"), py::arg("guard"))
+      .def_property_readonly("guard", [](const Locked& g) -> const sk::Guard& { return g.stream.guard(); })
+      .def_property_readonly("started", [](Locked& g) {
+        const std::lock_guard<std::mutex> hold(g.lock);
+        return g.stream.stream().started();
+      })
+      .def_property_readonly("sent", [](Locked& g) {
+        const std::lock_guard<std::mutex> hold(g.lock);
+        return Eigen::VectorXd(g.stream.stream().sent());
+      })
+      .def_property_readonly("speeds", [](Locked& g) {
+        const std::lock_guard<std::mutex> hold(g.lock);
+        return Eigen::VectorXd(g.stream.stream().speeds());
+      })
+      .def(
+          "reset",
+          [](Locked& g, const Eigen::VectorXd& q, double now) {
+            const std::lock_guard<std::mutex> hold(g.lock);
+            g.stream.stream().reset(q, now);
+          },
+          py::arg("q"), py::arg("now"))
+      .def(
+          "set_limits",
+          [](Locked& g, sk::RateLimits limits) {
+            const std::lock_guard<std::mutex> hold(g.lock);
+            g.stream.stream().set_limits(std::move(limits));
+          },
+          py::arg("limits"))
+      .def(
+          "travel_time",
+          [](Locked& g, const Eigen::VectorXd& goal, double dt, double most) {
+            const std::lock_guard<std::mutex> hold(g.lock);
+            return g.stream.stream().travel_time(goal, dt, most);
+          },
+          py::arg("goal"), py::arg("dt"), py::arg("most") = 600.0)
+      .def(
+          "tick",
+          [](Locked& g, const Eigen::VectorXd& goal, const Eigen::VectorXd& q_read, double now, const Others& others,
+             sk::GuardUse use) {
+            const std::lock_guard<std::mutex> hold(g.lock);
+            return g.stream.tick(goal, q_read, now, others, use);
+          },
+          py::arg("goal"), py::arg("q_read"), py::arg("now"), py::arg("others") = Others{},
+          py::arg("use") = sk::GuardUse::kEnforce, py::call_guard<py::gil_scoped_release>());
+
   const sk::ReachParams reach{};
   py::class_<sk::ReachParams>(m, "ReachParams")
       .def(py::init([](double window, int max_iterations, double rotation_weight, double damping_singular_value,
