@@ -29,6 +29,7 @@ struct RateStep {
   Eigen::VectorXd dq;            // the joint speeds of the step, rad/s
   bool accel_bound = false;      // the acceleration cap cut the change of the joint speeds
   std::vector<int> joint_limit;  // the joints that the joint range stops: the goal is past it, or the joint brakes
+  double dt = 0.0;               // the time that the step counts, s: min(dt, max_dt)
 };
 
 // The least and the most turn of each joint, rad, in one step of a RateLimiter toward any goal.
@@ -64,6 +65,7 @@ class RateLimiter {
     require::positive(dt, "dt");
     const double h = std::min(dt, limits_.max_dt);
     RateStep out;
+    out.dt = h;
     const Eigen::VectorXd aim = inside_range(q, goal, out.joint_limit);
     const Eigen::VectorXd wanted = wanted_speeds(q, aim, h);
     Eigen::VectorXd speeds = accel_capped(dq, wanted, h, out.accel_bound);

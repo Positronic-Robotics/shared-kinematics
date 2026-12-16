@@ -1,0 +1,132 @@
+// Checks the JointStream in include/shared_kinematics/joint_stream.hpp. Needs only Eigen.
+
+#include <cmath>
+#include <cstdlib>
+#include <functional>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "shared_kinematics/joint_stream.hpp"
+
+namespace {
+
+using Eigen::VectorXd;
+using shared_kinematics::JointStream;
+using shared_kinematics::RateLimiter;
+using shared_kinematics::RateLimits;
+using shared_kinematics::RateStep;
+
+constexpr double kTick = 0.01;
+constexpr double kRestAfter = 0.04;
+
+struct Failure {
+  std::string what;
+};
+
+void check(bool ok, const std::string& what) {
+  if (!ok) throw Failure{what};
+}
+
+RateLimits yam_like() {
+  return RateLimits{(VectorXd(6) << M_PI, 2.0, 2.0, M_PI, M_PI, M_PI).finished(), VectorXd::Constant(6, 12.0),
+                    (VectorXd(6) << -2.6, 0.0, 0.0, -1.6, -1.6, -2.1).finished(),
+                    (VectorXd(6) << 3.1, 3.6, 3.6, 1.6, 1.6, 2.1).finished(), kTick};
+}
+
+const VectorXd kStart = VectorXd::Constant(6, 0.5);
+const VectorXd kGoal = (VectorXd(6) << 1.3, 1.2, 0.2, -0.4, 0.9, 0.5).finished();
+
+void each_step_is_the_limiter_step_from_the_joints_sent() {
+  JointStream stream(yam_like(), kRestAfter);
+  const RateLimiter limiter(yam_like());
+  stream.reset(kStart, 10.0);
+  for (int i = 1; i <= 400; ++i) {
+    const double now = 10.0 + i * kTick;
+    const RateStep want = limiter.step(stream.sent(), stream.speeds(), kGoal, now - (10.0 + (i - 1) * kTick));
+    const RateStep s = stream.step(kGoal, now);
+    check(s.q == want.q && s.dq == want.dq, "step " + std::to_string(i) + " is not the limiter step");
+    check(std::abs(s.dt - kTick) <= 1e-12, "step " + std::to_string(i) + " does not count one tick");
+  }
+  check(stream.sent() == kGoal && stream.speeds().isZero(), "the stream does not rest on the goal");
+}
+
+void a_gap_longer_than_rest_after_starts_from_rest() {
+  const RateLimiter limiter(yam_like());
+  for (const double gap : {0.03, 0.05}) {
+    JointStream stream(yam_like(), kRestAfter);
+    stream.reset(kStart, 0.0);
+    for (int i = 1; i <= 20; ++i) stream.step(kGoal, i * kTick);
+    const VectorXd q = stream.sent(), dq = stream.speeds();
+    check(!dq.isZero(), "the stream is not moving before the gap");
+    const RateStep s = stream.step(kGoal, 20 * kTick + gap);
+    const RateStep want = limiter.step(q, gap > kRestAfter ? VectorXd(VectorXd::Zero(6)) : dq, kGoal, gap);
+    check(s.q == want.q && s.dq == want.dq, "a gap of " + std::to_string(gap) + " s starts at wrong speeds");
+    check(s.dt == kTick, "a late tick counts more than max_dt");
+  }
+}
+
+void commit_takes_the_joints_sent_and_their_speeds() {
+  JointStream stream(yam_like(), kRestAfter);
+  stream.reset(kStart, 0.0);
+  for (int i = 1; i <= 10; ++i) stream.step(kGoal, i * kTick);
+  const VectorXd before = stream.sent();
+  const RateStep s = stream.step(kGoal, 11 * kTick);
+  const VectorXd cut = before + 0.5 * (s.q - before);
+  stream.commit(cut);
+  check(stream.sent() == cut, "commit does not keep the joints sent");
+  check((stream.speeds() - (cut - before) / kTick).cwiseAbs().maxCoeff() <= 1e-12,
+        "commit does not give the speeds of the joints sent");
+  const RateStep want = RateLimiter(yam_like()).step(cut, stream.speeds(), kGoal, kTick);
+  check(stream.step(kGoal, 12 * kTick).q == want.q, "the step after a commit does not start from the joints sent");
+}
+
+void each_call_with_no_meaning_is_refused() {
+  const auto refused = [](const std::function<void()>& f) {
+    try {
+      f();
+    } catch (const std::logic_error&) {  // std::invalid_argument too
+      return true;
+    }
+    return false;
+  };
+  check(refused([] { JointStream(yam_like(), 0.005); }), "rest_after under max_dt is taken");
+  check(refused([] { JointStream(yam_like(), std::nan("")); }), "a NaN rest_after is taken");
+  JointStream stream(yam_like(), kRestAfter);
+  check(refused([&] { stream.step(kGoal, 1.0); }), "a step before a reset is taken");
+  check(refused([&] { stream.reset(VectorXd::Zero(5), 0.0); }), "a reset to 5 joints is taken");
+  stream.reset(kStart, 1.0);
+  check(refused([&] { stream.commit(kStart); }), "a commit before a step is taken");
+  check(refused([&] { stream.step(kGoal, 1.0); }), "a step at the time of the reset is taken");
+  check(refused([&] { stream.step(kGoal, std::nan("")); }), "a step at no time is taken");
+  stream.step(kGoal, 1.01);
+  check(refused([&] { stream.commit(VectorXd::Constant(6, std::nan(""))); }), "a commit of NaN joints is taken");
+}
+
+}  // namespace
+
+int main() {
+  const std::vector<std::pair<const char*, std::function<void()>>> tests = {
+      {"each_step_is_the_limiter_step_from_the_joints_sent", each_step_is_the_limiter_step_from_the_joints_sent},
+      {"a_gap_longer_than_rest_after_starts_from_rest", a_gap_longer_than_rest_after_starts_from_rest},
+      {"commit_takes_the_joints_sent_and_their_speeds", commit_takes_the_joints_sent_and_their_speeds},
+      {"each_call_with_no_meaning_is_refused", each_call_with_no_meaning_is_refused},
+  };
+  int failed = 0;
+  for (const auto& [name, test] : tests) {
+    try {
+      test();
+      std::cout << "PASS " << name << "\n";
+    } catch (const Failure& f) {
+      std::cout << "FAIL " << name << ": " << f.what << "\n";
+      ++failed;
+    } catch (const std::exception& e) {
+      std::cout << "FAIL " << name << ": " << e.what() << "\n";
+      ++failed;
+    }
+  }
+  std::cout << tests.size() - failed << " passed, " << failed << " failed\n";
+  return failed == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+}

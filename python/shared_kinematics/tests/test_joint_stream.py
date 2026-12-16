@@ -1,0 +1,35 @@
+import numpy as np
+import pytest
+import shared_kinematics as sk
+
+TICK = 0.01
+
+
+def stream() -> sk.JointStream:
+    one = np.ones(6)
+    limits = sk.RateLimits(max_speed=2 * one, max_accel=12 * one, lower=-3 * one, upper=3 * one, max_dt=TICK)
+    return sk.JointStream(limits, rest_after=0.04)
+
+
+def test_commit_takes_the_joints_sent():
+    s = stream()
+    s.reset(np.full(6, 0.5), now=0.0)
+    goal = np.full(6, 1.0)
+    for i in range(1, 6):
+        s.step(goal, now=i * TICK)
+    before = s.sent
+    out = s.step(goal, now=6 * TICK)
+    assert out.dt == pytest.approx(TICK)
+    cut = before + 0.5 * (out.q - before)
+    s.commit(cut)
+    np.testing.assert_array_equal(s.sent, cut)
+    np.testing.assert_allclose(s.speeds, (cut - before) / TICK, rtol=0, atol=1e-12)
+
+
+def test_the_stream_refuses_a_step_before_a_reset_and_a_step_back_in_time():
+    s = stream()
+    with pytest.raises(RuntimeError, match='reset'):
+        s.step(np.zeros(6), now=1.0)
+    s.reset(np.full(6, 0.5), now=1.0)
+    with pytest.raises(ValueError, match='now'):
+        s.step(np.zeros(6), now=0.5)

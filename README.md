@@ -86,6 +86,16 @@ the speed between `dq` and the speed cap, within the acceleration cap, then the 
 lies inside them. A turn inside them keeps the caps of that joint, so a check that changes a step, as
 `ObstacleCheck.clear_step` does, can take them as its step range.
 
+### The joint stream
+
+`JointStream(limits, rest_after)` keeps the state of one stream of joint goals: the joints sent last, their speeds and
+the time of that step. Each step goes through a `RateLimiter`, so every step keeps its caps and its brake.
+
+- `reset(q, now)`: the arm holds `q` at rest at the time `now`.
+- `step(goal, now)`: one step toward `goal`. It counts the time since the last step, up to `max_dt`; `RateStep.dt` is
+  that time. After a gap longer than `rest_after`, the arm held the joints sent, so the step starts from rest.
+- `commit(q_sent)`: the joints that the driver sent, when a check cut the last step. The next step starts from them.
+
 ### ReachSolver
 
 `ReachSolver::solve(target, q_ref)` finds the joints near `q_ref` that put a tool closest to a target pose. It is
@@ -268,8 +278,9 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `Side` | `name: str`, `kind: 'surface' \| 'virtual'`, `n: (x, y, z)`, `d: float` |
 | `RateLimiter` | `(limits: RateLimits)`; `step(q, dq, goal, dt: float) -> RateStep`; `step_bounds(q, dq, dt: float) -> StepBounds` |
 | `RateLimits` | `max_speed`, `max_accel`, `lower`, `upper`: one entry per joint (rad/s, rad/s², rad); `max_dt: float`: the control period (s) |
-| `RateStep` | `q`, `dq`, `accel_bound: bool` (the acceleration cap cut the change of speed), `joint_limit: list[int]` |
+| `RateStep` | `q`, `dq`, `accel_bound: bool` (the acceleration cap cut the change of speed), `joint_limit: list[int]`, `dt: float` (the time that the step counts) |
 | `StepBounds` | `least`, `most`: the least and the most turn of each joint in one step (rad) |
+| `JointStream` | `(limits: RateLimits, rest_after: float)`; `reset(q, now: float)`; `step(goal, now: float) -> RateStep`; `commit(q_sent)`; `sent`, `speeds` (copies), `started`, `limits`, `rest_after` |
 | `Attachment` | `name`, `mount_type`, `link`, `a`, `b`, `radius`, `pairs_with: list[str] \| None = None`, `self_clearance: float \| None = None` |
 | `ReachSolver` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: ReachParams = ReachParams())`; `solve(target: ndarray[4, 4], q_ref) -> ReachResult`; `tool_pose(q) -> ndarray[4, 4]` |
 | `ReachResult` | `q`, `start` (the point of the joint box nearest `q_ref`), `miss_m: float`, `miss_rad: float` |
@@ -330,6 +341,8 @@ ScaleBound speed_scale(const JointsRef& q, const JointsRef& dq_step, double dt, 
 shared_kinematics::RateLimiter limiter(RateLimits{max_speed, max_accel, lower, upper, max_dt});
 RateStep step(const VectorXd& q, const VectorXd& dq, const VectorXd& goal, double dt) const;
 StepBounds step_bounds(const VectorXd& q, const VectorXd& dq, double dt) const;  // least, most
+
+shared_kinematics::JointStream stream(RateLimits{...}, rest_after);  // reset(q, now), step(goal, now), commit(q_sent)
 
 shared_kinematics::ReachSolver solver(guard, tool_link, tool = Isometry3d::Identity(), ReachParams{});
 ReachResult solve(const Isometry3d& target, const VectorXd& q_ref) const;  // q, start, miss_m, miss_rad
@@ -410,6 +423,9 @@ g++ -std=c++17 -O2 -DNDEBUG -I include -I tests -isystem /usr/include/eigen3 tes
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_rate_limiter.cpp \
   -o test_rate_limiter
 ./test_rate_limiter
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_joint_stream.cpp \
+  -o test_joint_stream
+./test_joint_stream
 g++ -std=c++17 -O2 -DNDEBUG -I include -I tests -isystem /usr/include/eigen3 tests/bench_reach.cpp -o bench_reach
 ./bench_reach
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_tracker.cpp -o test_tracker
