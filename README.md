@@ -99,6 +99,9 @@ the time of that step. Each step goes through a `RateLimiter`, so every step kee
 - `reset(q, now)`: the arm holds `q` at rest at the time `now`.
 - `step(goal, now)`: one step toward `goal`. It counts the time since the last step, up to `max_dt`; `RateStep.dt` is
   that time. After a gap longer than `rest_after`, the arm held the joints sent, so the step starts from rest.
+- `step_bounds(now)`: the least and the most turn of each joint in a step at the time `now`, toward any goal
+  (`RateLimiter::step_bounds` from the speeds that the step starts from). A check that cuts the step takes these
+  bounds, so the step it keeps holds the caps.
 - `commit(q_sent)`: the joints that the driver sent, when a check cut the last step. The next step starts from them.
 - `set_limits(limits)`: the stream takes other limits from the next step on, and keeps the joints sent, their speeds
   and the time. A driver that turns an acceleration cap on and off keeps one stream.
@@ -109,22 +112,48 @@ the time of that step. Each step goes through a `RateLimiter`, so every step kee
 
 ### The guarded stream
 
-`GuardedStream(stream, guard)` is a `JointStream` that the guard checks on each tick. `tick(goal, q_read, now,
+`GuardedStream(stream, guard, obstacles)` is a `JointStream` that the guard checks on each tick, and the
+`ObstacleCheck` too when there are `obstacles` (`StreamObstacles{check, approach_rate}`). `tick(goal, q_read, now,
 others, use)` gives a `StreamTick` in this order:
 
 1. The guard clips the goal move from the joints sent, as far as the joints can travel before they stop
    (`RateLimiter::within_stop`). A clip of the whole move to a far goal is too slow for a tick; a later tick checks
    the rest. A cut goal is the goal of the stream.
 2. The stream steps toward the goal.
-3. The guard cuts the step on its line, as the tick check of the `Tracker` does: one part of the step, the least of
+3. With obstacles, `ObstacleCheck::clear_step` keeps the step clear at the joints sent and at the joints read, inside
+   the `step_bounds` of the stream: a point moves toward a box at most `approach_rate` times its gap per second.
+   Where the acceleration cap cannot slow the arm that much, the step is the slowest step inside the bounds. Only
+   where that step does not keep the arm clear does the step stop sharper.
+4. The guard cuts the step on its line, as the tick check of the `Tracker` does: one part of the step, the least of
    the part inside the joint range of the guard (`Guard::range_part`), the part that the clip keeps, and the
    `speed_scale` at the joints sent and at the joints read. A cut keeps each joint within its speed cap, because no
    joint takes motion from another. The stream commits a cut step. No step passes a guard cut; a cut step can pass
    the acceleration cap.
 
-`goal_cut` says that the guard or the joint range moves the goal, so the stream does not rest on it. `step_cut` says
-that the guard cut the step. With `GuardUse::kReport`, the tick runs the same checks and reports their cuts, but
-sends the steps of the stream uncut: for a move that must end where it aims. The caps and the range brake still hold.
+With `GuardUse::kEnforce`, the step that a tick sends meets each of these invariants at once:
+
+- **Speed:** each joint turns at most its speed cap times the step time.
+- **Acceleration:** each joint step is inside the `step_bounds` of the stream. A cut that stops a joint sharper (an
+  obstacle stop or a guard cut) keeps it between those bounds and rest.
+- **Joint range:** each joint stays in the range of the stream and in the clip range of the guard, or keeps its place
+  on the side where it is past a range.
+- **Guard:** no part passes a side, and no pair comes nearer than the guard allows.
+- **Obstacles:** at the joints sent and at the joints read, no point goes deeper into its clearance, and to first
+  order no point moves toward a box farther than its gap. A point moves toward a box at most `approach_rate` times
+  its gap per second, unless the acceleration cap cannot slow the arm that much.
+- **Line:** a guard cut keeps the line of the step that it cuts.
+
+No stage undoes the invariants of a stage before it. The obstacle stage slides the step along a box, inside the
+`step_bounds`: the slide keeps the motion that stays clear. The guard stage does not slide: it cuts the step on its
+line, so the arm keeps its path, and a part of a step inside the `step_bounds` stays between them and rest. A part of a
+clear step keeps each first-order obstacle bound, but its pose can curve into a clearance. So the obstacle check runs
+again on a step that the guard cut, with its range pinned to that step: the check keeps the step, or shrinks it
+toward rest. A shorter step keeps the guard cut and the line too.
+
+`goal_cut` says that the guard or the joint range moves the goal, so the stream does not rest on it. `obstacle_cut`
+says that the obstacle check moved the step, and `step_cut` that the guard cut it. With `GuardUse::kReport`, the tick
+runs the same checks and reports their cuts, but sends the steps of the stream uncut: for a move that must end where
+it aims. The caps and the range brake still hold.
 
 ### ReachSolver
 
@@ -378,10 +407,11 @@ VectorXd goal_within_range(const VectorXd& q, const VectorXd& goal) const;
 VectorXd within_stop(const VectorXd& move, const VectorXd& dq, double dt) const;
 
 shared_kinematics::JointStream stream(RateLimits{...}, rest_after);  // reset(q, now), step(goal, now), commit(q_sent)
+StepBounds step_bounds(double now) const;  // least, most
 double travel_time(const VectorXd& goal, double dt, double most = 600.0) const;
 void set_limits(RateLimits limits);  // the same joint count; the state stays
 
-shared_kinematics::GuardedStream guarded(JointStream{...}, guard);  // stream(), guard()
+shared_kinematics::GuardedStream guarded(JointStream{...}, guard, StreamObstacles{check, approach_rate});
 StreamTick tick(const VectorXd& goal, const VectorXd& q_read, double now, const std::vector<OtherBody>& others = {},
                 GuardUse use = GuardUse::kEnforce);
 
