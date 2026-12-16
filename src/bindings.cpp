@@ -280,7 +280,10 @@ PYBIND11_MODULE(_core, m) {
 
   py::class_<sk::StreamTick>(m, "StreamTick")
       .def_readonly("step", &sk::StreamTick::step)
+      .def_readonly("goal", &sk::StreamTick::goal)
       .def_readonly("goal_clip", &sk::StreamTick::goal_clip)
+      .def_readonly("step_clip", &sk::StreamTick::step_clip)
+      .def_readonly("step_scale", &sk::StreamTick::step_scale)
       .def_readonly("goal_cut", &sk::StreamTick::goal_cut)
       .def_readonly("step_cut", &sk::StreamTick::step_cut);
 

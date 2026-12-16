@@ -15,6 +15,8 @@
 
 #include "checks.hpp"
 #include "guard.hpp"
+#include "guarded_stream.hpp"
+#include "joint_stream.hpp"
 #include "rate_limiter.hpp"
 #include "reach.hpp"
 
@@ -83,14 +85,14 @@ struct TrackStep {
 };
 
 // Turns a streamed target into the joints to send in each tick: the closest reachable goal near the joints sent last,
-// cut by the guard, then reached under a speed cap and an acceleration cap. It never refuses a target and never
-// leaves the posture of the joints sent. The README states the rules.
+// then a tick of a GuardedStream toward it. It never refuses a target and never leaves the posture of the joints
+// sent. The README states the rules.
 class Tracker {
  public:
   Tracker(Guard guard, int tool_link, Eigen::Isometry3d tool, TrackParams params)
       : solver_(std::move(guard), tool_link, tool, params.reach),
         probe_(solver_.guard(), tool_link, tool, probe_params(params.reach)),
-        limiter_(limits_of(solver_.guard(), params)),
+        stream_(JointStream(limits_of(solver_.guard(), params), kNoHold), solver_.guard()),
         params_(std::move(params)) {
     require::positive(params_.standoff, "TrackParams.standoff");
     require::nonnegative(params_.slide_band, "TrackParams.slide_band");
@@ -106,14 +108,16 @@ class Tracker {
   const ReachSolver& solver() const { return solver_; }
   const TrackParams& params() const { return params_; }
   // The joints sent last; none before the first reset or step.
-  const std::optional<Eigen::VectorXd>& sent() const { return q_ref_; }
+  std::optional<Eigen::VectorXd> sent() const {
+    if (!stream_.stream().started()) return std::nullopt;
+    return stream_.stream().sent();
+  }
 
   // Starts from `q_read` at rest: at start, after a blocking move, after a fault.
   void reset(const Eigen::VectorXd& q_read) {
     guard().model().chain.check_joints(q_read);
     require::finite(q_read, "q_read");
-    q_ref_ = q_read;
-    dq_ = Eigen::VectorXd::Zero(q_read.size());
+    stream_.stream().reset(q_read, now_);
     goal_.reset();
     probe_q_.reset();
   }
@@ -146,7 +150,7 @@ class Tracker {
     TrackStep out;
     const Eigen::VectorXd q0 = start(q_read, dt, out);
     probe_q_.reset();
-    const Eigen::VectorXd inside = limiter_.goal_within_range(q0, target.q);
+    const Eigen::VectorXd inside = stream_.stream().limiter().goal_within_range(q0, target.q);
     if (inside != target.q) add(out.held, Hold::kJointLimit);
     // A goal past the window moves toward the target along the same line, as a pose goal stays in the window.
     const Eigen::VectorXd move = inside - q0;
@@ -165,6 +169,8 @@ class Tracker {
  private:
   // A slide row that the move misses by less than this is kept: the rest is rounding.
   static constexpr double kSlack = 1e-12;
+  // The stream of a tracker never starts from rest after a gap: a late tick counts max_dt and keeps the speeds.
+  static constexpr double kNoHold = std::numeric_limits<double>::max();
 
   // The solve that tells a target out of reach from a target out of the window or near a floor: no window, no damping
   // near a singularity, and no push from a floor, as the guard keeps the arm from the floors.
@@ -249,16 +255,17 @@ class Tracker {
   }
 
   // The joints to start the tick from: the joints sent last, kept within the standoff of the joints read. A stall
-  // drops the speed to 0.
+  // restarts the stream there at rest.
   Eigen::VectorXd start(const Eigen::VectorXd& q_read, double dt, TrackStep& out) {
     guard().model().chain.check_joints(q_read);
     require::finite(q_read, "q_read");
     require::positive(dt, "dt");
-    if (!q_ref_) reset(q_read);
+    JointStream& stream = stream_.stream();
+    if (!stream.started()) reset(q_read);
     const Eigen::VectorXd band = Eigen::VectorXd::Constant(q_read.size(), params_.standoff);
-    const Eigen::VectorXd q0 = q_ref_->cwiseMax(q_read - band).cwiseMin(q_read + band);
-    if (q0 != *q_ref_) {
-      dq_.setZero();
+    const Eigen::VectorXd q0 = stream.sent().cwiseMax(q_read - band).cwiseMin(q_read + band);
+    if (q0 != stream.sent()) {
+      stream.reset(q0, now_);
       add(out.held, Hold::kStall);
     }
     return q0;
@@ -358,52 +365,37 @@ class Tracker {
     std::vector<Contact> checks;
     add_contacts(guard().distances(q0, others), g, b, checks);
     if (q_read != q0) add_contacts(guard().distances(q_read, others), g, b, checks);
-    // The clip checks the part of the move that the joints can travel before they stop. Past it, the joints can brake
-    // when a later tick finds a floor.
-    const double h = std::min(dt, limiter_.limits().max_dt);
     const Eigen::VectorXd wanted = goal - q0;
     const Eigen::VectorXd move = slide(wanted, g, b);
     // Each check that bends the move holds the arm, also when the slide leaves no move for the clip to stop.
     for (Eigen::Index k = 0; k < g.rows(); ++k)
       if (g.row(k).dot(wanted) - b(k) < -kSlack) note(checks[k], out);
-    const ClipResult cut = guard().clip(q0, q0 + limiter_.within_stop(move, dq_, h), others);
-    note(cut, out);
-    out.goal = cut.fraction < 1.0 ? cut.q : Eigen::VectorXd(q0 + move);
-    const RateStep ramp = limiter_.step(q0, dq_, out.goal, dt);
-    if (ramp.accel_bound) add(out.held, Hold::kAccel);
-    if (!ramp.joint_limit.empty()) add(out.held, Hold::kJointLimit);
-    // The ramp can leave the line that the goal clip checked, so the guard checks the tick step again. One part of the
-    // step keeps its direction.
-    const Eigen::VectorXd delta = ramp.q - q0;
-    double part = 1.0;
-    if (delta.cwiseAbs().maxCoeff() > 0) {
-      const ClipResult tick = guard().clip(q0, ramp.q, others);
-      if (tick.fraction < 1.0) note(tick, out);
-      const ScaleResult sent = guard().speed_scale(q0, delta, h, others);
-      const ScaleResult read = guard().speed_scale(q_read, delta, h, others);
-      const ScaleResult& slowest = read.s < sent.s ? read : sent;
-      note(slowest, out);
-      const double kept = standoff_part(q0, delta, q_read);
-      if (kept < 1.0) add(out.held, Hold::kStall);
-      part = std::min({tick.fraction, slowest.s, kept});
+    now_ += dt;
+    const StreamTick tick = stream_.tick(q0 + move, q_read, now_, others);
+    note(tick.goal_clip, out);
+    out.goal = tick.goal;
+    if (tick.step.accel_bound) add(out.held, Hold::kAccel);
+    if (!tick.step.joint_limit.empty()) add(out.held, Hold::kJointLimit);
+    if (tick.step_clip.fraction < 1.0) note(tick.step_clip, out);
+    note(tick.step_scale, out);
+    out.q = tick.step.q;
+    out.dq = tick.step.dq;
+    // The standoff cuts the step on its line too, and the stream starts the next step from the cut.
+    const Eigen::VectorXd delta = out.q - q0;
+    const double kept = standoff_part(q0, delta, q_read);
+    if (kept < 1.0) {
+      add(out.held, Hold::kStall);
+      out.q = q0 + kept * delta;
+      out.dq = (out.q - q0) / tick.step.dt;
+      stream_.stream().commit(out.q);
     }
-    if (part < 1.0) {
-      out.q = q0 + part * delta;
-      out.dq = (out.q - q0) / h;
-    } else {
-      out.q = ramp.q;
-      out.dq = ramp.dq;
-    }
-    q_ref_ = out.q;
-    dq_ = out.dq;
   }
 
   ReachSolver solver_;
   ReachSolver probe_;
-  RateLimiter limiter_;
+  GuardedStream stream_;
   TrackParams params_;
-  std::optional<Eigen::VectorXd> q_ref_;
-  Eigen::VectorXd dq_;
+  double now_ = 0.0;                        // s: the sum of the dt of each tick
   std::optional<Eigen::VectorXd> goal_;     // the goal of the last tick, which a miss holds
   std::optional<Eigen::VectorXd> probe_q_;  // where the reach probe stopped in the last tick
 };
