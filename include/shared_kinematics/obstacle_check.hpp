@@ -36,7 +36,7 @@ struct Obstacle {
 struct ObstacleCheckParams {
   double rounding = 1e-9;  // m: each lower limit of a sphere test is this much lower, for rounding
   double reach = 1.0;      // m: no point of the sphere of a link is farther than this from a joint axis that turns it
-  int rounds = 3;          // clear_step adds the pairs that a step breaks this many times, then scales toward rest
+  int rounds = 3;          // clear_step adds the pairs that a step breaks this many times, then scales the step down
   int halvings = 4;        // clear_step halves a step that curves into a clearance this many times, then stops
   int passes = 8;          // the projection onto the pair bounds adds the bounds that the step breaks this many times
 };
@@ -168,7 +168,8 @@ class ObstacleCheck {
   const ObstacleCheckParams& params() const { return params_; }
 
   // The joint step nearest to `step` that keeps each point clear at the joints `sent` and `measured`. `step` is in
-  // [low, high], and so is the result. With `within_farthest`, no joint turns farther than the farthest of `step`.
+  // [low, high], and so is the result unless it shrinks toward rest. With `within_farthest`, no joint turns farther
+  // than the farthest of `step`.
   Eigen::VectorXd clear_step(const Eigen::VectorXd& sent, const Eigen::VectorXd& measured, const Eigen::VectorXd& step,
                              double rate, const Eigen::VectorXd& low, const Eigen::VectorXd& high,
                              bool within_farthest) {
@@ -765,8 +766,8 @@ class ObstacleCheck {
       // A shorter step keeps each bound of zero or less, and curves less
       if (within_farthest) step *= std::min(1.0, farthest / std::max(step.cwiseAbs().maxCoeff(), 1e-12));
     }
-    // The step shrinks toward the slowest step in [low, high], and toward rest where that step does not keep the
-    // approach rate either
+    // The step shrinks toward the slowest step in [low, high], and toward rest where that step moves a point toward an
+    // obstacle farther than its gap
     const Eigen::VectorXd rest = Eigen::VectorXd::Zero(n_);
     const Eigen::VectorXd slowest = rest.cwiseMax(low).cwiseMin(high);
     bool toward_slowest = (slowest.array() != 0.0).any();

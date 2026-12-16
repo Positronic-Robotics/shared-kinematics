@@ -215,20 +215,26 @@ command.
   and the clearance of its link. A clearance can be negative, so that a fingertip presses on a table.
 - **Two poses:** the check reads each gap at the joints sent and at the joints read, so an arm that sags below its
   command keeps clear too.
-- **Rate:** to first order in the step, a point moves toward an obstacle no farther than `rate` times its gap.
-  `rate` is the approach rate times the time of the step. Along an obstacle, a point moves freely.
+- **Rate:** to first order in the step, a point moves toward an obstacle no farther than `rate` times its gap,
+  unless the slowest step in `[low, high]` breaks that rate too (see Projection). `rate` is the approach rate times
+  the time of the step. Along an obstacle, a point moves freely.
 - **Curve:** a joint step turns a point on an arc. The joints that the step reaches hold each point no deeper in its
   clearance than at the start. A step that a pair curves into halves toward the slowest step, at most `halvings`
-  times, then the arm stops.
+  times, then toward rest as many times, then the arm stops.
 - **Projection:** the step that breaks a pair bound goes to the nearest step that keeps the bounds of the points that
-  it breaks, `rounds` times. Then it shrinks toward the slowest step in `[low, high]`, or toward rest, until it keeps
-  every bound.
+  it breaks, `rounds` times. Then it shrinks toward the slowest step in `[low, high]` until it keeps the approach
+  rate. The approach rate yields to the range: a caller can give the turns that its acceleration cap allows, and an
+  arm cannot slow faster than that cap. So where no step between the slowest step and `step` keeps the rate, the
+  slowest step stays if it keeps the gap law: to first order, no point moves toward an obstacle farther than its
+  gap. The gap law does not yield: where the slowest step breaks it, the step shrinks toward rest until it keeps the
+  approach rate, and can leave the range.
 - **Spheres:** a sphere around the points of each link gives a lower limit of the gaps of the link and of its
   approach. A step that the spheres keep clear returns at once, bit for bit. Else the check finds the gap of a point
   only for a link and an obstacle whose sphere can come near. The constructor refuses a `reach` lower than the
   farthest that a sphere can be from a joint axis that turns it.
-- **Range:** `step` is in `[low, high]`, and so is each joint of the result. With `within_farthest`, no joint of the
-  result turns farther than the farthest joint of `step`.
+- **Range:** `step` is in `[low, high]`, and so is each joint of the result, unless the result shrinks toward rest
+  (see Curve and Projection). With `within_farthest`, no joint of the result turns farther than the farthest joint of
+  `step`.
 
 `least_gap(q)` gives the least gap of any point to any obstacle at joints `q`. `ObstacleCheckParams` in
 `include/shared_kinematics/obstacle_check.hpp` holds each setting and its default. One instance keeps its work arrays
