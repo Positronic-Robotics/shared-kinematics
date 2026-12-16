@@ -59,6 +59,12 @@ RateLimits mixed() {
   return limits;
 }
 
+// YAM-like caps with no acceleration cap: each joint changes its speed at once.
+RateLimits no_accel() {
+  RateLimits limits = yam_like();
+  limits.max_accel = VectorXd::Constant(6, kInf);
+  return limits;
+}
 
 // Steps from `q` at rest toward `goal` until a step does not move, at most `most` steps.
 std::vector<RateStep> run(const RateLimiter& limiter, const VectorXd& q, const VectorXd& goal, int most = 20000) {
@@ -400,6 +406,86 @@ void within_stop_keeps_the_part_of_a_move_that_the_joints_can_stop_in() {
   check(std::abs(limiter.within_stop(move, fast, 0.01)(0) - travel) <= 1e-12, "a joint at its speed cap stops short");
 }
 
+// The straight step: the farthest joint turns at most its speed cap times the tick, along the line to the goal, and
+// a goal within that turn is reached in this step.
+void with_no_acceleration_cap_a_step_takes_the_line_at_the_speed_cap_and_lands_on_a_goal_in_reach() {
+  RateLimits limits = no_accel();
+  limits.lower = VectorXd::Constant(6, -kInf);
+  limits.upper = VectorXd::Constant(6, kInf);
+  const RateLimiter limiter(limits);
+  std::mt19937_64 rng(5);
+  std::uniform_real_distribution<double> unit(-1.0, 1.0);
+  int landed = 0;
+  for (int i = 0; i < 20000; ++i) {
+    VectorXd q(6), dq(6), goal(6);
+    for (int j = 0; j < 6; ++j) {
+      q(j) = 2.0 * unit(rng);
+      dq(j) = M_PI * unit(rng);
+      goal(j) = q(j) + (i % 2 == 0 ? 0.03 : 0.3) * unit(rng);
+    }
+    const double dt = 0.01 * (i % 4 == 0 ? 3.0 : 0.2 + std::abs(unit(rng)));
+    const double h = std::min(dt, 0.01);
+    const RateStep s = limiter.step(q, dq, goal, dt);
+    const double farthest = (goal - q).cwiseAbs().maxCoeff();
+    check(s.q.allFinite() && s.dq.allFinite(), "case " + std::to_string(i) + " gives a value that is not finite");
+    check(!s.accel_bound && s.joint_limit.empty(), "case " + std::to_string(i) + " names a cap that has no part");
+    if (farthest <= M_PI * h) {
+      check(s.q == goal, "case " + std::to_string(i) + " does not land on a goal within reach");
+      ++landed;
+    } else {
+      const VectorXd straight = q + (goal - q) * (M_PI * h / farthest);
+      check((s.q - straight).cwiseAbs().maxCoeff() <= 1e-15,
+            "case " + std::to_string(i) + " leaves the line or the speed cap of the straight step");
+    }
+    check((s.dq - (s.q - q) / h).cwiseAbs().maxCoeff() <= 1e-12, "case " + std::to_string(i) + " gives wrong speeds");
+  }
+  check(landed > 2000 && landed < 18000, "the cases land " + std::to_string(landed) + " times");
+}
+
+void with_no_acceleration_cap_a_joint_stops_on_its_limit_in_one_step() {
+  const RateLimiter limiter(no_accel());
+  const VectorXd q = (VectorXd(6) << 0.0, 1.0, 3.59, 1.0, -1.0, 0.0).finished();
+  const VectorXd dq = VectorXd::Constant(6, M_PI);
+  VectorXd goal = q;
+  goal(2) = 4.0;
+  const RateStep s = limiter.step(q, dq, goal, 0.01);
+  check(s.q(2) == 3.6 && s.joint_limit == std::vector<int>{2}, "joint 2 does not stop on its limit");
+  check((s.q - q).cwiseAbs().maxCoeff() == std::abs(s.q(2) - q(2)), "another joint moves");
+  const RateStep back = limiter.step(q, dq, q - VectorXd::Constant(6, 0.5), 0.01);
+  check((back.dq + VectorXd::Constant(6, M_PI)).cwiseAbs().maxCoeff() <= 1e-12,
+        "a joint at its speed cap does not turn back at once");
+}
+
+void with_no_acceleration_cap_the_bounds_and_the_stop_are_one_step_at_the_speed_cap() {
+  const RateLimiter limiter(no_accel());
+  const VectorXd q = (VectorXd(6) << 0.0, 1.0, 3.59, 1.0, -1.0, 0.0).finished();
+  const VectorXd dq = (VectorXd(6) << 0.0, 3.1, 0.5, -M_PI, 0.0, 1.0).finished();
+  const auto b = limiter.step_bounds(q, dq, 0.01);
+  check(b.least.allFinite() && b.most.allFinite(), "a bound is not finite");
+  check(std::abs(b.least(0) + M_PI * 0.01) <= 1e-15 && std::abs(b.most(0) - M_PI * 0.01) <= 1e-15,
+        "a joint at rest does not turn up to its speed cap either way");
+  check(std::abs(b.most(2) - 0.01) <= 1e-15, "a joint near its limit turns past it");
+  VectorXd move = VectorXd::Zero(6);
+  move(0) = 1.0;
+  move(1) = -0.5;
+  const VectorXd cut = limiter.within_stop(move, VectorXd::Zero(6), 0.01);
+  check((cut - M_PI * 0.01 * move).cwiseAbs().maxCoeff() <= 1e-15, "a move does not stop after one step");
+}
+
+// A joint with no acceleration cap joins a line that the capped joints set.
+void a_run_with_some_joints_capped_keeps_their_caps_and_rests_on_the_goal() {
+  RateLimits limits = mixed();
+  limits.max_accel(0) = kInf;
+  limits.max_accel(4) = kInf;
+  const RateLimiter limiter(limits);
+  for (const auto& [from, goal] : random_moves(limits, 40, 13)) {
+    const std::vector<RateStep> r = run(limiter, from, goal);
+    check_caps(limiter, r);
+    check(r.back().q == goal, "the run does not rest on the goal");
+    for (const RateStep& s : r) check(s.q.allFinite() && s.dq.allFinite(), "a step is not finite");
+  }
+}
+
 void each_input_with_no_meaning_is_refused() {
   const auto refused = [](const std::function<void()>& f) {
     try {
@@ -410,13 +496,15 @@ void each_input_with_no_meaning_is_refused() {
     return false;
   };
   const RateLimits good = yam_like();
-  std::vector<RateLimits> bad(6, good);
+  std::vector<RateLimits> bad(8, good);
   bad[0].max_speed(2) = 0.0;
-  bad[1].max_accel(0) = kInf;
+  bad[1].max_accel(0) = -1.0;
   bad[2].lower(3) = 2.0;
   bad[3].max_dt = 0.0;
   bad[4].upper = VectorXd::Zero(5);
   bad[5].max_speed(1) = std::nan("");
+  bad[6].max_accel(3) = std::nan("");
+  bad[7].max_speed(0) = kInf;
   for (std::size_t i = 0; i < bad.size(); ++i)
     check(refused([&] { RateLimiter{bad[i]}; }), "bad limits " + std::to_string(i) + " are taken");
   const RateLimiter limiter(good);
@@ -469,6 +557,14 @@ int main() {
       {"goal_within_range_moves_a_goal_past_the_range_onto_it", goal_within_range_moves_a_goal_past_the_range_onto_it},
       {"within_stop_keeps_the_part_of_a_move_that_the_joints_can_stop_in",
        within_stop_keeps_the_part_of_a_move_that_the_joints_can_stop_in},
+      {"with_no_acceleration_cap_a_step_takes_the_line_at_the_speed_cap_and_lands_on_a_goal_in_reach",
+       with_no_acceleration_cap_a_step_takes_the_line_at_the_speed_cap_and_lands_on_a_goal_in_reach},
+      {"with_no_acceleration_cap_a_joint_stops_on_its_limit_in_one_step",
+       with_no_acceleration_cap_a_joint_stops_on_its_limit_in_one_step},
+      {"with_no_acceleration_cap_the_bounds_and_the_stop_are_one_step_at_the_speed_cap",
+       with_no_acceleration_cap_the_bounds_and_the_stop_are_one_step_at_the_speed_cap},
+      {"a_run_with_some_joints_capped_keeps_their_caps_and_rests_on_the_goal",
+       a_run_with_some_joints_capped_keeps_their_caps_and_rests_on_the_goal},
       {"each_input_with_no_meaning_is_refused", each_input_with_no_meaning_is_refused},
       {"the_core_gives_the_recorded_result_of_each_case", the_core_gives_the_recorded_result_of_each_case},
   };

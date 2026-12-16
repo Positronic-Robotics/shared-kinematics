@@ -80,6 +80,12 @@ stall. The limiter keeps no state. Each joint has a speed cap `max_speed` and an
   cap. It passes the cap only when the input speed is too high to stop in the range, for example after a goal change
   near a limit. `joint_limit` names each joint that the brake slows.
 - **Late tick:** a step counts `min(dt, max_dt)` s, with `max_dt` the control period. A late tick does not catch up.
+- **No acceleration cap:** a `max_accel` of `inf` is no acceleration cap for that joint. Its speed changes in one
+  step, and it can stop at once, so its stop speed is `d / dt`. When no joint of the line has a cap, a step goes
+  along the line with the farthest joint at its speed cap, and a goal within one step is reached in that step, bit
+  for bit. A joint with no cap on a line with capped joints takes the one scale of the line, so the capped joints
+  set its speed. `step_bounds` and `within_stop` give one step at the speed cap for that joint. A `TrackParams`
+  takes the same `max_accel` for its limiter.
 
 `RateLimiter.step_bounds(q, dq, dt)` gives the least and the most turn of each joint in one step toward any goal:
 the speed between `dq` and the speed cap, within the acceleration cap, then the joint range brake. Each step of `step`
@@ -343,7 +349,7 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005`, `pad_margin: float = 0.0`, `touch_speed: float = 0.05` (m/s), `press_cap: float = 10.0` (N) |
 | `Side` | `name: str`, `kind: 'surface' \| 'virtual'`, `n: (x, y, z)`, `d: float` |
 | `RateLimiter` | `(limits: RateLimits)`; `step(q, dq, goal, dt: float) -> RateStep`; `step_bounds(q, dq, dt: float) -> StepBounds` |
-| `RateLimits` | `max_speed`, `max_accel`, `lower`, `upper`: one entry per joint (rad/s, rad/s², rad); `max_dt: float`: the control period (s) |
+| `RateLimits` | `max_speed`, `max_accel`, `lower`, `upper`: one entry per joint (rad/s, rad/s², rad); `inf` in `max_accel` is no acceleration cap; `max_dt: float`: the control period (s) |
 | `RateStep` | `q`, `dq`, `accel_bound: bool` (the acceleration cap cut the change of speed), `joint_limit: list[int]`, `dt: float` (the time that the step counts) |
 | `StepBounds` | `least`, `most`: the least and the most turn of each joint in one step (rad) |
 | `JointStream` | `(limits: RateLimits, rest_after: float)`; `reset(q, now: float)`; `step(goal, now: float) -> RateStep`; `commit(q_sent)`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `limits`, `rest_after` |

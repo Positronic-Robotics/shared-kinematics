@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -104,6 +105,19 @@ void travel_time_is_the_time_of_the_run() {
 // isZero lets a speed of 1e-15 rad/s pass as rest; a stream rests at exactly zero speed.
 bool rests_on(const JointStream& stream, const VectorXd& goal) {
   return stream.sent() == goal && (stream.speeds().array() == 0.0).all();
+}
+
+void with_no_acceleration_cap_travel_time_is_the_run_at_the_speed_cap() {
+  RateLimits limits = yam_like();
+  limits.max_accel = VectorXd::Constant(6, std::numeric_limits<double>::infinity());
+  JointStream stream(limits, kRestAfter);
+  stream.reset(kStart, 0.0);
+  const double planned = stream.travel_time(kGoal, kTick);
+  int steps = 0;
+  while (!(stream.sent() == kGoal && stream.speeds().isZero()) && steps < 100) stream.step(kGoal, ++steps * kTick);
+  // Joint 1 sets the line: 0.7 rad at 2 rad/s is 35 steps, and a last step holds the goal at zero speed.
+  check(steps == 36, "the run takes " + std::to_string(steps) + " steps, not 36");
+  check(std::abs(planned - 35 * kTick) <= 1e-9, "travel_time " + std::to_string(planned) + " s is not 35 steps");
 }
 
 // travel_time counts the time between two steps, also past max_dt and past rest_after.
@@ -207,6 +221,8 @@ int main() {
       {"a_gap_longer_than_rest_after_starts_from_rest", a_gap_longer_than_rest_after_starts_from_rest},
       {"commit_takes_the_joints_sent_and_their_speeds", commit_takes_the_joints_sent_and_their_speeds},
       {"travel_time_is_the_time_of_the_run", travel_time_is_the_time_of_the_run},
+      {"with_no_acceleration_cap_travel_time_is_the_run_at_the_speed_cap",
+       with_no_acceleration_cap_travel_time_is_the_run_at_the_speed_cap},
       {"travel_time_counts_the_time_between_steps", travel_time_counts_the_time_between_steps},
       {"travel_time_goes_on_after_a_stop_on_the_way_back", travel_time_goes_on_after_a_stop_on_the_way_back},
       {"set_limits_keeps_the_state_and_steps_with_the_new_limits",

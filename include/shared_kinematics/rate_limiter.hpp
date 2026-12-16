@@ -17,7 +17,7 @@ namespace shared_kinematics {
 // The caps of a RateLimiter, one entry per joint.
 struct RateLimits {
   Eigen::VectorXd max_speed;  // rad/s
-  Eigen::VectorXd max_accel;  // rad/s^2
+  Eigen::VectorXd max_accel;  // rad/s^2; +inf is no acceleration cap
   Eigen::VectorXd lower;      // the joint range, rad; an infinite bound is no limit on that side
   Eigen::VectorXd upper;
   // The most time that one step counts, s: the control period, so a late tick does not catch up. 0 is refused.
@@ -48,7 +48,7 @@ class RateLimiter {
     for (Eigen::Index j = 0; j < n; ++j) {
       const std::string joint = " of joint " + std::to_string(j);
       require::positive(limits_.max_speed(j), "RateLimits.max_speed" + joint);
-      require::positive(limits_.max_accel(j), "RateLimits.max_accel" + joint);
+      require::cap(limits_.max_accel(j), "RateLimits.max_accel" + joint);
       require::joint_range(limits_.lower(j), limits_.upper(j), "RateLimits" + joint);
     }
     require::positive(limits_.max_dt, "RateLimits.max_dt");
@@ -67,7 +67,9 @@ class RateLimiter {
     RateStep out;
     out.dt = h;
     const Eigen::VectorXd aim = inside_range(q, goal, out.joint_limit);
-    const Eigen::VectorXd wanted = wanted_speeds(q, aim, h);
+    const double rate = line_rate(q, aim, h);
+    const Eigen::VectorXd wanted = std::isinf(rate) ? Eigen::VectorXd(Eigen::VectorXd::Zero(q.size()))
+                                                    : Eigen::VectorXd((aim - q) * rate);
     Eigen::VectorXd speeds = accel_capped(dq, wanted, h, out.accel_bound);
     const std::vector<int> braked = brake_at_range(q, h, speeds);
     std::vector<int>& limited = out.joint_limit;
@@ -78,6 +80,7 @@ class RateLimiter {
     // The clamps remove rounding only, for example of a fused multiply-add: a step that no cap cuts goes along the
     // line and stops short of the aim, and no step passes the joint range.
     const bool uncut = !out.accel_bound && braked.empty();
+    if (uncut && rate >= 1.0 / h) out.q = aim;  // the line ends in this step
     for (int j = 0; j < joint_count(); ++j) {
       if (uncut) out.q(j) = std::clamp(out.q(j), std::min(aim(j), q(j)), std::max(aim(j), q(j)));
       out.q(j) = std::clamp(out.q(j), std::min(limits_.lower(j), q(j)), std::max(limits_.upper(j), q(j)));
@@ -140,15 +143,14 @@ class RateLimiter {
     return aim;
   }
 
-  // The speeds along the line from q to aim that keep each speed cap and can stop on aim.
-  Eigen::VectorXd wanted_speeds(const Eigen::VectorXd& q, const Eigen::VectorXd& aim, double h) const {
-    const Eigen::VectorXd line = aim - q;
-    double rate = std::numeric_limits<double>::infinity();  // speed per rad of the line, 1/s
+  // The speed per rad of the line from q to aim, 1/s, that keeps each speed cap and can stop on aim. +inf if q is aim.
+  double line_rate(const Eigen::VectorXd& q, const Eigen::VectorXd& aim, double h) const {
+    double rate = std::numeric_limits<double>::infinity();
     for (int j = 0; j < joint_count(); ++j) {
-      const double distance = std::abs(line(j));
+      const double distance = std::abs(aim(j) - q(j));
       if (distance > 0) rate = std::min({rate, limits_.max_speed(j) / distance, stop_rate(j, distance, h)});
     }
-    return std::isinf(rate) ? Eigen::VectorXd(Eigen::VectorXd::Zero(line.size())) : Eigen::VectorXd(line * rate);
+    return rate;
   }
 
   // One scale on the change of all joint speeds keeps the direction of the change.
@@ -187,6 +189,7 @@ class RateLimiter {
   // stop_speed / distance. This root form does not subtract two near-equal numbers when distance is small.
   double stop_rate(int j, double distance, double h) const {
     const double a = limits_.max_accel(j);
+    if (std::isinf(a)) return 1.0 / h;  // the joint stops at once, so it may reach the end of distance in this step
     const double brake = a * h;
     return 2.0 * a / (std::sqrt(brake * brake + 2.0 * a * distance) + brake);
   }

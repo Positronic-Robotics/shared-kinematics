@@ -17,8 +17,8 @@ from shared_kinematics import _core, box, tables
 SIGNED = {'d', 'pad_allowance', 'rigid_allowance', 'lower', 'upper'}
 # The fields of one type whose sign has a meaning: the clearance of the points of a fingertip that presses on a table.
 SIGNED_OF = {'LinkPoints': {'clearance'}}
-# An infinite joint limit is no limit on that side.
-NO_LIMIT = {'lower': -math.inf, 'upper': math.inf, 'window': math.inf}
+# An infinite joint limit is no limit on that side, and an infinite max_accel is no acceleration cap.
+NO_LIMIT = {'lower': -math.inf, 'upper': math.inf, 'window': math.inf, 'max_accel': math.inf}
 # The values that each int field or index refuses: a count below its least, an index outside its list.
 INT_BAD = {
     'least_samples': [0],
