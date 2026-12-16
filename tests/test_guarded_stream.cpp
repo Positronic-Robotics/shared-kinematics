@@ -22,8 +22,13 @@ using shared_kinematics::Guard;
 using shared_kinematics::GuardedStream;
 using shared_kinematics::GuardUse;
 using shared_kinematics::JointStream;
+using shared_kinematics::LinkPoints;
+using shared_kinematics::Obstacle;
+using shared_kinematics::ObstacleCheck;
+using shared_kinematics::ObstacleCheckParams;
 using shared_kinematics::RateLimits;
 using shared_kinematics::RateStep;
+using shared_kinematics::StreamObstacles;
 using shared_kinematics::StreamTick;
 
 struct Failure {
@@ -181,6 +186,62 @@ void a_goal_past_the_joint_range_is_cut() {
   check(!g.tick(fr3::low(), fr3::low(), 2 * kTick).goal_cut, "a goal inside the range is cut");
 }
 
+// A wall 8 cm to the left of the flange and the pad point at low(), and three points of the flange in its check.
+ObstacleCheck wall_check() {
+  LinkPoints flange{fr3::kFlange, Eigen::Matrix3Xd(3, 3), VectorXd::Constant(3, 0.03), 0.01};
+  flange.points << 0, 0, 0, 0, 0, 0, 0, 0.08, 0.155;
+  ObstacleCheckParams params;
+  params.reach = 1.3;  // the flange is up to 1.17 m from joint 1
+  return ObstacleCheck(fr3::chain(), {flange}, {Obstacle{{0.3, 0.12, 0.0}, {0.9, 0.3, 0.6}}},
+                       Eigen::Isometry3d::Identity(), params);
+}
+
+// low() with joint 1 turned 0.5 rad to the left: the flange 7.5 cm into the clearance of the wall.
+VectorXd past_the_wall() {
+  VectorXd q = fr3::low();
+  q(0) += 0.5;
+  return q;
+}
+
+// The plain stream takes the flange into the wall. With the obstacle stage, no tick goes deeper into the clearance.
+void the_obstacle_stage_keeps_the_flange_out_of_a_wall() {
+  ObstacleCheck wall = wall_check();
+  GuardedStream plain = boxed();
+  GuardedStream kept(stream7(), Guard(fr3::model(), fr3::box()), StreamObstacles{wall_check(), 2.0});
+  plain.stream().reset(fr3::low(), 0.0);
+  kept.stream().reset(fr3::low(), 0.0);
+  double plain_least = wall.least_gap(fr3::low());
+  bool cut = false;
+  for (int i = 1; i <= 200; ++i) {
+    const StreamTick free = plain.tick(past_the_wall(), plain.stream().sent(), i * kTick);
+    plain_least = std::min(plain_least, wall.least_gap(free.step.q));
+    const VectorXd sent = kept.stream().sent();
+    const StreamTick t = kept.tick(past_the_wall(), sent, i * kTick);
+    const std::string at = "tick " + std::to_string(i);
+    check(wall.least_gap(t.step.q) >= std::min(wall.least_gap(sent), 0.0) - 1e-9, at + " goes into the wall");
+    check((t.step.q - sent).cwiseAbs().maxCoeff() <= kSpeed * t.step.dt + 1e-12, at + " passes the speed cap");
+    cut |= t.obstacle_cut;
+  }
+  check(plain_least < -0.05, "the plain stream keeps out of the wall");
+  check(cut, "no tick says that the obstacle check cut its step");
+}
+
+// kReport sends the steps of a plain stream into the wall and names the cut.
+void report_sends_the_stream_steps_into_a_wall_and_names_the_cut() {
+  GuardedStream g(stream7(), Guard(fr3::model()), StreamObstacles{wall_check(), 2.0});
+  JointStream plain = stream7();
+  g.stream().reset(fr3::low(), 0.0);
+  plain.reset(fr3::low(), 0.0);
+  bool cut = false;
+  for (int i = 1; i <= 100; ++i) {
+    const StreamTick t = g.tick(past_the_wall(), g.stream().sent(), i * kTick, {}, GuardUse::kReport);
+    const RateStep want = plain.step(past_the_wall(), i * kTick);
+    check(t.step.q == want.q, "tick " + std::to_string(i) + " is not the stream step");
+    cut |= t.obstacle_cut;
+  }
+  check(cut, "no tick names the cut of a goal in the wall");
+}
+
 void each_call_with_no_meaning_is_refused() {
   const auto refused = [](const std::function<void()>& call) {
     try {
@@ -194,6 +255,12 @@ void each_call_with_no_meaning_is_refused() {
   };
   const RateLimits six{VectorXd::Ones(6), VectorXd::Ones(6), -VectorXd::Ones(6), VectorXd::Ones(6), kTick};
   check(refused([&] { GuardedStream(JointStream(six, 0.04), Guard(fr3::model())); }), "a 6-joint stream is taken");
+  const auto with = [](ObstacleCheck check, double rate) {
+    GuardedStream(stream7(), Guard(fr3::model()), StreamObstacles{std::move(check), rate});
+  };
+  check(refused([&] { with(ObstacleCheck(fr3::six_joint_model().chain, {}, {}), 2.0); }), "a 6-joint check is taken");
+  for (const double rate : {0.0, -1.0, std::nan(""), HUGE_VAL})
+    check(refused([&] { with(wall_check(), rate); }), "an approach_rate of " + std::to_string(rate) + " is taken");
   GuardedStream g = boxed();
   const VectorXd q = fr3::low();
   check(refused([&] { g.tick(q, q, 1.0); }), "a tick before the reset is taken");
@@ -211,6 +278,9 @@ int main() {
       {"report_sends_the_stream_steps_and_names_the_cuts", report_sends_the_stream_steps_and_names_the_cuts},
       {"enforce_stops_short_of_a_goal_past_the_desk", enforce_stops_short_of_a_goal_past_the_desk},
       {"a_goal_past_the_joint_range_is_cut", a_goal_past_the_joint_range_is_cut},
+      {"the_obstacle_stage_keeps_the_flange_out_of_a_wall", the_obstacle_stage_keeps_the_flange_out_of_a_wall},
+      {"report_sends_the_stream_steps_into_a_wall_and_names_the_cut",
+       report_sends_the_stream_steps_into_a_wall_and_names_the_cut},
       {"each_call_with_no_meaning_is_refused", each_call_with_no_meaning_is_refused},
   };
   int failed = 0;

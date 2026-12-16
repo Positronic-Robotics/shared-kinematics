@@ -53,13 +53,18 @@ class JointStream {
   // One step toward `goal` at the time `now`. The stream keeps the step as the joints sent.
   RateStep step(const Eigen::VectorXd& goal, double now) {
     const double dt = elapsed(now);
-    if (dt > rest_after_) speeds_.setZero();
-    RateStep out = limiter_.step(sent_, speeds_, goal, dt);
+    RateStep out = limiter_.step(sent_, speeds_after(dt), goal, dt);
     before_ = std::exchange(sent_, out.q);
     speeds_ = out.dq;
     at_ = now;
     last_dt_ = out.dt;
     return out;
+  }
+
+  // The bounds of step(goal, now).q - sent over all goals, per joint.
+  StepBounds step_bounds(double now) const {
+    const double dt = elapsed(now);
+    return limiter_.step_bounds(sent_, speeds_after(dt), dt);
   }
 
   // The joints that the driver sent for the last step, when a check cut that step. The next step starts from them,
@@ -96,6 +101,11 @@ class JointStream {
     require::finite(now, "now");
     if (!(now > at_)) throw std::invalid_argument("now is not after the time of the last step");
     return now - at_;
+  }
+
+  // The speeds that a step after `dt` s starts from: from rest after a hold.
+  Eigen::VectorXd speeds_after(double dt) const {
+    return dt > rest_after_ ? Eigen::VectorXd::Zero(speeds_.size()) : speeds_;
   }
 
   void check_max_dt(const RateLimiter& limiter) const {

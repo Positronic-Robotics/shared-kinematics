@@ -147,6 +147,26 @@ void set_limits_keeps_the_state_and_steps_with_the_new_limits() {
   check(stream.step(kGoal, 11 * kTick).q == want.q, "the step after set_limits does not keep the new limits");
 }
 
+// Goals that turn back and gaps past rest_after: each step is inside the bounds that step_bounds gives before it.
+void step_bounds_hold_each_step_after_a_tick_or_a_hold() {
+  JointStream stream(yam_like(), kRestAfter);
+  stream.reset(kStart, 0.0);
+  double now = 0.0;
+  int on_a_bound = 0;
+  for (int i = 1; i <= 300; ++i) {
+    const VectorXd& goal = (i / 20) % 2 ? kStart : kGoal;
+    now += i % 50 == 0 ? 0.06 : kTick;
+    const shared_kinematics::StepBounds bounds = stream.step_bounds(now);
+    const VectorXd q = stream.sent();
+    const VectorXd turn = stream.step(goal, now).q - q;
+    check(((turn - bounds.least).array() >= -1e-12).all() && ((bounds.most - turn).array() >= -1e-12).all(),
+          "step " + std::to_string(i) + " leaves its bounds");
+    on_a_bound += ((turn - bounds.least).cwiseAbs().minCoeff() <= 1e-12) ||
+                  ((bounds.most - turn).cwiseAbs().minCoeff() <= 1e-12);
+  }
+  check(on_a_bound >= 20, "only " + std::to_string(on_a_bound) + " steps meet a bound: the caps do not bind");
+}
+
 void each_call_with_no_meaning_is_refused() {
   const auto refused = [](const std::function<void()>& f) {
     try {
@@ -167,11 +187,13 @@ void each_call_with_no_meaning_is_refused() {
   JointStream stream(yam_like(), kRestAfter);
   check(refused([&] { stream.step(kGoal, 1.0); }), "a step before a reset is taken");
   check(refused([&] { stream.travel_time(kGoal, kTick); }), "a travel_time before a reset is taken");
+  check(refused([&] { stream.step_bounds(1.0); }), "a step_bounds before a reset is taken");
   check(refused([&] { stream.reset(VectorXd::Zero(5), 0.0); }), "a reset to 5 joints is taken");
   stream.reset(kStart, 1.0);
   check(refused([&] { stream.commit(kStart); }), "a commit before a step is taken");
   check(refused([&] { stream.travel_time(kGoal, 0.0); }), "a travel_time in steps of 0 s is taken");
   check(refused([&] { stream.step(kGoal, 1.0); }), "a step at the time of the reset is taken");
+  check(refused([&] { stream.step_bounds(1.0); }), "the step_bounds at the time of the reset are taken");
   check(refused([&] { stream.step(kGoal, std::nan("")); }), "a step at no time is taken");
   stream.step(kGoal, 1.01);
   check(refused([&] { stream.commit(VectorXd::Constant(6, std::nan(""))); }), "a commit of NaN joints is taken");
@@ -189,6 +211,7 @@ int main() {
       {"travel_time_goes_on_after_a_stop_on_the_way_back", travel_time_goes_on_after_a_stop_on_the_way_back},
       {"set_limits_keeps_the_state_and_steps_with_the_new_limits",
        set_limits_keeps_the_state_and_steps_with_the_new_limits},
+      {"step_bounds_hold_each_step_after_a_tick_or_a_hold", step_bounds_hold_each_step_after_a_tick_or_a_hold},
       {"each_call_with_no_meaning_is_refused", each_call_with_no_meaning_is_refused},
   };
   int failed = 0;
