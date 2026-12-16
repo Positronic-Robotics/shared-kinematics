@@ -26,12 +26,6 @@ struct LockedTracker {
   std::mutex lock;
 };
 
-// GuardedStream::tick releases the GIL, so the lock keeps two threads from changing one stream at once.
-struct LockedGuardedStream {
-  sk::GuardedStream stream;
-  std::mutex lock;
-};
-
 // ObstacleCheck keeps its work arrays between calls, and its calls release the GIL, so the lock serializes them.
 struct LockedObstacleCheck {
   sk::ObstacleCheck check;
@@ -290,8 +284,12 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("goal_cut", &sk::StreamTick::goal_cut)
       .def_readonly("step_cut", &sk::StreamTick::step_cut);
 
-  // Each call takes the lock. sent and speeds are copies.
-  using Locked = LockedGuardedStream;
+  // tick releases the GIL, so each call takes the lock: two threads do not change one stream at once. sent and speeds
+  // are copies.
+  struct Locked {
+    sk::GuardedStream stream;
+    std::mutex lock;
+  };
   py::class_<Locked>(m, "GuardedStream")
       .def(py::init([](sk::JointStream stream, sk::Guard guard) {
              return new Locked{sk::GuardedStream(std::move(stream), std::move(guard)), {}};
