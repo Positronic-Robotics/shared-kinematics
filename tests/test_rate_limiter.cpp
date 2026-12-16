@@ -486,6 +486,38 @@ void a_run_with_some_joints_capped_keeps_their_caps_and_rests_on_the_goal() {
   }
 }
 
+void the_stop_speed_leaves_a_rest_that_the_joint_can_stop_in() {
+  std::mt19937 rng(17);
+  std::uniform_real_distribution<double> unit(0.0, 1.0);
+  for (int i = 0; i < 20000; ++i) {
+    const double distance = 1e-6 + 5.0 * unit(rng);
+    const double dt = 1e-4 + 0.1 * unit(rng);
+    const double accel = 0.5 + 200.0 * unit(rng);
+    const double v = RateLimiter::stop_speed(distance, dt, accel);
+    const std::string at = " at case " + std::to_string(i);
+    check(v > 0 && v * dt <= distance, "the step of the stop speed leaves the rest" + at);
+    check(std::abs(v * v + 2 * accel * dt * v - 2 * accel * distance) <= 1e-12 * 2 * accel * distance,
+          "the stop speed does not solve v^2 + 2 a dt v = 2 a d" + at);
+  }
+}
+
+void the_stop_speed_is_zero_at_or_past_the_limit_and_infinite_with_no_limit() {
+  for (const double distance : {0.0, -0.3, -kInf})
+    check(RateLimiter::stop_speed(distance, 0.01, 12.0) == 0.0, "a joint at or past its limit has a stop speed");
+  check(RateLimiter::stop_speed(kInf, 0.01, 12.0) == kInf, "a joint with no limit has a finite stop speed");
+  check(RateLimiter::stop_speed(0.2, 0.01, kInf) == 0.2 * (1.0 / 0.01),
+        "with no acceleration cap the stop speed does not reach the rest in one step");
+}
+
+void the_step_bounds_brake_at_the_stop_speed() {
+  const RateLimiter limiter(yam_like());
+  VectorXd q = VectorXd::Constant(6, 0.5);
+  q(3) = 1.6 - 0.2;
+  const VectorXd dq = VectorXd::Constant(6, M_PI);
+  check(limiter.step_bounds(q, dq, 0.01).most(3) == RateLimiter::stop_speed(1.6 - q(3), 0.01, 12.0) * 0.01,
+        "the range brake of joint 3 is not its stop speed");
+}
+
 void each_input_with_no_meaning_is_refused() {
   const auto refused = [](const std::function<void()>& f) {
     try {
@@ -517,6 +549,13 @@ void each_input_with_no_meaning_is_refused() {
   check(refused([&] { limiter.within_stop(q, q, 0.0); }), "dt 0 of within_stop is taken");
   check(refused([&] { limiter.goal_within_range(q, VectorXd::Constant(6, std::nan(""))); }), "a NaN goal is taken");
   check(refused([&] { limiter.within_stop(VectorXd::Zero(5), q, 0.01); }), "within_stop takes 5 joints");
+  const double nan = std::nan("");
+  check(refused([&] { RateLimiter::stop_speed(nan, 0.01, 12.0); }), "a NaN distance to stop in is taken");
+  for (const double dt : {0.0, -0.01, kInf, nan})
+    check(refused([&] { RateLimiter::stop_speed(0.2, dt, 12.0); }), "the stop speed takes dt " + std::to_string(dt));
+  for (const double accel : {0.0, -1.0, nan})
+    check(refused([&] { RateLimiter::stop_speed(0.2, 0.01, accel); }),
+          "the stop speed takes the acceleration cap " + std::to_string(accel));
 }
 
 void the_core_gives_the_recorded_result_of_each_case() {
@@ -565,6 +604,11 @@ int main() {
        with_no_acceleration_cap_the_bounds_and_the_stop_are_one_step_at_the_speed_cap},
       {"a_run_with_some_joints_capped_keeps_their_caps_and_rests_on_the_goal",
        a_run_with_some_joints_capped_keeps_their_caps_and_rests_on_the_goal},
+      {"the_stop_speed_leaves_a_rest_that_the_joint_can_stop_in",
+       the_stop_speed_leaves_a_rest_that_the_joint_can_stop_in},
+      {"the_stop_speed_is_zero_at_or_past_the_limit_and_infinite_with_no_limit",
+       the_stop_speed_is_zero_at_or_past_the_limit_and_infinite_with_no_limit},
+      {"the_step_bounds_brake_at_the_stop_speed", the_step_bounds_brake_at_the_stop_speed},
       {"each_input_with_no_meaning_is_refused", each_input_with_no_meaning_is_refused},
       {"the_core_gives_the_recorded_result_of_each_case", the_core_gives_the_recorded_result_of_each_case},
   };
