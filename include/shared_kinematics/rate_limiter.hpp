@@ -146,6 +146,14 @@ class RateLimiter {
   }
 
  private:
+  // stop_speed / distance, for a distance above 0: the v of v^2 + 2 a h v = 2 a distance, per rad. This root form
+  // does not subtract two near-equal numbers when distance is small.
+  static double stop_rate(double distance, double h, double a) {
+    if (std::isinf(a)) return 1.0 / h;  // the joint stops at once, so it may reach the end of distance in this step
+    const double brake = a * h;
+    return 2.0 * a / (std::sqrt(brake * brake + 2.0 * a * distance) + brake);
+  }
+
   // goal_within_range, and each joint whose goal it moves.
   Eigen::VectorXd inside_range(const Eigen::VectorXd& q, const Eigen::VectorXd& goal, std::vector<int>& cut) const {
     const Eigen::VectorXd aim = goal_within_range(q, goal);
@@ -190,14 +198,6 @@ class RateLimiter {
       braked.push_back(j);
     }
     return braked;
-  }
-
-  // stop_speed / distance, for a distance above 0: the v of v^2 + 2 a h v = 2 a distance, per rad. This root form
-  // does not subtract two near-equal numbers when distance is small.
-  static double stop_rate(double distance, double h, double a) {
-    if (std::isinf(a)) return 1.0 / h;  // the joint stops at once, so it may reach the end of distance in this step
-    const double brake = a * h;
-    return 2.0 * a / (std::sqrt(brake * brake + 2.0 * a * distance) + brake);
   }
 
   void check_joints(const Eigen::VectorXd& x, const std::string& what) const {
