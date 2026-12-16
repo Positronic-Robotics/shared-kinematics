@@ -75,8 +75,8 @@ stall. The limiter keeps no state. Each joint has a speed cap `max_speed` and an
 - **Stop:** the stop speed `v` of a step of `dt` s solves `v^2 + 2 a dt v = 2 a d` for the rest `d`. After that step,
   the joint can still stop within the new rest at its cap for a next step of any length. So a shorter tick does not
   pass the goal. Near the goal, each step covers most of the rest, and the joints rest on the goal, bit for bit, a
-  few steps later. `RateLimiter.stop_speed(distance, dt, accel)` gives this speed, so a driver that brakes outside a
-  limiter uses the same rule. It is 0 for a distance that is not above 0, and `inf` for an infinite distance.
+  few steps later. `RateLimiter.stop_speed(distance, dt, accel)` gives this speed. It is 0 for a distance that is not
+  above 0, and `inf` for an infinite distance.
 - **Joint range:** each joint brakes so that it can stop inside its range. This brake comes after the acceleration
   cap. It passes the cap only when the input speed is too high to stop in the range, for example after a goal change
   near a limit. `joint_limit` names each joint that the brake slows.

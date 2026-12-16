@@ -136,7 +136,7 @@ class RateLimiter {
 
   // The highest speed, rad/s, of a step of `dt` s after which a joint can still stop within the rest of `distance`,
   // rad, at the acceleration cap `accel`, rad/s^2 (+inf is no cap). 0 for a distance that is not above 0, and +inf for
-  // an infinite distance: no limit on that side. The README states the rule.
+  // an infinite distance: no limit on that side.
   static double stop_speed(double distance, double dt, double accel) {
     require::not_nan(distance, "distance");
     require::positive(dt, "dt");
