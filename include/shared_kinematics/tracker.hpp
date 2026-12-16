@@ -92,7 +92,8 @@ class Tracker {
   Tracker(Guard guard, int tool_link, Eigen::Isometry3d tool, TrackParams params)
       : solver_(std::move(guard), tool_link, tool, params.reach),
         probe_(solver_.guard(), tool_link, tool, probe_params(params.reach)),
-        stream_(JointStream(limits_of(solver_.guard(), params), kNoHold), solver_.guard()),
+        // No gap is a hold: a late tick counts max_dt and keeps the speeds of the stream.
+        stream_(JointStream(limits_of(solver_.guard(), params), std::numeric_limits<double>::max()), solver_.guard()),
         params_(std::move(params)) {
     require::positive(params_.standoff, "TrackParams.standoff");
     require::nonnegative(params_.slide_band, "TrackParams.slide_band");
@@ -169,8 +170,6 @@ class Tracker {
  private:
   // A slide row that the move misses by less than this is kept: the rest is rounding.
   static constexpr double kSlack = 1e-12;
-  // The stream of a tracker never starts from rest after a gap: a late tick counts max_dt and keeps the speeds.
-  static constexpr double kNoHold = std::numeric_limits<double>::max();
 
   // The solve that tells a target out of reach from a target out of the window or near a floor: no window, no damping
   // near a singularity, and no push from a floor, as the guard keeps the arm from the floors.
