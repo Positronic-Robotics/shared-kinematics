@@ -133,6 +133,20 @@ void travel_time_goes_on_after_a_stop_on_the_way_back() {
         "travel_time " + std::to_string(planned) + " s is not the run of " + std::to_string(steps - 1) + " steps");
 }
 
+void set_limits_keeps_the_state_and_steps_with_the_new_limits() {
+  JointStream stream(yam_like(), kRestAfter);
+  stream.reset(kStart, 0.0);
+  for (int i = 1; i <= 10; ++i) stream.step(kGoal, i * kTick);
+  RateLimits capped = yam_like();
+  capped.max_accel = VectorXd::Constant(6, 3.0);
+  const VectorXd q = stream.sent(), dq = stream.speeds();
+  stream.set_limits(capped);
+  check(stream.sent() == q && stream.speeds() == dq, "set_limits changes the state of the stream");
+  check(stream.limiter().limits().max_accel == capped.max_accel, "set_limits does not keep the new limits");
+  const RateStep want = RateLimiter(capped).step(q, dq, kGoal, 11 * kTick - 10 * kTick);
+  check(stream.step(kGoal, 11 * kTick).q == want.q, "the step after set_limits does not keep the new limits");
+}
+
 void each_call_with_no_meaning_is_refused() {
   const auto refused = [](const std::function<void()>& f) {
     try {
@@ -144,6 +158,12 @@ void each_call_with_no_meaning_is_refused() {
   };
   check(refused([] { JointStream(yam_like(), 0.005); }), "rest_after under max_dt is taken");
   check(refused([] { JointStream(yam_like(), std::nan("")); }), "a NaN rest_after is taken");
+  RateLimits slow_tick = yam_like();
+  slow_tick.max_dt = 0.1;
+  check(refused([&] { JointStream(yam_like(), kRestAfter).set_limits(slow_tick); }), "max_dt over rest_after is taken");
+  RateLimits five = yam_like();
+  for (VectorXd* v : {&five.max_speed, &five.max_accel, &five.lower, &five.upper}) v->conservativeResize(5);
+  check(refused([&] { JointStream(yam_like(), kRestAfter).set_limits(five); }), "limits of 5 joints are taken");
   JointStream stream(yam_like(), kRestAfter);
   check(refused([&] { stream.step(kGoal, 1.0); }), "a step before a reset is taken");
   check(refused([&] { stream.travel_time(kGoal, kTick); }), "a travel_time before a reset is taken");
@@ -167,6 +187,8 @@ int main() {
       {"travel_time_is_the_time_of_the_run", travel_time_is_the_time_of_the_run},
       {"travel_time_counts_the_time_between_steps", travel_time_counts_the_time_between_steps},
       {"travel_time_goes_on_after_a_stop_on_the_way_back", travel_time_goes_on_after_a_stop_on_the_way_back},
+      {"set_limits_keeps_the_state_and_steps_with_the_new_limits",
+       set_limits_keeps_the_state_and_steps_with_the_new_limits},
       {"each_call_with_no_meaning_is_refused", each_call_with_no_meaning_is_refused},
   };
   int failed = 0;

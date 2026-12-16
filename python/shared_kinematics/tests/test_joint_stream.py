@@ -39,6 +39,19 @@ def test_travel_time_is_the_time_to_rest_on_the_goal():
     assert s.travel_time(goal, dt=TICK, most=1.0) == 0.0
 
 
+def test_set_limits_keeps_the_state():
+    s = stream()
+    s.reset(np.zeros(6), now=0.0)
+    for i in range(1, 4):
+        s.step(np.full(6, 0.4), now=i * TICK)
+    sent, speeds = s.sent, s.speeds
+    one = np.ones(6)
+    s.set_limits(sk.RateLimits(max_speed=one, max_accel=3 * one, lower=-3 * one, upper=3 * one, max_dt=TICK))
+    np.testing.assert_array_equal(s.sent, sent)
+    np.testing.assert_array_equal(s.speeds, speeds)
+    np.testing.assert_array_equal(s.limits.max_accel, 3 * one)
+
+
 def test_the_stream_refuses_a_step_before_a_reset_and_a_step_back_in_time():
     s = stream()
     with pytest.raises(RuntimeError, match='reset'):

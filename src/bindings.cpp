@@ -273,6 +273,7 @@ PYBIND11_MODULE(_core, m) {
       .def("reset", &sk::JointStream::reset, py::arg("q"), py::arg("now"))
       .def("step", &sk::JointStream::step, py::arg("goal"), py::arg("now"))
       .def("commit", &sk::JointStream::commit, py::arg("q_sent"))
+      .def("set_limits", &sk::JointStream::set_limits, py::arg("limits"))
       .def("travel_time", &sk::JointStream::travel_time, py::arg("goal"), py::arg("dt"), py::arg("most") = 600.0);
 
   const sk::ReachParams reach{};

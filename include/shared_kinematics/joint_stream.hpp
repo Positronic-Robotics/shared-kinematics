@@ -20,8 +20,16 @@ class JointStream {
   // the joints sent, so the next step starts from rest.
   JointStream(RateLimits limits, double rest_after) : limiter_(std::move(limits)), rest_after_(rest_after) {
     require::positive(rest_after_, "rest_after");
-    if (rest_after_ < limiter_.limits().max_dt)
-      throw std::invalid_argument("rest_after is less than max_dt, so a step after a hold would count the hold");
+    check_max_dt(limiter_);
+  }
+
+  // The stream takes `limits` from the next step on and keeps its state: the joints sent, their speeds and the time.
+  void set_limits(RateLimits limits) {
+    RateLimiter next(std::move(limits));
+    if (next.joint_count() != limiter_.joint_count())
+      throw std::invalid_argument("limits do not have " + std::to_string(limiter_.joint_count()) + " joints");
+    check_max_dt(next);
+    limiter_ = std::move(next);
   }
 
   const RateLimiter& limiter() const { return limiter_; }
@@ -88,6 +96,11 @@ class JointStream {
     require::finite(now, "now");
     if (!(now > at_)) throw std::invalid_argument("now is not after the time of the last step");
     return now - at_;
+  }
+
+  void check_max_dt(const RateLimiter& limiter) const {
+    if (rest_after_ < limiter.limits().max_dt)
+      throw std::invalid_argument("rest_after is less than max_dt, so a step after a hold would count the hold");
   }
 
   void check_joints(const Eigen::VectorXd& x, const std::string& what) const {
