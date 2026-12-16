@@ -26,6 +26,19 @@ def test_commit_takes_the_joints_sent():
     np.testing.assert_allclose(s.speeds, (cut - before) / TICK, rtol=0, atol=1e-12)
 
 
+def test_travel_time_is_the_time_to_rest_on_the_goal():
+    s = stream()
+    s.reset(np.zeros(6), now=0.0)
+    goal = np.full(6, 0.4)
+    planned = s.travel_time(goal, dt=TICK)
+    steps = 0
+    while not (np.array_equal(s.sent, goal) and not s.speeds.any()):
+        steps += 1
+        s.step(goal, now=steps * TICK)
+    assert planned == pytest.approx((steps - 1) * TICK)
+    assert s.travel_time(goal, dt=TICK, most=1.0) == 0.0
+
+
 def test_the_stream_refuses_a_step_before_a_reset_and_a_step_back_in_time():
     s = stream()
     with pytest.raises(RuntimeError, match='reset'):
