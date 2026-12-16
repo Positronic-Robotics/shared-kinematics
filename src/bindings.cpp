@@ -377,11 +377,17 @@ PYBIND11_MODULE(_core, m) {
     std::mutex lock;
   };
   py::class_<Locked>(m, "GuardedStream")
-      .def(py::init([](sk::JointStream stream, sk::Guard guard, std::optional<sk::StreamObstacles> obstacles) {
+      // `guard` has no default: a stream runs with no guard only where the caller passes None.
+      .def(py::init([](sk::JointStream stream, std::optional<sk::Guard> guard,
+                       std::optional<sk::StreamObstacles> obstacles) {
              return new Locked{sk::GuardedStream(std::move(stream), std::move(guard), std::move(obstacles)), {}};
            }),
            py::arg("stream"), py::arg("guard"), py::arg("obstacles") = py::none())
-      .def_property_readonly("guard", [](const Locked& g) -> const sk::Guard& { return g.stream.guard(); })
+      .def_property_readonly("guard",
+                             [](const Locked& g) -> const sk::Guard* {
+                               const std::optional<sk::Guard>& guard = g.stream.guard();
+                               return guard ? &*guard : nullptr;
+                             })
       .def_property_readonly("started", [](Locked& g) {
         const std::lock_guard<std::mutex> hold(g.lock);
         return g.stream.stream().started();

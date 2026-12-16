@@ -37,40 +37,47 @@ struct StreamObstacles {
   double approach_rate;  // 1/s
 };
 
-// A JointStream that the guard checks on each tick, and the obstacle check when there are obstacles. No step passes a
-// guard cut; a cut step can pass the acceleration cap of the stream.
+// A JointStream that the guard checks on each tick, when there is a guard, and the obstacle check, when there are
+// obstacles. No step passes a guard cut; a cut step can pass the acceleration cap of the stream.
 class GuardedStream {
  public:
-  GuardedStream(JointStream stream, Guard guard, std::optional<StreamObstacles> obstacles = std::nullopt)
+  GuardedStream(JointStream stream, std::optional<Guard> guard,
+                std::optional<StreamObstacles> obstacles = std::nullopt)
       : stream_(std::move(stream)), guard_(std::move(guard)), obstacles_(std::move(obstacles)) {
-    const int n = guard_.model().chain.joint_count();
-    if (stream_.limiter().joint_count() != n)
-      throw std::invalid_argument("the stream does not have the " + std::to_string(n) + " joints of the guard");
+    const int n = stream_.limiter().joint_count();
+    if (guard_ && guard_->model().chain.joint_count() != n)
+      throw std::invalid_argument("the stream does not have the " +
+                                  std::to_string(guard_->model().chain.joint_count()) + " joints of the guard");
     if (obstacles_) {
       if (obstacles_->check.joint_count() != n)
         throw std::invalid_argument("the obstacle check does not have the " + std::to_string(n) +
-                                    " joints of the guard");
+                                    " joints of the stream");
       require::positive(obstacles_->approach_rate, "the approach_rate");
     }
   }
 
   JointStream& stream() { return stream_; }
   const JointStream& stream() const { return stream_; }
-  const Guard& guard() const { return guard_; }
+  const std::optional<Guard>& guard() const { return guard_; }
 
   // One step toward `goal` at the time `now`. `q_read` is the joints that the arm reads, and `others` the bodies of
-  // the other arms. With kEnforce, the step meets the invariants of README "The guarded stream" all at once.
+  // the other arms, which only a guard checks. With kEnforce, the step meets the invariants of README "The guarded
+  // stream" all at once.
   StreamTick tick(const Eigen::VectorXd& goal, const Eigen::VectorXd& q_read, double now,
                   const std::vector<OtherBody>& others = {}, GuardUse use = GuardUse::kEnforce) {
     if (!stream_.started()) throw std::logic_error("tick needs a reset of the stream before it");
-    guard_.model().chain.check_joints(q_read);
+    if (!guard_ && !others.empty()) throw std::invalid_argument("others need a guard, and the stream has none");
     const RateLimiter& limiter = stream_.limiter();
+    if (q_read.size() != limiter.joint_count())
+      throw std::invalid_argument("q_read does not have " + std::to_string(limiter.joint_count()) + " joints");
+    require::finite(q_read, "q_read");
     const Eigen::VectorXd sent = stream_.sent();
     const Eigen::VectorXd inside = limiter.goal_within_range(sent, goal);
     // A clip of the whole move to a far goal is too slow for a tick. A later tick checks the rest of the move.
     const Eigen::VectorXd reach = sent + limiter.within_stop(inside - sent, stream_.speeds(), limiter.limits().max_dt);
     StreamTick out;
-    out.goal_clip = guard_.clip(sent, reach, others);
+    out.goal_clip.q = reach;
+    if (guard_) out.goal_clip = guard_->clip(sent, reach, others);
     const bool clipped = out.goal_clip.q != reach;
     out.goal_cut = clipped || inside != goal;
     const bool enforce = use == GuardUse::kEnforce;
@@ -91,24 +98,8 @@ class GuardedStream {
       out.obstacle_cut = clear != step;
       if (out.obstacle_cut && enforce) checked = sent + clear;
     }
-    // The stream can leave the line that the goal clip checked, so the guard checks the step too. A cut keeps one part
-    // of the step, so the step stays on its line and each joint within its speed cap.
-    const Eigen::VectorXd delta = checked - sent;
-    const double in_range = guard_.range_part(sent, checked);
-    const Eigen::VectorXd end = in_range < 1.0 ? Eigen::VectorXd(sent + in_range * delta) : checked;
-    out.step_clip = guard_.clip(sent, end, others);
-    ScaleResult at_sent = guard_.speed_scale(sent, delta, h, others);
-    ScaleResult at_read = guard_.speed_scale(read, delta, h, others);
-    out.step_scale = at_read.s < at_sent.s ? std::move(at_read) : std::move(at_sent);
-    const double part = std::min(in_range * out.step_clip.fraction, out.step_scale.s);
-    out.step_cut = part < 1.0;
-    Eigen::VectorXd kept = out.step_cut ? Eigen::VectorXd(sent + part * delta) : checked;
-    if (out.step_cut && enforce && obstacles_) {
-      // A part of a clear step keeps each first-order bound of the obstacle check, but its pose can curve into a
-      // clearance. With its range pinned to the cut step, the check keeps that step or shrinks it toward rest.
-      const Eigen::VectorXd cut = part * delta;
-      kept = sent + obstacles_->check.clear_step(sent, read, cut, obstacles_->approach_rate * h, cut, cut, false);
-    }
+    out.step_clip.q = checked;
+    const Eigen::VectorXd kept = guard_ ? guard_cut(sent, read, checked, h, others, enforce, out) : checked;
     if (enforce && kept != out.step.q) {
       out.step.q = kept;
       out.step.dq = (kept - sent) / h;
@@ -118,8 +109,32 @@ class GuardedStream {
   }
 
  private:
+  // The guard stage of a tick: the joints to send from `sent` for the step to `checked`, which the stream and the
+  // obstacle stage gave. Fills the guard fields of `out`.
+  Eigen::VectorXd guard_cut(const Eigen::VectorXd& sent, const Eigen::VectorXd& read, const Eigen::VectorXd& checked,
+                            double h, const std::vector<OtherBody>& others, bool enforce, StreamTick& out) {
+    const Guard& guard = *guard_;
+    // The stream can leave the line that the goal clip checked, so the guard checks the step too. A cut keeps one part
+    // of the step, so the step stays on its line and each joint within its speed cap.
+    const Eigen::VectorXd delta = checked - sent;
+    const double in_range = guard.range_part(sent, checked);
+    const Eigen::VectorXd end = in_range < 1.0 ? Eigen::VectorXd(sent + in_range * delta) : checked;
+    out.step_clip = guard.clip(sent, end, others);
+    ScaleResult at_sent = guard.speed_scale(sent, delta, h, others);
+    ScaleResult at_read = guard.speed_scale(read, delta, h, others);
+    out.step_scale = at_read.s < at_sent.s ? std::move(at_read) : std::move(at_sent);
+    const double part = std::min(in_range * out.step_clip.fraction, out.step_scale.s);
+    out.step_cut = part < 1.0;
+    if (!out.step_cut) return checked;
+    if (!(enforce && obstacles_)) return sent + part * delta;
+    // A part of a clear step keeps each first-order bound of the obstacle check, but its pose can curve into a
+    // clearance. With its range pinned to the cut step, the check keeps that step or shrinks it toward rest.
+    const Eigen::VectorXd cut = part * delta;
+    return sent + obstacles_->check.clear_step(sent, read, cut, obstacles_->approach_rate * h, cut, cut, false);
+  }
+
   JointStream stream_;
-  Guard guard_;
+  std::optional<Guard> guard_;
   std::optional<StreamObstacles> obstacles_;
 };
 

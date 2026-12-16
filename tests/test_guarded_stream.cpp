@@ -26,6 +26,7 @@ using shared_kinematics::LinkPoints;
 using shared_kinematics::Obstacle;
 using shared_kinematics::ObstacleCheck;
 using shared_kinematics::ObstacleCheckParams;
+using shared_kinematics::OtherBody;
 using shared_kinematics::RateLimits;
 using shared_kinematics::RateStep;
 using shared_kinematics::StreamObstacles;
@@ -76,7 +77,7 @@ VectorXd below_the_desk() {
 // Random goals in the box: no tick passes the speed cap or a side.
 void a_random_stream_keeps_the_speed_cap_and_the_box() {
   GuardedStream g = boxed();
-  const Guard& guard = g.guard();
+  const Guard& guard = *g.guard();
   std::mt19937 rng(3);
   std::normal_distribution<double> n(0.0, 1.0);
   const VectorXd start = fr3::low();
@@ -203,12 +204,12 @@ void a_tick_names_its_goal_and_the_side_that_cuts_its_step() {
 // kEnforce stops above the desk and says that the goal is cut.
 void enforce_stops_short_of_a_goal_past_the_desk() {
   GuardedStream g = boxed();
-  const std::vector<double> floors = floors_at(g.guard(), fr3::low());
+  const std::vector<double> floors = floors_at(*g.guard(), fr3::low());
   g.stream().reset(fr3::low(), 0.0);
   StreamTick t;
   for (int i = 1; i <= 300; ++i) {
     t = g.tick(below_the_desk(), g.stream().sent(), i * kTick);
-    check_box(g.guard(), t.step.q, floors);
+    check_box(*g.guard(), t.step.q, floors);
   }
   check(t.goal_cut, "the last tick does not say that the goal is cut");
   check((t.step.q - below_the_desk()).norm() > 0.05, "the stream ends near a goal past the desk");
@@ -393,8 +394,8 @@ void check_tick(const std::string& at, const RandomCase& c, GuardedStream& g, Ob
         at + " passes the acceleration cap of a joint");
   check(t.step.q == t.step.q.cwiseMax(c.limits.lower.cwiseMin(sent)).cwiseMin(c.limits.upper.cwiseMax(sent)),
         at + " leaves the joint range of the stream");
-  check(g.guard().range_part(sent, t.step.q) >= 1.0 - 1e-12, at + " leaves the clip range of the guard");
-  check_box(g.guard(), t.step.q, floors);
+  check(g.guard()->range_part(sent, t.step.q) >= 1.0 - 1e-12, at + " leaves the clip range of the guard");
+  check_box(*g.guard(), t.step.q, floors);
   const auto [gaps, moves] = obstacles.point_gaps(sent, read, step);
   for (std::size_t pose = 0; pose < gaps.size(); ++pose)
     check((moves[pose].array() >= -gaps[pose].array().max(0.0) - 1e-12).all(),
@@ -421,7 +422,7 @@ void every_step_meets_every_invariant_of_the_tick() {
     GuardedStream g(JointStream(c.limits, 0.04), Guard(fr3::model(), c.sides, c.params),
                     StreamObstacles{obstacles, c.approach_rate});
     const VectorXd start = fr3::low() + noise(0.1);
-    const std::vector<double> floors = floors_at(g.guard(), start);
+    const std::vector<double> floors = floors_at(*g.guard(), start);
     g.stream().reset(start, 0.0);
     VectorXd read = start, goal = start;
     double now = 0.0;
@@ -454,6 +455,36 @@ void every_step_meets_every_invariant_of_the_tick() {
             " on the line");
 }
 
+// With no guard, a tick sends the stream step, and the obstacle stage still keeps the flange out of a wall.
+void with_no_guard_a_tick_runs_the_stream_and_the_obstacle_stage() {
+  GuardedStream bare(stream7(), std::nullopt);
+  JointStream plain = stream7();
+  bare.stream().reset(fr3::low(), 0.0);
+  plain.reset(fr3::low(), 0.0);
+  for (int i = 1; i <= 100; ++i) {
+    const StreamTick t = bare.tick(below_the_desk(), bare.stream().sent(), i * kTick);
+    const RateStep want = plain.step(below_the_desk(), i * kTick);
+    const std::string at = "tick " + std::to_string(i);
+    check(t.step.q == want.q && t.step.dq == want.dq, at + " is not the stream step");
+    check(!t.goal_cut && !t.step_cut && !t.obstacle_cut, at + " names a cut");
+  }
+  VectorXd past = fr3::low();
+  past(3) = 1.0;  // past the upper limit of joint 4
+  check(bare.tick(past, bare.stream().sent(), 1.01).goal_cut, "a goal past the joint range is not cut");
+  ObstacleCheck wall = wall_check();
+  GuardedStream kept(stream7(), std::nullopt, StreamObstacles{wall_check(), 2.0});
+  kept.stream().reset(fr3::low(), 0.0);
+  bool cut = false;
+  for (int i = 1; i <= 200; ++i) {
+    const VectorXd sent = kept.stream().sent();
+    const StreamTick t = kept.tick(past_the_wall(), sent, i * kTick);
+    check(wall.least_gap(t.step.q) >= std::min(wall.least_gap(sent), 0.0) - 1e-9,
+          "tick " + std::to_string(i) + " goes into the wall");
+    cut |= t.obstacle_cut;
+  }
+  check(cut, "no tick says that the obstacle check cut its step");
+}
+
 void each_call_with_no_meaning_is_refused() {
   const auto refused = [](const std::function<void()>& call) {
     try {
@@ -479,6 +510,16 @@ void each_call_with_no_meaning_is_refused() {
   g.stream().reset(q, 0.0);
   check(refused([&] { g.tick(q, VectorXd::Constant(7, std::nan("")), 1.0); }), "NaN joints read are taken");
   check(refused([&] { g.tick(VectorXd::Zero(6), q, 1.0); }), "a goal of 6 joints is taken");
+  check(refused([&] { g.tick(q, VectorXd::Zero(6), 1.0); }), "6 joints read are taken");
+  const ObstacleCheck six_check(fr3::six_joint_model().chain, {}, {});
+  check(refused([&] { GuardedStream(stream7(), std::nullopt, StreamObstacles{six_check, 2.0}); }),
+        "a 6-joint check with no guard is taken");
+  GuardedStream bare(stream7(), std::nullopt);
+  bare.stream().reset(q, 0.0);
+  const std::vector<OtherBody> others = {{{Eigen::Vector3d(1, 0, 0), Eigen::Vector3d(1, 0, 1), 0.05}}};
+  check(refused([&] { bare.tick(q, q, 1.0, others); }), "other arms with no guard are taken");
+  check(refused([&] { bare.tick(q, VectorXd::Constant(7, std::nan("")), 1.0); }), "NaN joints read are taken");
+  check(refused([&] { bare.tick(q, VectorXd::Zero(6), 1.0); }), "6 joints read with no guard are taken");
 }
 
 }  // namespace
@@ -498,6 +539,8 @@ int main() {
       {"a_guard_cut_keeps_the_obstacle_slide", a_guard_cut_keeps_the_obstacle_slide},
       {"the_obstacle_check_runs_again_on_a_cut_step", the_obstacle_check_runs_again_on_a_cut_step},
       {"every_step_meets_every_invariant_of_the_tick", every_step_meets_every_invariant_of_the_tick},
+      {"with_no_guard_a_tick_runs_the_stream_and_the_obstacle_stage",
+       with_no_guard_a_tick_runs_the_stream_and_the_obstacle_stage},
       {"each_call_with_no_meaning_is_refused", each_call_with_no_meaning_is_refused},
   };
   int failed = 0;
