@@ -26,6 +26,19 @@ def test_commit_takes_the_joints_sent():
     np.testing.assert_allclose(s.speeds, (cut - before) / TICK, rtol=0, atol=1e-12)
 
 
+def test_step_bounds_are_the_limiter_bounds_from_the_speeds_that_the_step_starts_from():
+    s = stream()
+    s.reset(np.full(6, 0.5), now=0.0)
+    for i in range(1, 4):
+        s.step(np.full(6, 1.0), now=i * TICK)
+    limiter = sk.RateLimiter(s.limits)
+    for now, speeds in ((4 * TICK, s.speeds), (3 * TICK + 0.1, np.zeros(6))):  # after a hold, from rest
+        bounds = s.step_bounds(now)
+        want = limiter.step_bounds(s.sent, speeds, now - 3 * TICK)
+        np.testing.assert_array_equal(bounds.least, want.least)
+        np.testing.assert_array_equal(bounds.most, want.most)
+
+
 def test_travel_time_is_the_time_to_rest_on_the_goal():
     s = stream()
     s.reset(np.zeros(6), now=0.0)

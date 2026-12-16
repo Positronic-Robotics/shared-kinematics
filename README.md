@@ -346,9 +346,10 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `RateLimits` | `max_speed`, `max_accel`, `lower`, `upper`: one entry per joint (rad/s, rad/s², rad); `max_dt: float`: the control period (s) |
 | `RateStep` | `q`, `dq`, `accel_bound: bool` (the acceleration cap cut the change of speed), `joint_limit: list[int]`, `dt: float` (the time that the step counts) |
 | `StepBounds` | `least`, `most`: the least and the most turn of each joint in one step (rad) |
-| `JointStream` | `(limits: RateLimits, rest_after: float)`; `reset(q, now: float)`; `step(goal, now: float) -> RateStep`; `commit(q_sent)`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `limits`, `rest_after` |
-| `GuardedStream` | `(stream: JointStream, guard: Guard)`; `reset(q, now: float)`; `tick(goal, q_read, now: float, others: list[list[WorldCapsule]] = [], use: GuardUse = GuardUse.ENFORCE) -> StreamTick`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `guard`. Two threads may share a stream: their calls run in turn |
-| `StreamTick` | `step: RateStep`, `goal`, `goal_clip: ClipResult`, `step_clip: ClipResult`, `step_scale: ScaleResult`, `goal_cut: bool`, `step_cut: bool` |
+| `JointStream` | `(limits: RateLimits, rest_after: float)`; `reset(q, now: float)`; `step(goal, now: float) -> RateStep`; `step_bounds(now: float) -> StepBounds`; `commit(q_sent)`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `limits`, `rest_after` |
+| `GuardedStream` | `(stream: JointStream, guard: Guard, obstacles: StreamObstacles \| None = None)`; `reset(q, now: float)`; `tick(goal, q_read, now: float, others: list[list[WorldCapsule]] = [], use: GuardUse = GuardUse.ENFORCE) -> StreamTick`; `step_bounds(now: float) -> StepBounds`; `commit(q_sent)`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `guard`. Two threads may share a stream: their calls run in turn |
+| `StreamTick` | `step: RateStep`, `goal`, `goal_clip: ClipResult`, `step_clip: ClipResult`, `step_scale: ScaleResult`, `goal_cut: bool`, `obstacle_cut: bool`, `step_cut: bool` |
+| `StreamObstacles` | `(check: ObstacleCheck, approach_rate: float)`: the stream takes a copy of the check; `approach_rate` (1/s) is above 0 |
 | `GuardUse` | `ENFORCE` (send the goal and the steps as the guard cuts them), `REPORT` (report the cuts, send the steps uncut) |
 | `Attachment` | `name`, `mount_type`, `link`, `a`, `b`, `radius`, `pairs_with: list[str] \| None = None`, `self_clearance: float \| None = None` |
 | `ReachSolver` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: ReachParams = ReachParams())`; `solve(target: ndarray[4, 4], q_ref) -> ReachResult`; `tool_pose(q) -> ndarray[4, 4]` |
@@ -371,8 +372,8 @@ Each numeric input must be finite. A length, a radius, a clearance, a speed and 
 `path_tolerance`, `swept_spacing` and `dt` above 0. An index must name an item that exists, and a link joint is -1
 (fixed) or more. A pose must be a rigid transform. A side offset and an allowance
 keep their sign. A joint limit may be infinite: then that side has no limit. The reach `window` may be infinite too,
-`max_iterations` is 1 or more, and `rotation_weight` and `standoff` are above 0. The core raises `ValueError` (C++:
-`std::invalid_argument`) that names the input; the tables raise a pydantic `ValidationError`.
+`max_iterations` is 1 or more, and `rotation_weight`, `standoff` and `approach_rate` are above 0. The core raises
+`ValueError` (C++: `std::invalid_argument`) that names the input; the tables raise a pydantic `ValidationError`.
 
 ## C++ API
 
