@@ -248,7 +248,8 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("q", &sk::RateStep::q)
       .def_readonly("dq", &sk::RateStep::dq)
       .def_readonly("accel_bound", &sk::RateStep::accel_bound)
-      .def_readonly("joint_limit", &sk::RateStep::joint_limit);
+      .def_readonly("joint_limit", &sk::RateStep::joint_limit)
+      .def_readonly("dt", &sk::RateStep::dt);
 
   py::class_<sk::StepBounds>(m, "StepBounds")
       .def_readonly("least", &sk::StepBounds::least)
@@ -260,6 +261,18 @@ PYBIND11_MODULE(_core, m) {
       .def_property_readonly("joint_count", &sk::RateLimiter::joint_count)
       .def("step", &sk::RateLimiter::step, py::arg("q"), py::arg("dq"), py::arg("goal"), py::arg("dt"))
       .def("step_bounds", &sk::RateLimiter::step_bounds, py::arg("q"), py::arg("dq"), py::arg("dt"));
+
+  // sent and speeds are copies: the stream changes them on each step.
+  py::class_<sk::JointStream>(m, "JointStream")
+      .def(py::init<sk::RateLimits, double>(), py::arg("limits"), py::arg("rest_after"))
+      .def_property_readonly("limits", [](const sk::JointStream& s) { return s.limiter().limits(); })
+      .def_property_readonly("rest_after", &sk::JointStream::rest_after)
+      .def_property_readonly("started", &sk::JointStream::started)
+      .def_property_readonly("sent", [](const sk::JointStream& s) { return Eigen::VectorXd(s.sent()); })
+      .def_property_readonly("speeds", [](const sk::JointStream& s) { return Eigen::VectorXd(s.speeds()); })
+      .def("reset", &sk::JointStream::reset, py::arg("q"), py::arg("now"))
+      .def("step", &sk::JointStream::step, py::arg("goal"), py::arg("now"))
+      .def("commit", &sk::JointStream::commit, py::arg("q_sent"));
 
   const sk::ReachParams reach{};
   py::class_<sk::ReachParams>(m, "ReachParams")

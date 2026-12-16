@@ -4,6 +4,7 @@
 #include "checks.hpp"
 #include "geometry.hpp"
 #include "guard.hpp"
+#include "joint_stream.hpp"
 #include "model.hpp"
 #include "obstacle_check.hpp"
 #include "rate_limiter.hpp"

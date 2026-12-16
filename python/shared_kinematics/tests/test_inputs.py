@@ -36,7 +36,7 @@ INT_BAD = {
     'passes': [0],
 }
 # The properties that the core computes and no caller sets.
-DERIVED = {'joint_count', 'self_rate_bounds', 'plane_rate_bounds'}
+DERIVED = {'joint_count', 'self_rate_bounds', 'plane_rate_bounds', 'started', 'sent', 'speeds'}
 # The types that the core returns and never takes.
 OUTPUTS = {
     'ClipResult',
@@ -63,6 +63,7 @@ def _models(fr3):
     capsule = sk.Capsule('c', 1, np.zeros(3), np.array([0.0, 0.0, 0.1]), 0.02)
     self_collision = sk.SelfCollision([], [], 0.05)
     track = sk.TrackParams(max_speed=CAPS, max_accel=CAPS, max_dt=0.01)
+    limits = sk.RateLimits(max_speed=ONES, max_accel=ONES, lower=-ONES, upper=ONES, max_dt=0.01)
     return {
         'GuardParams': ({}, lambda p: sk.guard(fr3, params=p)),
         'Plane': (
@@ -115,10 +116,8 @@ def _models(fr3):
             {'max_speed': ONES, 'max_accel': ONES, 'lower': -ONES, 'upper': ONES, 'max_dt': 0.01},
             sk.RateLimiter,
         ),
-        'RateLimiter': (
-            {'limits': sk.RateLimits(max_speed=ONES, max_accel=ONES, lower=-ONES, upper=ONES, max_dt=0.01)},
-            lambda r: r,
-        ),
+        'RateLimiter': ({'limits': limits}, lambda r: r),
+        'JointStream': ({'limits': limits, 'rest_after': 0.04}, lambda s: s),
         'ReachParams': ({'posture': Q}, lambda p: sk.ReachSolver(sk.Guard(fr3), 1, params=p)),
         'ReachSolver': ({'guard': sk.Guard(fr3), 'tool_link': 1, 'tool': np.eye(4)}, lambda s: s),
         'TrackParams': (

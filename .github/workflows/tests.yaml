@@ -37,11 +37,14 @@ jobs:
             tests/test_guard.cpp -o test_guard
           ./test_guard
 
-      - name: Run the rate limiter tests
+      - name: Run the rate limiter and joint stream tests
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
             tests/test_rate_limiter.cpp -o test_rate_limiter
           ./test_rate_limiter
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            tests/test_joint_stream.cpp -o test_joint_stream
+          ./test_joint_stream
 
       # A build with fused multiply-add rounds the steps of the limiter in another way. The aarch64 wheels use it.
       - name: Run the rate limiter tests with fused multiply-add
