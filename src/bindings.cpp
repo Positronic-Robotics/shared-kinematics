@@ -272,7 +272,8 @@ PYBIND11_MODULE(_core, m) {
       .def_property_readonly("speeds", [](const sk::JointStream& s) { return Eigen::VectorXd(s.speeds()); })
       .def("reset", &sk::JointStream::reset, py::arg("q"), py::arg("now"))
       .def("step", &sk::JointStream::step, py::arg("goal"), py::arg("now"))
-      .def("commit", &sk::JointStream::commit, py::arg("q_sent"));
+      .def("commit", &sk::JointStream::commit, py::arg("q_sent"))
+      .def("travel_time", &sk::JointStream::travel_time, py::arg("goal"), py::arg("dt"), py::arg("most") = 600.0);
 
   const sk::ReachParams reach{};
   py::class_<sk::ReachParams>(m, "ReachParams")
