@@ -1,4 +1,5 @@
 #include <mutex>
+#include <optional>
 
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
@@ -272,9 +273,73 @@ PYBIND11_MODULE(_core, m) {
       .def_property_readonly("speeds", [](const sk::JointStream& s) { return Eigen::VectorXd(s.speeds()); })
       .def("reset", &sk::JointStream::reset, py::arg("q"), py::arg("now"))
       .def("step", &sk::JointStream::step, py::arg("goal"), py::arg("now"))
+      .def("step_bounds", &sk::JointStream::step_bounds, py::arg("now"))
       .def("commit", &sk::JointStream::commit, py::arg("q_sent"))
       .def("set_limits", &sk::JointStream::set_limits, py::arg("limits"))
       .def("travel_time", &sk::JointStream::travel_time, py::arg("goal"), py::arg("dt"), py::arg("most") = 600.0);
+
+  using PointRows = Eigen::Matrix<double, Eigen::Dynamic, 3, Eigen::RowMajor>;
+  py::class_<sk::LinkPoints>(m, "LinkPoints")
+      .def(py::init([](int link, const PointRows& points, const Eigen::VectorXd& cover, double clearance) {
+             return sk::LinkPoints{link, points.transpose(), cover, clearance};
+           }),
+           py::arg("link"), py::arg("points"), py::arg("cover"), py::arg("clearance"))
+      .def_readonly("link", &sk::LinkPoints::link)
+      .def_property_readonly("points", [](const sk::LinkPoints& l) { return PointRows(l.points.transpose()); })
+      .def_readonly("cover", &sk::LinkPoints::cover)
+      .def_readonly("clearance", &sk::LinkPoints::clearance);
+
+  py::class_<sk::Obstacle>(m, "Obstacle")
+      .def(py::init<Eigen::Vector3d, Eigen::Vector3d>(), py::arg("lower"), py::arg("upper"))
+      .def_readonly("lower", &sk::Obstacle::lower)
+      .def_readonly("upper", &sk::Obstacle::upper);
+
+  py::class_<sk::ObstacleCheckParams>(m, "ObstacleCheckParams")
+      .def(py::init([](double rounding, double reach, int rounds, int halvings, int passes) {
+             return sk::ObstacleCheckParams{rounding, reach, rounds, halvings, passes};
+           }),
+           py::arg("rounding") = 1e-9, py::arg("reach") = 1.0, py::arg("rounds") = 3, py::arg("halvings") = 4,
+           py::arg("passes") = 8)
+      .def_readonly("rounding", &sk::ObstacleCheckParams::rounding)
+      .def_readonly("reach", &sk::ObstacleCheckParams::reach)
+      .def_readonly("rounds", &sk::ObstacleCheckParams::rounds)
+      .def_readonly("halvings", &sk::ObstacleCheckParams::halvings)
+      .def_readonly("passes", &sk::ObstacleCheckParams::passes);
+
+  py::class_<LockedObstacleCheck>(m, "ObstacleCheck")
+      .def(py::init([](sk::Chain chain, std::vector<sk::LinkPoints> links, std::vector<sk::Obstacle> obstacles,
+                       const Eigen::Matrix4d& base_pose, sk::ObstacleCheckParams params) {
+             return new LockedObstacleCheck{
+                 sk::ObstacleCheck(std::move(chain), std::move(links), std::move(obstacles), isometry(base_pose),
+                                   params),
+                 {}};
+           }),
+           py::arg("chain"), py::arg("links"), py::arg("obstacles"),
+           py::arg("base_pose") = Eigen::Matrix4d::Identity().eval(),
+           py::arg("params") = sk::ObstacleCheckParams{})
+      .def_property_readonly("joint_count", [](const LockedObstacleCheck& c) { return c.check.joint_count(); })
+      .def_property_readonly("links", [](const LockedObstacleCheck& c) { return c.check.links(); })
+      .def_property_readonly("obstacles", [](const LockedObstacleCheck& c) { return c.check.obstacles(); })
+      .def_property_readonly("base_pose",
+                             [](const LockedObstacleCheck& c) { return Eigen::Matrix4d(c.check.base_pose().matrix()); })
+      .def_property_readonly("params", [](const LockedObstacleCheck& c) { return c.check.params(); })
+      .def(
+          "clear_step",
+          [](LockedObstacleCheck& c, const Eigen::VectorXd& sent, const Eigen::VectorXd& measured,
+             const Eigen::VectorXd& step, double rate, const Eigen::VectorXd& low, const Eigen::VectorXd& high,
+             bool within_farthest) {
+            const std::lock_guard<std::mutex> hold(c.lock);
+            return c.check.clear_step(sent, measured, step, rate, low, high, within_farthest);
+          },
+          py::arg("sent"), py::arg("measured"), py::arg("step"), py::arg("rate"), py::arg("low"), py::arg("high"),
+          py::arg("within_farthest"), py::call_guard<py::gil_scoped_release>())
+      .def(
+          "least_gap",
+          [](LockedObstacleCheck& c, const Eigen::VectorXd& q) {
+            const std::lock_guard<std::mutex> hold(c.lock);
+            return c.check.least_gap(q);
+          },
+          py::arg("q"), py::call_guard<py::gil_scoped_release>());
 
   py::enum_<sk::GuardUse>(m, "GuardUse").value("ENFORCE", sk::GuardUse::kEnforce).value("REPORT", sk::GuardUse::kReport);
 
@@ -285,7 +350,18 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("step_clip", &sk::StreamTick::step_clip)
       .def_readonly("step_scale", &sk::StreamTick::step_scale)
       .def_readonly("goal_cut", &sk::StreamTick::goal_cut)
+      .def_readonly("obstacle_cut", &sk::StreamTick::obstacle_cut)
       .def_readonly("step_cut", &sk::StreamTick::step_cut);
+
+  // A copy of the check, so a stream shares no work arrays with the ObstacleCheck or with another stream. The lock
+  // keeps a clear_step on another thread from changing the arrays during the copy, which runs once for each stream.
+  py::class_<sk::StreamObstacles>(m, "StreamObstacles")
+      .def(py::init([](LockedObstacleCheck& c, double approach_rate) {
+             const std::lock_guard<std::mutex> hold(c.lock);
+             return sk::StreamObstacles{c.check, approach_rate};
+           }),
+           py::arg("check"), py::arg("approach_rate"))
+      .def_readonly("approach_rate", &sk::StreamObstacles::approach_rate);
 
   // tick releases the GIL, so each call takes the lock: two threads do not change one stream at once. sent and speeds
   // are copies.
@@ -294,10 +370,10 @@ PYBIND11_MODULE(_core, m) {
     std::mutex lock;
   };
   py::class_<Locked>(m, "GuardedStream")
-      .def(py::init([](sk::JointStream stream, sk::Guard guard) {
-             return new Locked{sk::GuardedStream(std::move(stream), std::move(guard)), {}};
+      .def(py::init([](sk::JointStream stream, sk::Guard guard, std::optional<sk::StreamObstacles> obstacles) {
+             return new Locked{sk::GuardedStream(std::move(stream), std::move(guard), std::move(obstacles)), {}};
            }),
-           py::arg("stream"), py::arg("guard"))
+           py::arg("stream"), py::arg("guard"), py::arg("obstacles") = py::none())
       .def_property_readonly("guard", [](const Locked& g) -> const sk::Guard& { return g.stream.guard(); })
       .def_property_readonly("started", [](Locked& g) {
         const std::lock_guard<std::mutex> hold(g.lock);
@@ -318,6 +394,20 @@ PYBIND11_MODULE(_core, m) {
             g.stream.stream().reset(q, now);
           },
           py::arg("q"), py::arg("now"))
+      .def(
+          "step_bounds",
+          [](Locked& g, double now) {
+            const std::lock_guard<std::mutex> hold(g.lock);
+            return g.stream.stream().step_bounds(now);
+          },
+          py::arg("now"))
+      .def(
+          "commit",
+          [](Locked& g, const Eigen::VectorXd& q_sent) {
+            const std::lock_guard<std::mutex> hold(g.lock);
+            g.stream.stream().commit(q_sent);
+          },
+          py::arg("q_sent"))
       .def(
           "set_limits",
           [](Locked& g, sk::RateLimits limits) {
@@ -475,67 +565,4 @@ PYBIND11_MODULE(_core, m) {
            py::arg("others") = Others{}, py::call_guard<py::gil_scoped_release>())
       .def("step", step(sk::JointTarget{}), py::arg("target"), py::arg("q_read"), py::arg("dt"),
            py::arg("others") = Others{}, py::call_guard<py::gil_scoped_release>());
-
-  using PointRows = Eigen::Matrix<double, Eigen::Dynamic, 3, Eigen::RowMajor>;
-  py::class_<sk::LinkPoints>(m, "LinkPoints")
-      .def(py::init([](int link, const PointRows& points, const Eigen::VectorXd& cover, double clearance) {
-             return sk::LinkPoints{link, points.transpose(), cover, clearance};
-           }),
-           py::arg("link"), py::arg("points"), py::arg("cover"), py::arg("clearance"))
-      .def_readonly("link", &sk::LinkPoints::link)
-      .def_property_readonly("points", [](const sk::LinkPoints& l) { return PointRows(l.points.transpose()); })
-      .def_readonly("cover", &sk::LinkPoints::cover)
-      .def_readonly("clearance", &sk::LinkPoints::clearance);
-
-  py::class_<sk::Obstacle>(m, "Obstacle")
-      .def(py::init<Eigen::Vector3d, Eigen::Vector3d>(), py::arg("lower"), py::arg("upper"))
-      .def_readonly("lower", &sk::Obstacle::lower)
-      .def_readonly("upper", &sk::Obstacle::upper);
-
-  py::class_<sk::ObstacleCheckParams>(m, "ObstacleCheckParams")
-      .def(py::init([](double rounding, double reach, int rounds, int halvings, int passes) {
-             return sk::ObstacleCheckParams{rounding, reach, rounds, halvings, passes};
-           }),
-           py::arg("rounding") = 1e-9, py::arg("reach") = 1.0, py::arg("rounds") = 3, py::arg("halvings") = 4,
-           py::arg("passes") = 8)
-      .def_readonly("rounding", &sk::ObstacleCheckParams::rounding)
-      .def_readonly("reach", &sk::ObstacleCheckParams::reach)
-      .def_readonly("rounds", &sk::ObstacleCheckParams::rounds)
-      .def_readonly("halvings", &sk::ObstacleCheckParams::halvings)
-      .def_readonly("passes", &sk::ObstacleCheckParams::passes);
-
-  py::class_<LockedObstacleCheck>(m, "ObstacleCheck")
-      .def(py::init([](sk::Chain chain, std::vector<sk::LinkPoints> links, std::vector<sk::Obstacle> obstacles,
-                       const Eigen::Matrix4d& base_pose, sk::ObstacleCheckParams params) {
-             return new LockedObstacleCheck{
-                 sk::ObstacleCheck(std::move(chain), std::move(links), std::move(obstacles), isometry(base_pose),
-                                   params),
-                 {}};
-           }),
-           py::arg("chain"), py::arg("links"), py::arg("obstacles"),
-           py::arg("base_pose") = Eigen::Matrix4d::Identity().eval(),
-           py::arg("params") = sk::ObstacleCheckParams{})
-      .def_property_readonly("joint_count", [](const LockedObstacleCheck& c) { return c.check.joint_count(); })
-      .def_property_readonly("links", [](const LockedObstacleCheck& c) { return c.check.links(); })
-      .def_property_readonly("obstacles", [](const LockedObstacleCheck& c) { return c.check.obstacles(); })
-      .def_property_readonly("base_pose",
-                             [](const LockedObstacleCheck& c) { return Eigen::Matrix4d(c.check.base_pose().matrix()); })
-      .def_property_readonly("params", [](const LockedObstacleCheck& c) { return c.check.params(); })
-      .def(
-          "clear_step",
-          [](LockedObstacleCheck& c, const Eigen::VectorXd& sent, const Eigen::VectorXd& measured,
-             const Eigen::VectorXd& step, double rate, const Eigen::VectorXd& low, const Eigen::VectorXd& high,
-             bool within_farthest) {
-            const std::lock_guard<std::mutex> hold(c.lock);
-            return c.check.clear_step(sent, measured, step, rate, low, high, within_farthest);
-          },
-          py::arg("sent"), py::arg("measured"), py::arg("step"), py::arg("rate"), py::arg("low"), py::arg("high"),
-          py::arg("within_farthest"), py::call_guard<py::gil_scoped_release>())
-      .def(
-          "least_gap",
-          [](LockedObstacleCheck& c, const Eigen::VectorXd& q) {
-            const std::lock_guard<std::mutex> hold(c.lock);
-            return c.check.least_gap(q);
-          },
-          py::arg("q"), py::call_guard<py::gil_scoped_release>());
 }
