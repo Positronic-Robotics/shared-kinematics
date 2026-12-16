@@ -129,6 +129,22 @@ def test_a_joint_rests_exactly_on_a_goal_or_a_limit_at_zero(start, goal, lower, 
     assert q[0] == rest and dq[0] == 0.0
 
 
+def test_the_step_bounds_hold_every_step_and_a_far_goal_reaches_them():
+    rng = np.random.default_rng(5)
+    limiter = sk.RateLimiter(yam_like())
+    for _ in range(500):
+        q, dq = rng.uniform(-0.5, 1.5, 6), rng.uniform(-4.0, 4.0, 6)
+        dt = 0.01 * rng.uniform(0.2, 3.0)
+        bounds = limiter.step_bounds(q, dq, dt)
+        turn = limiter.step(q, dq, q + rng.uniform(-2.0, 2.0, 6), dt).q - q
+        assert np.all(turn >= bounds.least - 1e-12) and np.all(turn <= bounds.most + 1e-12)
+    q, dq = np.full(6, 0.5), np.zeros(6)
+    bounds = limiter.step_bounds(q, dq, 0.01)
+    np.testing.assert_allclose(bounds.most, np.full(6, 12.0 * 0.01**2), rtol=0, atol=1e-15)
+    far = limiter.step(q, dq, q + np.array([2.0, 0.0, 0.0, 0.0, 0.0, 0.0]), 0.01).q - q
+    assert far[0] == pytest.approx(bounds.most[0], abs=1e-12)
+
+
 def test_a_late_tick_moves_as_far_as_one_tick():
     limiter = sk.RateLimiter(yam_like())
     q, dq, goal = np.full(6, 0.2), np.full(6, 0.8), np.full(6, 1.4)
@@ -160,3 +176,5 @@ def test_a_step_with_no_meaning_is_refused():
         limiter.step(q, q, np.zeros(7), 0.01)
     with pytest.raises(ValueError, match='dq'):
         limiter.step(q, np.full(6, np.nan), q, 0.01)
+    with pytest.raises(ValueError, match='dt'):
+        limiter.step_bounds(q, q, 0.0)

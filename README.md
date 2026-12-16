@@ -81,6 +81,11 @@ stall. The limiter keeps no state. Each joint has a speed cap `max_speed` and an
   near a limit. `joint_limit` names each joint that the brake slows.
 - **Late tick:** a step counts `min(dt, max_dt)` s, with `max_dt` the control period. A late tick does not catch up.
 
+`RateLimiter.step_bounds(q, dq, dt)` gives the least and the most turn of each joint in one step toward any goal:
+the speed between `dq` and the speed cap, within the acceleration cap, then the joint range brake. Each step of `step`
+lies inside them. A turn inside them keeps the caps of that joint, so a check that changes a step, as
+`ObstacleCheck.clear_step` does, can take them as its step range.
+
 ### ReachSolver
 
 `ReachSolver::solve(target, q_ref)` finds the joints near `q_ref` that put a tool closest to a target pose. It is
@@ -261,9 +266,10 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `GuardParams` | `path_tolerance=0.001`, `least_samples=16`, `bisections=8`, `approach_gain=2.0`, `touch_speed=0.05`, `other_clearance=0.05`, `swept_spacing=0.01`, `max_swept_samples=64`, `gripper_clearance=0.01`, `joint_limit_margin=0.0` (rad) |
 | `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005`, `pad_margin: float = 0.0`, `touch_speed: float = 0.05` (m/s), `press_cap: float = 10.0` (N) |
 | `Side` | `name: str`, `kind: 'surface' \| 'virtual'`, `n: (x, y, z)`, `d: float` |
-| `RateLimiter` | `(limits: RateLimits)`; `step(q, dq, goal, dt: float) -> RateStep` |
+| `RateLimiter` | `(limits: RateLimits)`; `step(q, dq, goal, dt: float) -> RateStep`; `step_bounds(q, dq, dt: float) -> StepBounds` |
 | `RateLimits` | `max_speed`, `max_accel`, `lower`, `upper`: one entry per joint (rad/s, rad/s², rad); `max_dt: float`: the control period (s) |
 | `RateStep` | `q`, `dq`, `accel_bound: bool` (the acceleration cap cut the change of speed), `joint_limit: list[int]` |
+| `StepBounds` | `least`, `most`: the least and the most turn of each joint in one step (rad) |
 | `Attachment` | `name`, `mount_type`, `link`, `a`, `b`, `radius`, `pairs_with: list[str] \| None = None`, `self_clearance: float \| None = None` |
 | `ReachSolver` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: ReachParams = ReachParams())`; `solve(target: ndarray[4, 4], q_ref) -> ReachResult`; `tool_pose(q) -> ndarray[4, 4]` |
 | `ReachResult` | `q`, `start` (the point of the joint box nearest `q_ref`), `miss_m: float`, `miss_rad: float` |
@@ -323,6 +329,7 @@ ScaleBound speed_scale(const JointsRef& q, const JointsRef& dq_step, double dt, 
 
 shared_kinematics::RateLimiter limiter(RateLimits{max_speed, max_accel, lower, upper, max_dt});
 RateStep step(const VectorXd& q, const VectorXd& dq, const VectorXd& goal, double dt) const;
+StepBounds step_bounds(const VectorXd& q, const VectorXd& dq, double dt) const;  // least, most
 
 shared_kinematics::ReachSolver solver(guard, tool_link, tool = Isometry3d::Identity(), ReachParams{});
 ReachResult solve(const Isometry3d& target, const VectorXd& q_ref) const;  // q, start, miss_m, miss_rad

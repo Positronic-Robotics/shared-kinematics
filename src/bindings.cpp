@@ -250,11 +250,16 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("accel_bound", &sk::RateStep::accel_bound)
       .def_readonly("joint_limit", &sk::RateStep::joint_limit);
 
+  py::class_<sk::StepBounds>(m, "StepBounds")
+      .def_readonly("least", &sk::StepBounds::least)
+      .def_readonly("most", &sk::StepBounds::most);
+
   py::class_<sk::RateLimiter>(m, "RateLimiter")
       .def(py::init<sk::RateLimits>(), py::arg("limits"))
       .def_property_readonly("limits", &sk::RateLimiter::limits)
       .def_property_readonly("joint_count", &sk::RateLimiter::joint_count)
-      .def("step", &sk::RateLimiter::step, py::arg("q"), py::arg("dq"), py::arg("goal"), py::arg("dt"));
+      .def("step", &sk::RateLimiter::step, py::arg("q"), py::arg("dq"), py::arg("goal"), py::arg("dt"))
+      .def("step_bounds", &sk::RateLimiter::step_bounds, py::arg("q"), py::arg("dq"), py::arg("dt"));
 
   const sk::ReachParams reach{};
   py::class_<sk::ReachParams>(m, "ReachParams")
