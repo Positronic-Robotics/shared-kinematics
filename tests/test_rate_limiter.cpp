@@ -319,6 +319,60 @@ void a_stopped_joint_holds() {
   check(s.q == q && s.dq.isZero() && !s.accel_bound && s.joint_limit.empty(), "a stopped joint on its goal moves");
 }
 
+void every_step_turns_each_joint_within_its_step_bounds() {
+  std::mt19937_64 rng(7);
+  std::uniform_real_distribution<double> unit(-1.0, 1.0);
+  for (const RateLimits& limits : {yam_like(), mixed()}) {
+    const RateLimiter limiter(limits);
+    for (int i = 0; i < 4000; ++i) {
+      VectorXd q(6), dq(6), goal(6);
+      for (int j = 0; j < 6; ++j) {
+        // Some joints start past their range, and some faster than their speed cap.
+        q(j) = 3.5 * unit(rng);
+        dq(j) = 1.5 * limits.max_speed(j) * unit(rng);
+        goal(j) = q(j) + (i % 3 == 0 ? 1e-3 : 2.0) * unit(rng);
+      }
+      const double dt = limits.max_dt * (i % 4 == 0 ? 3.0 : 0.2 + std::abs(unit(rng)));
+      const auto bounds = limiter.step_bounds(q, dq, dt);
+      const VectorXd turn = limiter.step(q, dq, goal, dt).q - q;
+      for (int j = 0; j < 6; ++j)
+        check(turn(j) >= bounds.least(j) - 1e-12 && turn(j) <= bounds.most(j) + 1e-12,
+              "case " + std::to_string(i) + " joint " + std::to_string(j) + " turns past its step bounds");
+    }
+  }
+}
+
+void a_far_goal_on_one_joint_turns_it_to_its_bound() {
+  const RateLimiter limiter(yam_like());
+  const VectorXd q = VectorXd::Constant(6, 0.5);
+  for (const double speed : {0.0, 1.0, M_PI}) {
+    const VectorXd dq = (VectorXd(6) << speed, 0.0, 0.0, 0.0, 0.0, 0.0).finished();
+    const auto bounds = limiter.step_bounds(q, dq, 0.01);
+    VectorXd ahead = q, back = q;
+    ahead(0) += 2.0;
+    back(0) -= 2.0;
+    check(std::abs(limiter.step(q, dq, ahead, 0.01).q(0) - q(0) - bounds.most(0)) <= 1e-12,
+          "a far goal ahead does not turn joint 0 to its most at speed " + std::to_string(speed));
+    check(std::abs(limiter.step(q, dq, back, 0.01).q(0) - q(0) - bounds.least(0)) <= 1e-12,
+          "a far goal back does not turn joint 0 to its least at speed " + std::to_string(speed));
+  }
+}
+
+void the_step_bounds_keep_the_caps_and_the_range_brake() {
+  const RateLimiter limiter(yam_like());
+  const VectorXd q = (VectorXd(6) << 0.0, 1.0, 3.59, 1.0, -1.0, 0.0).finished();
+  const VectorXd dq = (VectorXd(6) << 0.0, 3.1, 0.5, -M_PI, 0.0, 4.0).finished();
+  const auto b = limiter.step_bounds(q, dq, 0.01);
+  check(std::abs(b.least(0) + 12.0 * 1e-4) <= 1e-15 && std::abs(b.most(0) - 12.0 * 1e-4) <= 1e-15,
+        "a joint at rest does not turn by its acceleration cap at most");
+  check(std::abs(b.most(1) - M_PI * 0.01) <= 1e-15, "a joint near its speed cap passes it");
+  check(b.most(2) <= 0.01 + 1e-15 && b.most(2) < 0.5 * 0.01, "a joint near its limit does not brake");
+  check(std::abs(b.least(3) + M_PI * 0.01) <= 1e-15, "a joint at its speed cap passes it");
+  check(std::abs(b.most(5) - 4.0 * 0.01) <= 1e-15 && std::abs(b.least(5) - (4.0 - 0.12) * 0.01) <= 1e-15,
+        "a joint past its speed cap does not keep its speed or slow by its acceleration cap");
+  check(limiter.step_bounds(q, dq, 0.05).most == b.most, "a late tick turns further than one tick");
+}
+
 void each_input_with_no_meaning_is_refused() {
   const auto refused = [](const std::function<void()>& f) {
     try {
@@ -343,6 +397,8 @@ void each_input_with_no_meaning_is_refused() {
   check(refused([&] { limiter.step(q, q, q, 0.0); }), "dt 0 is taken");
   check(refused([&] { limiter.step(q, q, VectorXd::Zero(7), 0.01); }), "a goal of 7 joints is taken");
   check(refused([&] { limiter.step(q, VectorXd::Constant(6, kInf), q, 0.01); }), "an infinite speed is taken");
+  check(refused([&] { limiter.step_bounds(q, q, 0.0); }), "dt 0 of step_bounds is taken");
+  check(refused([&] { limiter.step_bounds(VectorXd::Zero(5), q, 0.01); }), "step_bounds takes 5 joints");
 }
 
 void the_core_gives_the_recorded_result_of_each_case() {
@@ -377,6 +433,9 @@ int main() {
       {"a_joint_past_its_limit_can_move_back_in_only", a_joint_past_its_limit_can_move_back_in_only},
       {"a_late_tick_counts_one_tick", a_late_tick_counts_one_tick},
       {"a_stopped_joint_holds", a_stopped_joint_holds},
+      {"every_step_turns_each_joint_within_its_step_bounds", every_step_turns_each_joint_within_its_step_bounds},
+      {"a_far_goal_on_one_joint_turns_it_to_its_bound", a_far_goal_on_one_joint_turns_it_to_its_bound},
+      {"the_step_bounds_keep_the_caps_and_the_range_brake", the_step_bounds_keep_the_caps_and_the_range_brake},
       {"each_input_with_no_meaning_is_refused", each_input_with_no_meaning_is_refused},
       {"the_core_gives_the_recorded_result_of_each_case", the_core_gives_the_recorded_result_of_each_case},
   };

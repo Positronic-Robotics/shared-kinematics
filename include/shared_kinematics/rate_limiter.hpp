@@ -31,6 +31,12 @@ struct RateStep {
   std::vector<int> joint_limit;  // the joints that the joint range stops: the goal is past it, or the joint brakes
 };
 
+// The least and the most turn of each joint, rad, in one step of a RateLimiter toward any goal.
+struct StepBounds {
+  Eigen::VectorXd least;
+  Eigen::VectorXd most;
+};
+
 // Moves joints toward a goal under a speed cap and an acceleration cap per joint.
 class RateLimiter {
  public:
@@ -75,6 +81,28 @@ class RateLimiter {
       out.q(j) = std::clamp(out.q(j), std::min(limits_.lower(j), q(j)), std::max(limits_.upper(j), q(j)));
     }
     out.dq = (out.q - q) / h;
+    return out;
+  }
+
+  // The bounds of step(q, dq, goal, dt).q - q over all goals, per joint. A turn inside them keeps the caps and the
+  // range brake of that joint.
+  StepBounds step_bounds(const Eigen::VectorXd& q, const Eigen::VectorXd& dq, double dt) const {
+    check_joints(q, "q");
+    check_joints(dq, "dq");
+    require::positive(dt, "dt");
+    const double h = std::min(dt, limits_.max_dt);
+    StepBounds out{Eigen::VectorXd(joint_count()), Eigen::VectorXd(joint_count())};
+    for (int j = 0; j < joint_count(); ++j) {
+      // The speed of a step lies between dq and a wanted speed inside the speed cap, within the acceleration cap.
+      const double change = limits_.max_accel(j) * h;
+      const double cap = limits_.max_speed(j);
+      const double low = std::max(dq(j) - change, std::min(dq(j), -cap));
+      const double high = std::min(dq(j) + change, std::max(dq(j), cap));
+      const double up = stop_speed(j, limits_.upper(j) - q(j), h);
+      const double down = -stop_speed(j, q(j) - limits_.lower(j), h);
+      out.least(j) = std::clamp(low, down, up) * h;
+      out.most(j) = std::clamp(high, down, up) * h;
+    }
     return out;
   }
 
