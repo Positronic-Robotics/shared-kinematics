@@ -245,8 +245,8 @@ void report_sends_the_stream_steps_into_a_wall_and_names_the_cut() {
 }
 
 // A case of the random test below: the flange starts 2 cm inside the clearance of a box over the desk. On each tick
-// the obstacle stage slides the step along the box, and the guard cuts it at the desk. A guard slide moved the flange
-// into the box; a cut on the line keeps it out.
+// the obstacle stage slides the step along the box, and the guard cuts it at the desk. The guard cut keeps the line
+// of the obstacle step, so the flange moves no further into the box.
 void a_guard_cut_keeps_the_obstacle_slide() {
   RateLimits limits = stream7().limiter().limits();
   limits.max_speed << 1.50, 1.68, 0.77, 0.60, 0.51, 0.71, 2.11;
