@@ -85,7 +85,7 @@ class RateLimiter {
   }
 
   // The bounds of step(q, dq, goal, dt).q - q over all goals, per joint. A turn inside them keeps the caps and the
-  // range brake of that joint, so a check that changes a step, as ObstacleCheck::clear_step does, can take them.
+  // range brake of that joint.
   StepBounds step_bounds(const Eigen::VectorXd& q, const Eigen::VectorXd& dq, double dt) const {
     check_joints(q, "q");
     check_joints(dq, "dq");
