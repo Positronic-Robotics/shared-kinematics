@@ -438,6 +438,28 @@ void a_joint_past_its_limit_can_move_back_in_only() {
   check(back.q == in && back.joint_limit.empty() && back.fraction == 1.0, "the move back inside the limit stops");
 }
 
+// range_part gives the part of a straight move that stays in the joint range of clip: the margin inside a limit, or
+// the joint value at the start where that is past it.
+void range_part_is_the_part_of_a_move_inside_the_clip_range() {
+  const Guard guard(fr3::model(), {}, joint_margin(0.05));
+  const VectorXd from = fr3::low();
+  VectorXd to = from;
+  to(0) += 0.4;
+  to(3) = fr3::kUpper[3];
+  const double want = (fr3::kUpper[3] - 0.05 - from(3)) / (to(3) - from(3));
+  check(std::abs(guard.range_part(from, to) - want) < 1e-12, "the part is not where joint 4 meets the margin");
+  to(3) = fr3::kUpper[3] - 0.05;
+  check(guard.range_part(from, to) == 1.0, "a move to the margin is cut");
+  VectorXd past = from;
+  past(3) = fr3::kUpper[3] + 0.01;
+  VectorXd further = past;
+  further(3) += 0.05;
+  further(0) += 0.1;
+  check(guard.range_part(past, further) == 0.0, "a joint past its limit goes further out");
+  further(3) = past(3) - 0.1;
+  check(guard.range_part(past, further) == 1.0, "a move back inside the limit is cut");
+}
+
 // check_values gives the values of distances in its order, with a box and another body: arm B 1.4 m away, facing A.
 void check_values_are_the_values_of_distances_in_their_order() {
   Eigen::Isometry3d b_pose = Eigen::Isometry3d::Identity();
@@ -1140,6 +1162,7 @@ int main() {
       {"a_target_past_a_joint_limit_stops_the_margin_inside_it", a_target_past_a_joint_limit_stops_the_margin_inside_it},
       {"a_target_inside_the_joint_limit_margin_is_not_changed", a_target_inside_the_joint_limit_margin_is_not_changed},
       {"a_joint_past_its_limit_can_move_back_in_only", a_joint_past_its_limit_can_move_back_in_only},
+      {"range_part_is_the_part_of_a_move_inside_the_clip_range", range_part_is_the_part_of_a_move_inside_the_clip_range},
       {"a_move_that_crosses_the_other_arms_committed_move_stops_before_it",
        a_move_that_crosses_the_other_arms_committed_move_stops_before_it},
       {"speed_scale_is_one_far_from_all_sides", speed_scale_is_one_far_from_all_sides},

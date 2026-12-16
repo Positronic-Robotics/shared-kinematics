@@ -213,9 +213,8 @@ class Guard {
     model_.chain.check_joints(q_from);
     model_.chain.check_joints(q_to);
     ClipResult result;
-    const Eigen::VectorXd margin = Eigen::VectorXd::Constant(q_from.size(), params_.joint_limit_margin);
-    const Eigen::VectorXd lowest = (model_.chain.lower_limits() + margin).cwiseMin(q_from);
-    const Eigen::VectorXd highest = (model_.chain.upper_limits() - margin).cwiseMax(q_from);
+    Eigen::VectorXd lowest, highest;
+    joint_range_from(q_from, lowest, highest);
     const Eigen::VectorXd target = q_to.cwiseMax(lowest).cwiseMin(highest);
     for (int j = 0; j < target.size(); ++j)
       if (target(j) != q_to(j)) result.joint_limit.push_back(j);
@@ -252,6 +251,20 @@ class Guard {
     result.slid = true;
     if (second.stopped) note_binding(ctx, failing(ctx, floors, q_from + second.blocked * (end - q_from)), result);
     return result;
+  }
+
+  // The part in [0, 1] of the straight joint move from q_from to q_to that stays in the joint range of clip.
+  double range_part(const Eigen::VectorXd& q_from, const Eigen::VectorXd& q_to) const {
+    model_.chain.check_joints(q_from);
+    model_.chain.check_joints(q_to);
+    Eigen::VectorXd lowest, highest;
+    joint_range_from(q_from, lowest, highest);
+    double part = 1.0;
+    for (Eigen::Index j = 0; j < q_to.size(); ++j) {
+      if (q_to(j) > highest(j)) part = std::min(part, (highest(j) - q_from(j)) / (q_to(j) - q_from(j)));
+      if (q_to(j) < lowest(j)) part = std::min(part, (lowest(j) - q_from(j)) / (q_to(j) - q_from(j)));
+    }
+    return part;
   }
 
   // One factor in [0, 1] on the joint step dq_step of a tick of dt seconds. Near a floor, each part moves toward
@@ -431,6 +444,13 @@ class Guard {
   }
 
  private:
+  // The joint range of a move from q_from: joint_limit_margin inside the limits, or q_from where it is past that.
+  void joint_range_from(const Eigen::VectorXd& q_from, Eigen::VectorXd& lowest, Eigen::VectorXd& highest) const {
+    const Eigen::VectorXd margin = Eigen::VectorXd::Constant(q_from.size(), params_.joint_limit_margin);
+    lowest = (model_.chain.lower_limits() + margin).cwiseMin(q_from);
+    highest = (model_.chain.upper_limits() - margin).cwiseMax(q_from);
+  }
+
   enum Kind { kSelf, kPlane, kOther };
 
   struct BaseCapsule {
