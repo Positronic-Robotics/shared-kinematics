@@ -60,7 +60,7 @@ void check_box(const Guard& guard, const VectorXd& q, const std::vector<double>&
           planes[p].body + " passes the side " + planes[p].side);
 }
 
-// The pad point 0.2 m lower than at low(): past the desk, inside the joint range.
+// The pads 6 cm past the desk, which is 5 cm below them at low(). Inside the joint range.
 VectorXd below_the_desk() {
   VectorXd q = fr3::low();
   q(1) += 0.35;
