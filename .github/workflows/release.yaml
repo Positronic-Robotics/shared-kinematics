@@ -13,18 +13,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm]
+        # macos-15 builds the arm64 wheels, macos-15-intel the x86_64 wheels.
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
-      # One wheel per rig Python version. CMake fetches Eigen inside the manylinux container.
+      # One wheel per rig Python version. CMake fetches Eigen inside the manylinux container and on macOS.
       # manylinux_2_28: the test step installs scipy, which ships no manylinux2014 wheels.
+      # macOS 11 is the first macOS on arm64, and one floor serves both macOS archs.
       - name: Build the wheels
         uses: pypa/cibuildwheel@v2.23
         env:
-          CIBW_BUILD: "cp311-manylinux_* cp312-manylinux_* cp313-manylinux_*"
+          CIBW_BUILD: "cp311-manylinux_* cp312-manylinux_* cp313-manylinux_* cp311-macosx_* cp312-macosx_* cp313-macosx_*"
           CIBW_ARCHS_LINUX: auto64
+          CIBW_ARCHS_MACOS: native
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
           CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
           CIBW_TEST_REQUIRES: "pytest trimesh scipy"

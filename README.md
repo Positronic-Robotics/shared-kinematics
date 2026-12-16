@@ -488,6 +488,9 @@ uv venv && uv pip install . pytest pytest-xdist trimesh scipy
 
 The build finds Eigen 3.3 or later as a CMake package, or at `EIGEN3_INCLUDE_DIR`; else it fetches Eigen 3.4.0.
 
+A release builds wheels for CPython 3.11 to 3.13 on Linux (x86-64 and aarch64, manylinux_2_28) and on macOS 11 or
+later (arm64 and x86-64). Another platform builds the module from the sdist, with a C++17 compiler.
+
 C++ tests and the timing run:
 
 ```bash
