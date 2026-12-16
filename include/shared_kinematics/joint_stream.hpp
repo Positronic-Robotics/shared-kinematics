@@ -42,7 +42,7 @@ class JointStream {
   void reset(const Eigen::VectorXd& q, double now) { reset(q, now, Eigen::VectorXd::Zero(q.size())); }
 
   // The arm is at the joints `q` at the time `now`, s, at the joint `speeds`, rad/s, of a step that another source
-  // sent. A step slows speeds above the speed cap toward it within the acceleration cap.
+  // sent.
   void reset(const Eigen::VectorXd& q, double now, const Eigen::VectorXd& speeds) {
     check_joints(q, "q");
     check_joints(speeds, "speeds");

@@ -103,8 +103,7 @@ acceleration cap. A guard clip of that part checks the goal move as far as the n
 the time of that step. Each step goes through a `RateLimiter`, so every step keeps its caps and its brake.
 
 - `reset(q, now)`: the arm holds `q` at rest at the time `now`. `reset(q, now, speeds)`: the arm is at `q` at the
-  joint `speeds` of a step that another source sent, for example a servo. A step slows speeds above the speed cap
-  toward it within the acceleration cap, as after a `set_limits` to a lower cap.
+  joint `speeds` of a step that another source sent, for example a servo.
 - `step(goal, now)`: one step toward `goal`. It counts the time since the last step, up to `max_dt`; `RateStep.dt` is
   that time. After a gap longer than `rest_after`, the arm held the joints sent, so the step starts from rest.
 - `step_bounds(now)`: the least and the most turn of each joint in a step at the time `now`, toward any goal
