@@ -120,14 +120,35 @@ others, use)` gives a `StreamTick` in this order:
    (`RateLimiter::within_stop`). A clip of the whole move to a far goal is too slow for a tick; a later tick checks
    the rest. A cut goal is the goal of the stream.
 2. The stream steps toward the goal.
-3. With obstacles, `ObstacleCheck::clear_step` keeps the step clear at the joints sent and at the joints read: a point
-   moves toward a box at most `approach_rate` times its gap per second. The step stays within the `step_bounds` of
-   the stream, unless only a sharper stop keeps the arm clear.
+3. With obstacles, `ObstacleCheck::clear_step` keeps the step clear at the joints sent and at the joints read, inside
+   the `step_bounds` of the stream: a point moves toward a box at most `approach_rate` times its gap per second.
+   Where the acceleration cap cannot slow the arm that much, the step is the slowest step inside the bounds. Only
+   where that step does not keep the arm clear does the step stop sharper.
 4. The guard cuts the step on its line, as the tick check of the `Tracker` does: one part of the step, the least of
    the part inside the joint range of the guard (`Guard::range_part`), the part that the clip keeps, and the
    `speed_scale` at the joints sent and at the joints read. A cut keeps each joint within its speed cap, because no
    joint takes motion from another. The stream commits a cut step. No step passes a guard cut; a cut step can pass
    the acceleration cap.
+
+With `GuardUse::kEnforce`, the step that a tick sends meets each of these invariants at once:
+
+- **Speed:** each joint turns at most its speed cap times the step time.
+- **Acceleration:** each joint step is inside the `step_bounds` of the stream. A cut that stops a joint sharper (an
+  obstacle stop or a guard cut) keeps it between those bounds and rest.
+- **Joint range:** each joint stays in the range of the stream and in the clip range of the guard, or keeps its place
+  on the side where it is past a range.
+- **Guard:** no part passes a side, and no pair comes nearer than the guard allows.
+- **Obstacles:** at the joints sent and at the joints read, no point goes deeper into its clearance, and to first
+  order no point moves toward a box farther than its gap. A point moves toward a box at most `approach_rate` times
+  its gap per second, unless the acceleration cap cannot slow the arm that much.
+- **Line:** a guard cut keeps the line of the step that it cuts.
+
+No stage undoes the invariants of a stage before it. The obstacle stage slides the step along a box, inside the
+`step_bounds`: the slide keeps the motion that stays clear. The guard stage does not slide: it cuts the step on its
+line, so the arm keeps its path, and a part of a step inside the `step_bounds` stays between them and rest. A part of a
+clear step keeps each first-order obstacle bound, but its pose can curve into a clearance. So the obstacle check runs
+again on a step that the guard cut, with its range pinned to that step: the check keeps the step, or shrinks it
+toward rest. A shorter step keeps the guard cut and the line too.
 
 `goal_cut` says that the guard or the joint range moves the goal, so the stream does not rest on it. `obstacle_cut`
 says that the obstacle check moved the step, and `step_cut` that the guard cut it. With `GuardUse::kReport`, the tick

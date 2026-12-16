@@ -56,7 +56,7 @@ class GuardedStream {
   const Guard& guard() const { return guard_; }
 
   // One step toward `goal` at the time `now`. `q_read` is the joints that the arm reads, and `others` the bodies of
-  // the other arms.
+  // the other arms. With kEnforce, the step meets the invariants of README "The guarded stream" all at once.
   StreamTick tick(const Eigen::VectorXd& goal, const Eigen::VectorXd& q_read, double now,
                   const std::vector<OtherBody>& others = {}, GuardUse use = GuardUse::kEnforce) {
     if (!stream_.started()) throw std::logic_error("tick needs a reset of the stream before it");
@@ -94,7 +94,13 @@ class GuardedStream {
                                   guard_.speed_scale(sent, delta, h, others).s,
                                   guard_.speed_scale(q_read, delta, h, others).s});
     out.step_cut = part < 1.0;
-    const Eigen::VectorXd kept = out.step_cut ? Eigen::VectorXd(sent + part * delta) : checked;
+    Eigen::VectorXd kept = out.step_cut ? Eigen::VectorXd(sent + part * delta) : checked;
+    if (out.step_cut && enforce && obstacles_) {
+      // A part of a clear step keeps each first-order bound of the obstacle check, but its pose can curve into a
+      // clearance. With its range pinned to the cut step, the check keeps that step or shrinks it toward rest.
+      const Eigen::VectorXd cut = part * delta;
+      kept = sent + obstacles_->check.clear_step(sent, q_read, cut, obstacles_->approach_rate * h, cut, cut, false);
+    }
     if (enforce && kept != out.step.q) {
       out.step.q = kept;
       out.step.dq = (kept - sent) / h;
