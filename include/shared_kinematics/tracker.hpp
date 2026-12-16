@@ -146,8 +146,7 @@ class Tracker {
     TrackStep out;
     const Eigen::VectorXd q0 = start(q_read, dt, out);
     probe_q_.reset();
-    const RateLimits& limits = limiter_.limits();
-    const Eigen::VectorXd inside = target.q.cwiseMax(limits.lower.cwiseMin(q0)).cwiseMin(limits.upper.cwiseMax(q0));
+    const Eigen::VectorXd inside = limiter_.in_range(q0, target.q);
     if (inside != target.q) add(out.held, Hold::kJointLimit);
     // A goal past the window moves toward the target along the same line, as a pose goal stays in the window.
     const Eigen::VectorXd move = inside - q0;
@@ -340,19 +339,6 @@ class Tracker {
     return Eigen::VectorXd::Zero(move.size());
   }
 
-  // The part of `move` that the joints travel before they can stop: each joint at the speed that it can reach in this
-  // tick, then braking at its acceleration cap.
-  Eigen::VectorXd within_horizon(const Eigen::VectorXd& move, double h) const {
-    const RateLimits& l = limiter_.limits();
-    double part = 1.0;
-    for (Eigen::Index j = 0; j < move.size(); ++j) {
-      const double v = std::min(l.max_speed(j), std::abs(dq_(j)) + l.max_accel(j) * h);
-      const double travel = v * v / (2 * l.max_accel(j)) + v * h;
-      if (std::abs(move(j)) > travel) part = std::min(part, travel / std::abs(move(j)));
-    }
-    return part < 1.0 ? Eigen::VectorXd(part * move) : move;
-  }
-
   // The largest part of `delta` from q0 that keeps each joint within the standoff of q_read.
   double standoff_part(const Eigen::VectorXd& q0, const Eigen::VectorXd& delta, const Eigen::VectorXd& q_read) const {
     double part = 1.0;
@@ -380,7 +366,7 @@ class Tracker {
     // Each check that bends the move holds the arm, also when the slide leaves no move for the clip to stop.
     for (Eigen::Index k = 0; k < g.rows(); ++k)
       if (g.row(k).dot(wanted) - b(k) < -kSlack) note(checks[k], out);
-    const ClipResult cut = guard().clip(q0, q0 + within_horizon(move, h), others);
+    const ClipResult cut = guard().clip(q0, q0 + limiter_.within_stop(move, dq_, h), others);
     note(cut, out);
     out.goal = cut.fraction < 1.0 ? cut.q : Eigen::VectorXd(q0 + move);
     const RateStep ramp = limiter_.step(q0, dq_, out.goal, dt);

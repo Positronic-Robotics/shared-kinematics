@@ -86,6 +86,11 @@ the speed between `dq` and the speed cap, within the acceleration cap, then the 
 lies inside them. A turn inside them keeps the caps of that joint, so a check that changes a step, as
 `ObstacleCheck.clear_step` does, can take them as its step range.
 
+Two C++ calls serve a check of the goal move. `RateLimiter::in_range(q, goal)` gives the goal inside the joint range,
+as `step` aims at it. `RateLimiter::within_stop(move, dq, dt)` gives the part of a move, along its line, that the
+joints can travel from the speeds `dq` before they stop: one step up to the speed cap, then a brake at the
+acceleration cap. A guard clip of that part checks the goal move as far as the next ticks can reach.
+
 ### The joint stream
 
 `JointStream(limits, rest_after)` keeps the state of one stream of joint goals: the joints sent last, their speeds and
@@ -347,6 +352,8 @@ ScaleBound speed_scale(const JointsRef& q, const JointsRef& dq_step, double dt, 
 shared_kinematics::RateLimiter limiter(RateLimits{max_speed, max_accel, lower, upper, max_dt});
 RateStep step(const VectorXd& q, const VectorXd& dq, const VectorXd& goal, double dt) const;
 StepBounds step_bounds(const VectorXd& q, const VectorXd& dq, double dt) const;  // least, most
+VectorXd in_range(const VectorXd& q, const VectorXd& goal) const;
+VectorXd within_stop(const VectorXd& move, const VectorXd& dq, double dt) const;
 
 shared_kinematics::JointStream stream(RateLimits{...}, rest_after);  // reset(q, now), step(goal, now), commit(q_sent)
 double travel_time(const VectorXd& goal, double dt, double most = 600.0) const;

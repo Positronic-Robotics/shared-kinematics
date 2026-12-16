@@ -108,14 +108,35 @@ class RateLimiter {
     return out;
   }
 
- private:
-  // The goal inside the joint range. A joint past its range keeps its place on that side.
-  Eigen::VectorXd inside_range(const Eigen::VectorXd& q, const Eigen::VectorXd& goal, std::vector<int>& cut) const {
-    Eigen::VectorXd aim = goal;
+  // The goal inside the joint range, from the joints `q`. A joint past its range keeps its place on that side.
+  Eigen::VectorXd in_range(const Eigen::VectorXd& q, const Eigen::VectorXd& goal) const {
+    check_joints(q, "q");
+    check_joints(goal, "goal");
+    return goal.cwiseMax(limits_.lower.cwiseMin(q)).cwiseMin(limits_.upper.cwiseMax(q));
+  }
+
+  // The part of `move` along its line that the joints, at the speeds dq, can travel before they stop: one step of
+  // min(dt, max_dt) s up to the speed cap, then a brake at the acceleration cap. A shorter move is kept whole.
+  Eigen::VectorXd within_stop(const Eigen::VectorXd& move, const Eigen::VectorXd& dq, double dt) const {
+    check_joints(move, "the move");
+    check_joints(dq, "dq");
+    require::positive(dt, "dt");
+    const double h = std::min(dt, limits_.max_dt);
+    double part = 1.0;
     for (int j = 0; j < joint_count(); ++j) {
-      aim(j) = std::clamp(goal(j), std::min(limits_.lower(j), q(j)), std::max(limits_.upper(j), q(j)));
-      if (aim(j) != goal(j)) cut.push_back(j);
+      const double v = std::min(limits_.max_speed(j), std::abs(dq(j)) + limits_.max_accel(j) * h);
+      const double travel = v * v / (2 * limits_.max_accel(j)) + v * h;
+      if (std::abs(move(j)) > travel) part = std::min(part, travel / std::abs(move(j)));
     }
+    return part < 1.0 ? Eigen::VectorXd(part * move) : move;
+  }
+
+ private:
+  // in_range, and each joint whose goal it moves.
+  Eigen::VectorXd inside_range(const Eigen::VectorXd& q, const Eigen::VectorXd& goal, std::vector<int>& cut) const {
+    const Eigen::VectorXd aim = in_range(q, goal);
+    for (int j = 0; j < joint_count(); ++j)
+      if (aim(j) != goal(j)) cut.push_back(j);
     return aim;
   }
 

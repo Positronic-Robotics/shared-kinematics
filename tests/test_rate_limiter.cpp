@@ -373,6 +373,33 @@ void the_step_bounds_keep_the_caps_and_the_range_brake() {
   check(limiter.step_bounds(q, dq, 0.05).most == b.most, "a late tick turns further than one tick");
 }
 
+void in_range_moves_a_goal_past_the_range_onto_it() {
+  const RateLimiter limiter(yam_like());
+  const VectorXd q = (VectorXd(6) << 0.0, 1.0, 3.7, 0.0, 0.0, 0.0).finished();
+  const VectorXd goal = (VectorXd(6) << 3.5, -0.2, 3.9, 0.5, -2.0, 0.0).finished();
+  const VectorXd want = (VectorXd(6) << 3.1, 0.0, 3.7, 0.5, -1.6, 0.0).finished();
+  check(limiter.in_range(q, goal) == want, "a goal past the range, or past a joint past it, is not moved onto it");
+}
+
+// From rest a joint reaches 0.12 rad/s in one tick of 0.01 s and then brakes: it travels 0.0018 rad.
+void within_stop_keeps_the_part_of_a_move_that_the_joints_can_stop_in() {
+  const RateLimiter limiter(yam_like());
+  const VectorXd rest = VectorXd::Zero(6);
+  VectorXd move = VectorXd::Zero(6);
+  move(0) = 1.0;
+  move(1) = -0.5;
+  const VectorXd cut = limiter.within_stop(move, rest, 0.01);
+  check(std::abs(cut(0) - 0.0018) <= 1e-15 && (cut - 0.0018 * move).norm() <= 1e-15, "a move from rest is cut wrong");
+  check(limiter.within_stop(1e-3 * move, rest, 0.01) == 1e-3 * move, "a move shorter than the stop travel is cut");
+  check(limiter.within_stop(move, rest, 0.05) == cut, "a late tick travels further than one tick");
+  VectorXd fast = rest;
+  fast(0) = M_PI;
+  const double travel = M_PI * M_PI / 24.0 + M_PI * 0.01;
+  check(std::abs(limiter.within_stop(move, fast, 0.01)(0) - 0.0036) <= 1e-15, "joint 1 at rest does not set the part");
+  move(1) = 0.0;
+  check(std::abs(limiter.within_stop(move, fast, 0.01)(0) - travel) <= 1e-12, "a joint at its speed cap stops short");
+}
+
 void each_input_with_no_meaning_is_refused() {
   const auto refused = [](const std::function<void()>& f) {
     try {
@@ -399,6 +426,9 @@ void each_input_with_no_meaning_is_refused() {
   check(refused([&] { limiter.step(q, VectorXd::Constant(6, kInf), q, 0.01); }), "an infinite speed is taken");
   check(refused([&] { limiter.step_bounds(q, q, 0.0); }), "dt 0 of step_bounds is taken");
   check(refused([&] { limiter.step_bounds(VectorXd::Zero(5), q, 0.01); }), "step_bounds takes 5 joints");
+  check(refused([&] { limiter.within_stop(q, q, 0.0); }), "dt 0 of within_stop is taken");
+  check(refused([&] { limiter.in_range(q, VectorXd::Constant(6, std::nan(""))); }), "in_range takes a NaN goal");
+  check(refused([&] { limiter.within_stop(VectorXd::Zero(5), q, 0.01); }), "within_stop takes 5 joints");
 }
 
 void the_core_gives_the_recorded_result_of_each_case() {
@@ -436,6 +466,9 @@ int main() {
       {"every_step_turns_each_joint_within_its_step_bounds", every_step_turns_each_joint_within_its_step_bounds},
       {"a_far_goal_on_one_joint_turns_it_to_its_bound", a_far_goal_on_one_joint_turns_it_to_its_bound},
       {"the_step_bounds_keep_the_caps_and_the_range_brake", the_step_bounds_keep_the_caps_and_the_range_brake},
+      {"in_range_moves_a_goal_past_the_range_onto_it", in_range_moves_a_goal_past_the_range_onto_it},
+      {"within_stop_keeps_the_part_of_a_move_that_the_joints_can_stop_in",
+       within_stop_keeps_the_part_of_a_move_that_the_joints_can_stop_in},
       {"each_input_with_no_meaning_is_refused", each_input_with_no_meaning_is_refused},
       {"the_core_gives_the_recorded_result_of_each_case", the_core_gives_the_recorded_result_of_each_case},
   };
