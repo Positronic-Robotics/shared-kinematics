@@ -95,9 +95,10 @@ the time of that step. Each step goes through a `RateLimiter`, so every step kee
 - `step(goal, now)`: one step toward `goal`. It counts the time since the last step, up to `max_dt`; `RateStep.dt` is
   that time. After a gap longer than `rest_after`, the arm held the joints sent, so the step starts from rest.
 - `commit(q_sent)`: the joints that the driver sent, when a check cut the last step. The next step starts from them.
-- `travel_time(goal, dt, most=600)`: the time until the stream rests, in steps of `dt` toward `goal`, from its state
-  now. A driver takes it for the time of a move and its timeout. A stream that does not rest within `most` s gives
-  infinity.
+- `travel_time(goal, dt, most=600)`: the time until the stream rests, from its state now, with a step toward `goal`
+  each `dt` s, as `step` takes them: a `dt` past `rest_after` starts each step from rest. The joints rest where a
+  step from rest keeps them. A driver takes it for the time of a move and its timeout. A stream that does not rest
+  within `most` s gives infinity.
 
 ### ReachSolver
 

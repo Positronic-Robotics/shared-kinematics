@@ -101,6 +101,38 @@ void travel_time_is_the_time_of_the_run() {
   check(std::isinf(slow.travel_time(kGoal, kTick, 0.5)), "a travel longer than most is not infinite");
 }
 
+// isZero lets a speed of 1e-15 rad/s pass as rest; a stream rests at exactly zero speed.
+bool rests_on(const JointStream& stream, const VectorXd& goal) {
+  return stream.sent() == goal && (stream.speeds().array() == 0.0).all();
+}
+
+// travel_time counts the time between two steps, also past max_dt and past rest_after.
+void travel_time_counts_the_time_between_steps() {
+  for (const double dt : {0.02, 0.05}) {
+    JointStream stream(yam_like(), kRestAfter);
+    stream.reset(kStart, 0.0);
+    const double planned = stream.travel_time(kGoal, dt);
+    int steps = 0;
+    while (!rests_on(stream, kGoal)) stream.step(kGoal, ++steps * dt);
+    check(std::abs(planned - (steps - 1) * dt) <= 1e-9, "travel_time " + std::to_string(planned) +
+                                                            " s is not the run of " + std::to_string(steps - 1) +
+                                                            " steps of " + std::to_string(dt) + " s");
+  }
+}
+
+// A step that stops a joint on its way back to a goal is no rest: the joint goes on toward the goal.
+void travel_time_goes_on_after_a_stop_on_the_way_back() {
+  const VectorXd one = VectorXd::Ones(1);
+  JointStream stream(RateLimits{one, one, -10.0 * one, 10.0 * one, 0.125}, 0.25);
+  stream.reset(VectorXd::Zero(1), 0.0);
+  stream.step(one, 0.125);
+  const double planned = stream.travel_time(-one, 0.125);
+  int steps = 0;
+  while (!rests_on(stream, -one)) stream.step(-one, 0.125 * (1 + ++steps));
+  check(steps > 2 && std::abs(planned - (steps - 1) * 0.125) <= 1e-9,
+        "travel_time " + std::to_string(planned) + " s is not the run of " + std::to_string(steps - 1) + " steps");
+}
+
 void each_call_with_no_meaning_is_refused() {
   const auto refused = [](const std::function<void()>& f) {
     try {
@@ -133,6 +165,8 @@ int main() {
       {"a_gap_longer_than_rest_after_starts_from_rest", a_gap_longer_than_rest_after_starts_from_rest},
       {"commit_takes_the_joints_sent_and_their_speeds", commit_takes_the_joints_sent_and_their_speeds},
       {"travel_time_is_the_time_of_the_run", travel_time_is_the_time_of_the_run},
+      {"travel_time_counts_the_time_between_steps", travel_time_counts_the_time_between_steps},
+      {"travel_time_goes_on_after_a_stop_on_the_way_back", travel_time_goes_on_after_a_stop_on_the_way_back},
       {"each_call_with_no_meaning_is_refused", each_call_with_no_meaning_is_refused},
   };
   int failed = 0;
