@@ -119,3 +119,24 @@ def test_a_reset_with_speeds_sets_the_speeds_that_the_next_step_bounds_start_fro
     want = sk.RateLimiter(limits(fr3)).step_bounds(low, speeds, TICK)
     np.testing.assert_array_equal(bounds.least, want.least)
     np.testing.assert_array_equal(bounds.most, want.most)
+
+
+def test_with_no_guard_a_tick_is_the_stream_step(fr3, low):
+    bare = sk.GuardedStream(sk.JointStream(limits(fr3), rest_after=0.04), None)
+    plain = sk.JointStream(limits(fr3), rest_after=0.04)
+    assert bare.guard is None
+    bare.reset(low, now=0.0)
+    plain.reset(low, now=0.0)
+    goal = below_the_desk(low)
+    for i in range(1, 30):
+        tick = bare.tick(goal, bare.sent, now=i * TICK)
+        np.testing.assert_array_equal(tick.step.q, plain.step(goal, now=i * TICK).q)
+        assert not (tick.goal_cut or tick.step_cut or tick.obstacle_cut)
+    pole = [sk.WorldCapsule(np.array([1.0, 0.0, 0.0]), np.array([1.0, 0.0, 1.0]), 0.05)]
+    with pytest.raises(ValueError, match='guard'):
+        bare.tick(goal, bare.sent, now=1.0, others=[pole])
+
+
+def test_a_stream_needs_its_guard_argument(fr3):
+    with pytest.raises(TypeError):
+        sk.GuardedStream(sk.JointStream(limits(fr3), rest_after=0.04))

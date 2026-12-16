@@ -121,7 +121,7 @@ the time of that step. Each step goes through a `RateLimiter`, so every step kee
 ### The guarded stream
 
 `GuardedStream(stream, guard, obstacles)` is a `JointStream` that the guard checks on each tick, and the
-`ObstacleCheck` too when there are `obstacles` (`StreamObstacles{check, approach_rate}`). `tick(goal, q_read, now,
+`ObstacleCheck` too when there are `obstacles` (`StreamObstacles{check, approach_rate}`). The guard can be absent. `tick(goal, q_read, now,
 others, use)` gives a `StreamTick` in this order:
 
 1. The guard clips the goal move from the joints sent, as far as the joints can travel before they stop
@@ -166,6 +166,11 @@ obstacle check moved the step, and `step_cut` that the guard cut it. `step_clip`
 name what cuts or slows the step. With `GuardUse::kReport`, the tick
 runs the same checks and reports their cuts, but sends the steps of the stream uncut: for a move that must end where
 it aims. The caps and the range brake still hold.
+
+A stream with no guard (`guard` is `None`, `std::nullopt` in C++) runs only the stream and the obstacle stage, for an
+arm that has no box. `goal_clip` and `step_clip` then keep the whole move, `step_scale` is 1 and `step_cut` is false.
+`goal_cut` still says that the joint range moves the goal. Such a tick refuses `others`, because only a guard checks
+the other arms. The guard argument has no default, so a stream runs with no guard only where the caller says so.
 
 ### ReachSolver
 
@@ -356,7 +361,7 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `RateStep` | `q`, `dq`, `accel_bound: bool` (the acceleration cap cut the change of speed), `joint_limit: list[int]`, `dt: float` (the time that the step counts) |
 | `StepBounds` | `least`, `most`: the least and the most turn of each joint in one step (rad) |
 | `JointStream` | `(limits: RateLimits, rest_after: float)`; `reset(q, now: float, speeds)` (`speeds` optional, rest when absent); `step(goal, now: float) -> RateStep`; `step_bounds(now: float) -> StepBounds`; `commit(q_sent)`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `limits`, `rest_after` |
-| `GuardedStream` | `(stream: JointStream, guard: Guard, obstacles: StreamObstacles \| None = None)`; `reset(q, now: float, speeds)` (`speeds` optional); `tick(goal, q_read, now: float, others: list[list[WorldCapsule]] = [], use: GuardUse = GuardUse.ENFORCE) -> StreamTick`; `step_bounds(now: float) -> StepBounds`; `commit(q_sent)`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `guard`. Two threads may share a stream: their calls run in turn |
+| `GuardedStream` | `(stream: JointStream, guard: Guard \| None, obstacles: StreamObstacles \| None = None)`; `reset(q, now: float, speeds)` (`speeds` optional); `tick(goal, q_read, now: float, others: list[list[WorldCapsule]] = [], use: GuardUse = GuardUse.ENFORCE) -> StreamTick`; `step_bounds(now: float) -> StepBounds`; `commit(q_sent)`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `guard` (`None` with no guard). Two threads may share a stream: their calls run in turn |
 | `StreamTick` | `step: RateStep`, `goal`, `goal_clip: ClipResult`, `step_clip: ClipResult`, `step_scale: ScaleResult`, `goal_cut: bool`, `obstacle_cut: bool`, `step_cut: bool` |
 | `StreamObstacles` | `(check: ObstacleCheck, approach_rate: float)`: the stream takes a copy of the check; `approach_rate` (1/s) is above 0 |
 | `GuardUse` | `ENFORCE` (send the goal and the steps as the guard cuts them), `REPORT` (report the cuts, send the steps uncut) |
