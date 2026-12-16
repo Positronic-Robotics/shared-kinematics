@@ -116,9 +116,11 @@ others, use)` gives a `StreamTick` in this order:
    (`RateLimiter::within_stop`). A clip of the whole move to a far goal is too slow for a tick; a later tick checks
    the rest. A cut goal is the goal of the stream.
 2. The stream steps toward the goal.
-3. The guard clips the step and slows it with `speed_scale` at the joints sent and at the joints read, as the tick
-   check of the `Tracker` does. The stream commits a cut step. No step passes a guard cut; a cut step can pass the
-   acceleration cap.
+3. The guard cuts the step on its line, as the tick check of the `Tracker` does: one part of the step, the least of
+   the part inside the joint range of the guard (`Guard::range_part`), the part that the clip keeps, and the
+   `speed_scale` at the joints sent and at the joints read. A cut keeps each joint within its speed cap, because no
+   joint takes motion from another. The stream commits a cut step. No step passes a guard cut; a cut step can pass
+   the acceleration cap.
 
 `goal_cut` says that the guard or the joint range moves the goal, so the stream does not rest on it. `step_cut` says
 that the guard cut the step. With `GuardUse::kReport`, the tick runs the same checks and reports their cuts, but

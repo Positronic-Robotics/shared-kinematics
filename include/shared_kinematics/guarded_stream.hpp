@@ -21,7 +21,7 @@ struct StreamTick {
   RateStep step;          // the joints to send, their speeds and the time that the step counts
   ClipResult goal_clip;   // the guard clip of the goal move, as far as the joints can travel before they stop
   bool goal_cut = false;  // the guard or the joint range moves the goal, so the stream does not rest on it
-  bool step_cut = false;  // the guard cut the step of the stream, or slowed it near a side or another body
+  bool step_cut = false;  // the guard cut the step of the stream on its line, or slowed it near a side or a body
 };
 
 // A JointStream that the guard checks on each tick. No step passes a guard cut; a cut step can pass the acceleration
@@ -56,18 +56,20 @@ class GuardedStream {
     const bool enforce = use == GuardUse::kEnforce;
     out.step = stream_.step(enforce && clipped ? out.goal_clip.q : goal, now);
     if (out.step.q == sent) return out;
-    // The stream can leave the line that the goal clip checked, so the guard checks the step too.
-    const Eigen::VectorXd delta = guard_.clip(sent, out.step.q, others).q - sent;
+    // The stream can leave the line that the goal clip checked, so the guard checks the step too. A cut keeps one part
+    // of the step, so the step stays on its line and each joint within its speed cap.
+    const Eigen::VectorXd delta = out.step.q - sent;
     const double h = out.step.dt;
-    double scale = 1.0;
-    if (delta.cwiseAbs().maxCoeff() > 0)
-      scale = std::min(guard_.speed_scale(sent, delta, h, others).s, guard_.speed_scale(q_read, delta, h, others).s);
-    const Eigen::VectorXd kept = sent + scale * delta;
-    out.step_cut = kept != out.step.q;
+    const double in_range = guard_.range_part(sent, out.step.q);
+    const Eigen::VectorXd end = in_range < 1.0 ? Eigen::VectorXd(sent + in_range * delta) : out.step.q;
+    const double part = std::min({in_range * guard_.clip(sent, end, others).fraction,
+                                  guard_.speed_scale(sent, delta, h, others).s,
+                                  guard_.speed_scale(q_read, delta, h, others).s});
+    out.step_cut = part < 1.0;
     if (out.step_cut && enforce) {
-      out.step.q = kept;
-      out.step.dq = (kept - sent) / h;
-      stream_.commit(kept);
+      out.step.q = sent + part * delta;
+      out.step.dq = part * delta / h;
+      stream_.commit(out.step.q);
     }
     return out;
   }

@@ -94,6 +94,51 @@ void a_random_stream_keeps_the_speed_cap_and_the_box() {
   check(cuts > 0, "no step is cut: the test does not reach a side");
 }
 
+// A plain stream runs `ticks` ticks toward `goal`; then a GuardedStream with `guard` takes it over for one tick. The
+// line is the step that the stream takes toward the goal of that tick, and the step is the one that the tick sends.
+struct TakeOver {
+  VectorXd line, step;
+  bool cut;
+};
+
+TakeOver take_over(const RateLimits& limits, const VectorXd& start, const VectorXd& goal, int ticks, Guard guard) {
+  JointStream plain(limits, 0.04);
+  plain.reset(start, 0.0);
+  for (int i = 1; i <= ticks; ++i) plain.step(goal, i * kTick);
+  GuardedStream g(plain, std::move(guard));
+  const double now = (ticks + 1) * kTick;
+  const StreamTick t = g.tick(goal, plain.sent(), now);
+  const shared_kinematics::ClipResult& c = t.goal_clip;
+  const bool clipped = c.fraction < 1.0 || c.slid || !c.joint_limit.empty();
+  const VectorXd sent = plain.sent();
+  return {plain.step(clipped ? c.q : goal, now).q - sent, t.step.q - sent, t.step_cut};
+}
+
+// A stream that carries the pads onto the desk, where the guard slides a clip along it, and a stream that carries
+// joint 4 past the joint range of the guard: a guard cut keeps the line of the step, so each joint keeps its speed cap.
+void a_guard_cut_keeps_the_line_of_the_stream_step() {
+  RateLimits limits = stream7().limiter().limits();
+  limits.max_speed << kSpeed, 1.0, kSpeed, 0.6, kSpeed, 1.5, kSpeed;
+  shared_kinematics::GuardParams params;
+  params.joint_limit_margin = 0.2;
+  VectorXd start = fr3::low(), past = fr3::low();
+  start(3) = -0.6;
+  past(0) += 0.6;
+  past(3) = -0.2;  // inside the range of the stream, 0.15 rad past the range of the guard
+  const std::vector<std::pair<std::string, TakeOver>> cases = {
+      {"desk", take_over(limits, fr3::low(), below_the_desk(), 25, Guard(fr3::model(), fr3::box()))},
+      {"range", take_over(limits, start, past, 44, Guard(fr3::model(), {}, params))},
+  };
+  for (const auto& [name, t] : cases) {
+    check(t.cut, "the " + name + " step is not cut");
+    const double part = t.step.dot(t.line) / t.line.squaredNorm();
+    check(part >= 0.0 && part < 1.0 && (t.step - part * t.line).norm() <= 1e-12,
+          "the " + name + " step leaves the line of the stream step");
+    check((t.step.cwiseAbs().array() <= limits.max_speed.array() * kTick).all(),
+          "the " + name + " step passes the speed cap of a joint");
+  }
+}
+
 // kReport sends the steps of a plain stream and names the cuts that kEnforce makes.
 void report_sends_the_stream_steps_and_names_the_cuts() {
   GuardedStream g = boxed();
@@ -162,6 +207,7 @@ void each_call_with_no_meaning_is_refused() {
 int main() {
   const std::vector<std::pair<const char*, std::function<void()>>> tests = {
       {"a_random_stream_keeps_the_speed_cap_and_the_box", a_random_stream_keeps_the_speed_cap_and_the_box},
+      {"a_guard_cut_keeps_the_line_of_the_stream_step", a_guard_cut_keeps_the_line_of_the_stream_step},
       {"report_sends_the_stream_steps_and_names_the_cuts", report_sends_the_stream_steps_and_names_the_cuts},
       {"enforce_stops_short_of_a_goal_past_the_desk", enforce_stops_short_of_a_goal_past_the_desk},
       {"a_goal_past_the_joint_range_is_cut", a_goal_past_the_joint_range_is_cut},
