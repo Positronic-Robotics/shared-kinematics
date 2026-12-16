@@ -353,7 +353,8 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("obstacle_cut", &sk::StreamTick::obstacle_cut)
       .def_readonly("step_cut", &sk::StreamTick::step_cut);
 
-  // A copy of the check: a stream does not share the work arrays of the ObstacleCheck, or of another stream.
+  // A copy of the check, so a stream shares no work arrays with the ObstacleCheck or with another stream. The lock
+  // keeps a clear_step on another thread from changing the arrays during the copy, which runs once for each stream.
   py::class_<sk::StreamObstacles>(m, "StreamObstacles")
       .def(py::init([](LockedObstacleCheck& c, double approach_rate) {
              const std::lock_guard<std::mutex> hold(c.lock);
