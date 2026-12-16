@@ -107,7 +107,6 @@ bool rests_on(const JointStream& stream, const VectorXd& goal) {
   return stream.sent() == goal && (stream.speeds().array() == 0.0).all();
 }
 
-// travel_time counts the time between two steps, also past max_dt and past rest_after.
 void with_no_acceleration_cap_travel_time_is_the_run_at_the_speed_cap() {
   RateLimits limits = yam_like();
   limits.max_accel = VectorXd::Constant(6, std::numeric_limits<double>::infinity());
@@ -121,6 +120,7 @@ void with_no_acceleration_cap_travel_time_is_the_run_at_the_speed_cap() {
   check(std::abs(planned - 35 * kTick) <= 1e-9, "travel_time " + std::to_string(planned) + " s is not 35 steps");
 }
 
+// travel_time counts the time between two steps, also past max_dt and past rest_after.
 void travel_time_counts_the_time_between_steps() {
   for (const double dt : {0.02, 0.05}) {
     JointStream stream(yam_like(), kRestAfter);
