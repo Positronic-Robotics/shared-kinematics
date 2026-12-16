@@ -61,8 +61,6 @@ class GuardedStream {
                   const std::vector<OtherBody>& others = {}, GuardUse use = GuardUse::kEnforce) {
     if (!stream_.started()) throw std::logic_error("tick needs a reset of the stream before it");
     guard_.model().chain.check_joints(q_read);
-    // A copy: `q_read` can be the joints that the stream keeps, which its step changes.
-    const Eigen::VectorXd read = q_read;
     const RateLimiter& limiter = stream_.limiter();
     const Eigen::VectorXd sent = stream_.sent();
     const Eigen::VectorXd inside = limiter.goal_within_range(sent, goal);
@@ -74,6 +72,8 @@ class GuardedStream {
     out.goal_cut = clipped || inside != goal;
     const bool enforce = use == GuardUse::kEnforce;
     const StepBounds bounds = stream_.step_bounds(now);
+    // A copy: `q_read` can be the joints that the stream keeps, which its step changes.
+    const Eigen::VectorXd read = q_read;
     out.step = stream_.step(enforce && clipped ? out.goal_clip.q : goal, now);
     if (out.step.q == sent) return out;
     const double h = out.step.dt;
