@@ -124,9 +124,9 @@ others, use)` gives a `StreamTick` in this order:
    the `step_bounds` of the stream: a point moves toward a box at most `approach_rate` times its gap per second.
    Where the acceleration cap cannot slow the arm that much, the step is the slowest step inside the bounds. Only
    where that step does not keep the arm clear does the step stop sharper.
-4. The guard cuts the step on its line, as the tick check of the `Tracker` does: one part of the step, the least of
-   the part inside the joint range of the guard (`Guard::range_part`), the part that the clip keeps, and the
-   `speed_scale` at the joints sent and at the joints read. A cut keeps each joint within its speed cap, because no
+4. The guard cuts the step on its line: one part of the step, the least of the part inside the joint range of the
+   guard (`Guard::range_part`), the part that the clip keeps, and the `speed_scale` at the joints sent and at the
+   joints read. A cut keeps each joint within its speed cap, because no
    joint takes motion from another. The stream commits a cut step. No step passes a guard cut; a cut step can pass
    the acceleration cap.
 
@@ -150,8 +150,11 @@ clear step keeps each first-order obstacle bound, but its pose can curve into a 
 again on a step that the guard cut, with its range pinned to that step: the check keeps the step, or shrinks it
 toward rest. A shorter step keeps the guard cut and the line too.
 
-`goal_cut` says that the guard or the joint range moves the goal, so the stream does not rest on it. `obstacle_cut`
-says that the obstacle check moved the step, and `step_cut` that the guard cut it. With `GuardUse::kReport`, the tick
+`goal` is the goal that the stream steps toward: with `GuardUse::kEnforce`, the clip of a cut goal. `goal_cut` says
+that the guard or the joint range moves the goal, so the stream does not rest on it. `obstacle_cut` says that the
+obstacle check moved the step, and `step_cut` that the guard cut it. `step_clip` is the guard clip of the step, and
+`step_scale` the lower `speed_scale` of the step, at the joints sent or at the joints read: their sides and bodies
+name what cuts or slows the step. With `GuardUse::kReport`, the tick
 runs the same checks and reports their cuts, but sends the steps of the stream uncut: for a move that must end where
 it aims. The caps and the range brake still hold.
 
@@ -188,8 +191,8 @@ of that clip can leave the window.
 ### Tracker
 
 `Tracker::step(target, q_read, dt, others)` gives the joints to send in one tick for a streamed target. It joins the
-reach solver, the guard and the rate limiter. It never refuses a target, and it does not change the posture of the
-arm. Nothing calls it yet.
+reach solver and a `GuardedStream` with the caps of `TrackParams` and the guard. It never refuses a target, and it
+does not change the posture of the arm. Nothing calls it yet.
 
 - **Target:** a `PoseTarget` (a tool pose in the arm base frame) or a `JointTarget`. For a pose, the reach solver
   finds the goal from the joints sent last, with `TrackParams.reach` (8 steps, `rotation_weight` 0.1, `window` 0.5).
@@ -208,22 +211,20 @@ arm. Nothing calls it yet.
   joints sent or read adds a row `gradient . move >= -(distance above the floor)`. The move to the goal is the move
   nearest to the wanted move that keeps these rows. So an arm at a side slides along it, and does not stop at the
   first contact of a straight path that dips into the side. A check that bends the move holds the arm.
-- **Goal clip:** `Guard::clip` checks the part of that move that the joints can travel before they stop: each joint
-  at the speed that it can reach in this tick, then braking at its acceleration cap. When the clip stops it, the goal
-  is the clipped point; else the goal is the whole move.
-- **Ramp:** the rate limiter steps toward the goal from the joints sent last at the speeds of the last step.
-- **Tick check:** the ramp can leave the line that the goal clip checked. So `clip` checks the tick step again, and
-  `speed_scale` slows it at the joints sent and at the joints read, over the tick that the step takes (`dt`, at most
-  `max_dt`). One factor, the smallest, scales the whole step, so it keeps its direction.
+- **Tick:** a tick of the guarded stream takes the end of that move as its goal (see "The guarded stream"). The guard
+  clips the goal move, the stream steps toward the goal from the joints sent last at the speeds of the last step, and
+  the guard cuts the step on its line. The step counts `dt`, at most `max_dt`; the tracker sums the `dt` of each tick
+  as the time of the stream. With no slide, a joint target inside the window steps as a `GuardedStream` with the same
+  caps and guard.
 - **Stall:** the joints sent stay within `standoff` of the joints read. When the joints sent last are farther, the
   arm was moved or did not follow: the tick starts from the nearest joints in the standoff, at rest. When the step
-  would leave the standoff, one factor cuts it at the edge. Both are a stall. `reset(q_read)` starts from
+  would leave the standoff, one factor cuts it at the edge, on its line. Both are a stall. `reset(q_read)` starts from
   `q_read` at rest; call it at start, after a blocking move and after a fault. A tracker with no reset starts from the
   first `q_read`.
 - **Other bodies:** the reach solver pushes only against the self pairs and the sides. The other bodies, for example
-  the other arm of a pair, act in the slide, the goal clip and the tick check. So the miss is that of the arm alone,
-  and `others` names each other body that stops or slows the arm. The same `others` serve each stage: give the
-  capsules of the committed move of each other body (`swept_capsules`).
+  the other arm of a pair, act in the slide and in the tick. So the miss is that of the arm alone, and `others` names
+  each other body that stops or slows the arm. The same `others` serve each stage: give the capsules of the committed
+  move of each other body (`swept_capsules`).
 
 `held` names each reason that keeps the joints sent from the target (`Hold`: reach, joint limit, side, self, other,
 speed, accel, stall). `sides` and `others` name the sides and the other bodies that bend, stop or slow the step. Each
@@ -347,7 +348,7 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `StepBounds` | `least`, `most`: the least and the most turn of each joint in one step (rad) |
 | `JointStream` | `(limits: RateLimits, rest_after: float)`; `reset(q, now: float)`; `step(goal, now: float) -> RateStep`; `commit(q_sent)`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `limits`, `rest_after` |
 | `GuardedStream` | `(stream: JointStream, guard: Guard)`; `reset(q, now: float)`; `tick(goal, q_read, now: float, others: list[list[WorldCapsule]] = [], use: GuardUse = GuardUse.ENFORCE) -> StreamTick`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `guard`. Two threads may share a stream: their calls run in turn |
-| `StreamTick` | `step: RateStep`, `goal_clip: ClipResult`, `goal_cut: bool`, `step_cut: bool` |
+| `StreamTick` | `step: RateStep`, `goal`, `goal_clip: ClipResult`, `step_clip: ClipResult`, `step_scale: ScaleResult`, `goal_cut: bool`, `step_cut: bool` |
 | `GuardUse` | `ENFORCE` (send the goal and the steps as the guard cuts them), `REPORT` (report the cuts, send the steps uncut) |
 | `Attachment` | `name`, `mount_type`, `link`, `a`, `b`, `radius`, `pairs_with: list[str] \| None = None`, `self_clearance: float \| None = None` |
 | `ReachSolver` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: ReachParams = ReachParams())`; `solve(target: ndarray[4, 4], q_ref) -> ReachResult`; `tool_pose(q) -> ndarray[4, 4]` |

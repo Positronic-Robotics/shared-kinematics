@@ -37,6 +37,20 @@ def test_report_sends_the_stream_steps_and_enforce_stops_short(fr3, low):
     assert np.linalg.norm(enforce.sent - goal) > 0.05
 
 
+def test_a_tick_names_its_goal_and_the_side_that_cuts_its_step(fr3, low):
+    stream = boxed(fr3)
+    stream.reset(low, now=0.0)
+    goal = below_the_desk(low)
+    cuts = 0
+    for i in range(1, 201):
+        tick = stream.tick(goal, stream.sent, now=i * TICK)
+        np.testing.assert_array_equal(tick.goal, tick.goal_clip.q if tick.goal_cut else goal)
+        if tick.step_cut:
+            cuts += 1
+            assert tick.step_scale.slowest == 'desk' or 'desk' in tick.step_clip.bound_sides
+    assert cuts > 0
+
+
 def test_a_tick_before_a_reset_is_refused(fr3, low):
     with pytest.raises(RuntimeError, match='reset'):
         boxed(fr3).tick(low, low, now=1.0)

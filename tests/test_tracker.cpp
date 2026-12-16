@@ -23,12 +23,16 @@ using Eigen::Vector3d;
 using Eigen::VectorXd;
 using shared_kinematics::ArmModel;
 using shared_kinematics::Guard;
+using shared_kinematics::GuardedStream;
 using shared_kinematics::Hold;
+using shared_kinematics::JointStream;
 using shared_kinematics::JointTarget;
 using shared_kinematics::OnMiss;
 using shared_kinematics::OtherBody;
 using shared_kinematics::Plane;
 using shared_kinematics::PoseTarget;
+using shared_kinematics::RateLimits;
+using shared_kinematics::StreamTick;
 using shared_kinematics::Tracker;
 using shared_kinematics::TrackParams;
 using shared_kinematics::TrackStep;
@@ -162,6 +166,36 @@ void on_follow_a_joint_target_past_the_range_ramps_and_is_a_miss() {
         "a joint target past the range is not a miss");
   check(std::abs(at_range.q(0) - model.chain.lower_limits()(0)) < 1e-9, "joint 1 does not stop at its range");
   check(steps.back().q == back, "the return does not rest on the joint target");
+}
+
+// With no slide, a joint target inside the window steps as a GuardedStream with the caps and the guard of the tracker,
+// late ticks too.
+void a_joint_target_steps_as_a_guarded_stream() {
+  TrackParams params = yam_like(7);
+  params.slide_band = 0.0;
+  Tracker k = tracker(fr3::model(), fr3::box(), params);
+  const shared_kinematics::Chain& chain = k.guard().model().chain;
+  const VectorXd margin = VectorXd::Constant(7, k.guard().params().joint_limit_margin);
+  const RateLimits limits{params.max_speed, params.max_accel, chain.lower_limits() + margin,
+                          chain.upper_limits() - margin, params.max_dt};
+  GuardedStream g(JointStream(limits, 1.0), k.guard());
+  VectorXd target = fr3::low();  // the pads 6 cm past the desk, 0.35 rad from low()
+  target(1) += 0.35;
+  target(3) += 0.25;
+  k.reset(fr3::low());
+  g.stream().reset(fr3::low(), 0.0);
+  double now = 0.0;
+  for (int i = 1; i <= 200; ++i) {
+    const double dt = i % 7 == 3 ? 2.3 * kDt : kDt;
+    now += dt;
+    const VectorXd read = *k.sent();
+    const TrackStep s = k.step(JointTarget{target}, read, dt);
+    const StreamTick t = g.tick(target, read, now);
+    check(s.q == t.step.q && s.dq == t.step.dq && s.goal == t.goal,
+          "tick " + std::to_string(i) + " is not the tick of the guarded stream");
+  }
+  check((*k.sent() - target).norm() > 0.05 && holds(k.step(JointTarget{target}, *k.sent(), kDt), Hold::kSide),
+        "the tracker does not stop above the desk");
 }
 
 // An arm that does not follow: the joints sent stay within the standoff of the joints read, and stop there.
@@ -534,6 +568,7 @@ int main() {
        on_follow_a_seven_joint_arm_takes_the_reach_return_case_within_the_caps},
       {"on_follow_a_joint_target_past_the_range_ramps_and_is_a_miss",
        on_follow_a_joint_target_past_the_range_ramps_and_is_a_miss},
+      {"a_joint_target_steps_as_a_guarded_stream", a_joint_target_steps_as_a_guarded_stream},
       {"a_held_arm_keeps_the_joints_sent_within_the_standoff", a_held_arm_keeps_the_joints_sent_within_the_standoff},
       {"an_arm_moved_away_starts_at_rest_within_the_standoff", an_arm_moved_away_starts_at_rest_within_the_standoff},
       {"a_reset_starts_at_rest_and_a_first_step_starts_from_the_joints_read",

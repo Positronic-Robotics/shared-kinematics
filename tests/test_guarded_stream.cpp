@@ -178,6 +178,28 @@ void a_tick_reads_the_joints_read_before_its_step() {
   check(cuts > 0, "no tick cuts its step");
 }
 
+// A tick names the goal that its stream steps toward, and the side that cuts or slows its step.
+void a_tick_names_its_goal_and_the_side_that_cuts_its_step() {
+  for (const GuardUse use : {GuardUse::kEnforce, GuardUse::kReport}) {
+    const std::string name = use == GuardUse::kEnforce ? "enforce" : "report";
+    GuardedStream g = boxed();
+    g.stream().reset(fr3::low(), 0.0);
+    int cuts = 0;
+    for (int i = 1; i <= 200; ++i) {
+      const StreamTick t = g.tick(below_the_desk(), g.stream().sent(), i * kTick, {}, use);
+      const bool aims_at_the_clip = use == GuardUse::kEnforce && t.goal_cut;
+      check(t.goal == (aims_at_the_clip ? t.goal_clip.q : below_the_desk()),
+            name + " tick " + std::to_string(i) + " does not name the goal of its stream");
+      if (!t.step_cut) continue;
+      ++cuts;
+      const auto& sides = t.step_clip.bound_sides;
+      check(t.step_scale.slowest == "desk" || std::find(sides.begin(), sides.end(), "desk") != sides.end(),
+            name + " tick " + std::to_string(i) + " does not name the desk that cuts its step");
+    }
+    check(cuts > 0, name + ": no tick cuts its step");
+  }
+}
+
 // kEnforce stops above the desk and says that the goal is cut.
 void enforce_stops_short_of_a_goal_past_the_desk() {
   GuardedStream g = boxed();
@@ -467,6 +489,7 @@ int main() {
       {"a_guard_cut_keeps_the_line_of_the_stream_step", a_guard_cut_keeps_the_line_of_the_stream_step},
       {"report_sends_the_stream_steps_and_names_the_cuts", report_sends_the_stream_steps_and_names_the_cuts},
       {"a_tick_reads_the_joints_read_before_its_step", a_tick_reads_the_joints_read_before_its_step},
+      {"a_tick_names_its_goal_and_the_side_that_cuts_its_step", a_tick_names_its_goal_and_the_side_that_cuts_its_step},
       {"enforce_stops_short_of_a_goal_past_the_desk", enforce_stops_short_of_a_goal_past_the_desk},
       {"a_goal_past_the_joint_range_is_cut", a_goal_past_the_joint_range_is_cut},
       {"the_obstacle_stage_keeps_the_flange_out_of_a_wall", the_obstacle_stage_keeps_the_flange_out_of_a_wall},

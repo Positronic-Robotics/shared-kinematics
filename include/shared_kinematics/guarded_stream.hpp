@@ -21,7 +21,10 @@ enum class GuardUse { kEnforce, kReport };
 
 struct StreamTick {
   RateStep step;              // the joints to send, their speeds and the time that the step counts
+  Eigen::VectorXd goal;       // the goal that the stream steps toward: with kEnforce, the clip of a cut goal
   ClipResult goal_clip;       // the guard clip of the goal move, as far as the joints can travel before they stop
+  ClipResult step_clip;       // the guard clip of the step, inside the joint range of the guard
+  ScaleResult step_scale;     // the lower speed_scale of the step, at the joints sent or at the joints read
   bool goal_cut = false;      // the guard or the joint range moves the goal, so the stream does not rest on it
   bool obstacle_cut = false;  // the obstacle check moved the step to keep the arm clear of a box
   bool step_cut = false;      // the guard cut the step on its line, or slowed it near a side or a body
@@ -72,9 +75,10 @@ class GuardedStream {
     out.goal_cut = clipped || inside != goal;
     const bool enforce = use == GuardUse::kEnforce;
     const StepBounds bounds = stream_.step_bounds(now);
+    out.goal = enforce && clipped ? out.goal_clip.q : goal;
     // A copy: `q_read` can be the joints that the stream keeps, which its step changes.
     const Eigen::VectorXd read = q_read;
-    out.step = stream_.step(enforce && clipped ? out.goal_clip.q : goal, now);
+    out.step = stream_.step(out.goal, now);
     if (out.step.q == sent) return out;
     const double h = out.step.dt;
     Eigen::VectorXd checked = out.step.q;
@@ -92,9 +96,11 @@ class GuardedStream {
     const Eigen::VectorXd delta = checked - sent;
     const double in_range = guard_.range_part(sent, checked);
     const Eigen::VectorXd end = in_range < 1.0 ? Eigen::VectorXd(sent + in_range * delta) : checked;
-    const double part = std::min({in_range * guard_.clip(sent, end, others).fraction,
-                                  guard_.speed_scale(sent, delta, h, others).s,
-                                  guard_.speed_scale(read, delta, h, others).s});
+    out.step_clip = guard_.clip(sent, end, others);
+    ScaleResult at_sent = guard_.speed_scale(sent, delta, h, others);
+    ScaleResult at_read = guard_.speed_scale(read, delta, h, others);
+    out.step_scale = at_read.s < at_sent.s ? std::move(at_read) : std::move(at_sent);
+    const double part = std::min(in_range * out.step_clip.fraction, out.step_scale.s);
     out.step_cut = part < 1.0;
     Eigen::VectorXd kept = out.step_cut ? Eigen::VectorXd(sent + part * delta) : checked;
     if (out.step_cut && enforce && obstacles_) {
