@@ -164,6 +164,37 @@ void each_step_is_in_its_range() {
   }
 }
 
+// The least first-order move of a point toward an obstacle less `rate` times its gap, at joints q and step x.
+double least_slack(sk::ObstacleCheck& c, const VectorXd& q, const VectorXd& x, double rate) {
+  const auto [gaps, moves] = c.point_gaps(q, q, x);
+  double least = kInf;
+  for (int p = 0; p < 2; ++p) least = std::min(least, (moves[p] + rate * gaps[p].cwiseMax(0.0)).minCoeff());
+  return least;
+}
+
+// Where no step in the range keeps the approach rate, the slowest step stays if it keeps the gap law: to first order,
+// no point moves toward an obstacle farther than its gap. Where the slowest step breaks the gap law, the step leaves
+// the range toward rest and keeps the approach rate.
+void the_approach_rate_yields_to_the_step_range_and_the_gap_law_does_not() {
+  sk::ObstacleCheck c = make_check({table_and_wall()[0]});
+  VectorXd q(3), step(3), low(3), high(3);
+  q << 0.0, 0.3, 0.0;  // the arm is 36 mm clear of the table; the gap law lets the shoulder turn 0.059 rad
+  step << 0.0, 0.03, 0.0;
+  low << 0.0, 0.02, 0.0;
+  high << 0.0, 0.04, 0.0;
+  const VectorXd slowest = c.clear_step(q, q, step, kRate, low, high, false);
+  check(slowest == low, "the slowest step in the range does not stay");
+  check(least_slack(c, q, slowest, kRate) < 0, "the slowest step keeps the approach rate");
+  check(least_slack(c, q, slowest, 1.0) >= 0, "the slowest step breaks the gap law");
+  check(c.least_gap(q + slowest) > 0, "the slowest step enters the clearance");
+  step(1) = 0.08;
+  low(1) = 0.07;
+  high(1) = 0.09;
+  const VectorXd out = c.clear_step(q, q, step, kRate, low, high, false);
+  check(out(1) > 0 && out(1) < low(1), "a step that breaks the gap law stays in its range");
+  check(least_slack(c, q, out, kRate) >= -1e-12, "a step toward rest breaks the approach rate");
+}
+
 void a_point_inside_an_obstacle_can_move_out() {
   sk::ObstacleCheck c = make_check();
   VectorXd q(3), up(3), down(3);
@@ -247,6 +278,8 @@ int main(int argc, char** argv) {
       {"each_step_keeps_the_approach_rate_and_enters_no_clearance",
        each_step_keeps_the_approach_rate_and_enters_no_clearance},
       {"each_step_is_in_its_range", each_step_is_in_its_range},
+      {"the_approach_rate_yields_to_the_step_range_and_the_gap_law_does_not",
+       the_approach_rate_yields_to_the_step_range_and_the_gap_law_does_not},
       {"a_point_inside_an_obstacle_can_move_out", a_point_inside_an_obstacle_can_move_out},
       {"a_chain_with_no_joints_keeps_its_empty_step", a_chain_with_no_joints_keeps_its_empty_step},
       {"a_check_with_no_point_or_no_obstacle_keeps_each_step", a_check_with_no_point_or_no_obstacle_keeps_each_step},
