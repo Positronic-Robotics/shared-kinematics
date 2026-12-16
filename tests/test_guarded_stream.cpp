@@ -277,6 +277,36 @@ void a_guard_cut_keeps_the_obstacle_slide() {
   check(both > 40, "the ticks do not cut with both stages");
 }
 
+// The flange starts 1 mm inside the clearance of a box and turns along its face. The stream step ends past the edge
+// of the face, clear, but the arc of a shorter step bends deeper into the clearance. The left side cuts the step, so
+// the obstacle check runs again on the cut step and keeps the flange no deeper.
+void the_obstacle_check_runs_again_on_a_cut_step() {
+  const auto frames = fr3::chain().frames(fr3::low());
+  const Eigen::Vector3d flange = frames[fr3::kFlange].translation();
+  const double face = flange.x() - 0.04 + 0.001;  // cover 3 cm and clearance 1 cm, 1 mm in
+  const std::vector<Obstacle> box = {Obstacle{{face - 0.2, -0.2, 0.0}, {face, flange.y() + 0.0004, 0.6}}};
+  const auto left = fr3::side("left", shared_kinematics::SideKind::kSurface, {0, -1, 0}, {0, 0.13, 0}, 0.0);
+  ObstacleCheck obstacles = flange_check(box);
+  GuardedStream g(stream7(), Guard(fr3::model(), {left}), StreamObstacles{flange_check(box), 2.0});
+  const VectorXd start = fr3::low();
+  VectorXd goal = start;
+  goal(0) += 0.5;
+  g.stream().reset(start, 0.0);
+  JointStream plain = g.stream();
+  const VectorXd line = plain.step(goal, kTick).q - start;
+  const double rounding = obstacles.params().rounding;
+  const double least = obstacles.least_gap(start);
+  check(least < -0.0009, "the flange does not start inside the clearance of the box");
+  check(obstacles.least_gap(start + line) >= least, "the stream step does not end clear of the box");
+  check(obstacles.least_gap(start + 0.5 * line) < least - rounding, "half of the stream step does not curve in");
+  const StreamTick t = g.tick(goal, start, kTick);
+  const VectorXd step = t.step.q - start;
+  check(!t.obstacle_cut && t.step_cut, "the stream step is not cut by the guard alone");
+  check(obstacles.least_gap(t.step.q) >= least - rounding, "the cut step takes the flange deeper into the clearance");
+  const double part = step.dot(line) / line.squaredNorm();
+  check(part >= 0.0 && part < 1.0 && (step - part * line).norm() <= 1e-12, "the cut step leaves the line");
+}
+
 // Random caps per joint, a random box of sides about the pad at low(), a random joint margin and random boxes near the
 // flange: one case of the property test.
 struct RandomCase {
@@ -426,6 +456,7 @@ int main() {
       {"report_sends_the_stream_steps_into_a_wall_and_names_the_cut",
        report_sends_the_stream_steps_into_a_wall_and_names_the_cut},
       {"a_guard_cut_keeps_the_obstacle_slide", a_guard_cut_keeps_the_obstacle_slide},
+      {"the_obstacle_check_runs_again_on_a_cut_step", the_obstacle_check_runs_again_on_a_cut_step},
       {"every_step_meets_every_invariant_of_the_tick", every_step_meets_every_invariant_of_the_tick},
       {"each_call_with_no_meaning_is_refused", each_call_with_no_meaning_is_refused},
   };
