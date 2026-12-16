@@ -103,7 +103,8 @@ acceleration cap. A guard clip of that part checks the goal move as far as the n
 `JointStream(limits, rest_after)` keeps the state of one stream of joint goals: the joints sent last, their speeds and
 the time of that step. Each step goes through a `RateLimiter`, so every step keeps its caps and its brake.
 
-- `reset(q, now)`: the arm holds `q` at rest at the time `now`.
+- `reset(q, now)`: the arm holds `q` at rest at the time `now`. `reset(q, now, speeds)`: the arm is at `q` at the
+  joint `speeds` of a step that another source sent, for example a servo.
 - `step(goal, now)`: one step toward `goal`. It counts the time since the last step, up to `max_dt`; `RateStep.dt` is
   that time. After a gap longer than `rest_after`, the arm held the joints sent, so the step starts from rest.
 - `step_bounds(now)`: the least and the most turn of each joint in a step at the time `now`, toward any goal
@@ -139,7 +140,8 @@ others, use)` gives a `StreamTick` in this order:
 
 With `GuardUse::kEnforce`, the step that a tick sends meets each of these invariants at once:
 
-- **Speed:** each joint turns at most its speed cap times the step time.
+- **Speed:** each joint turns at most its speed cap times the step time. A stream at speeds above the cap, after a
+  reset with speeds or a `set_limits` to a lower cap, slows to the cap within the acceleration cap first.
 - **Acceleration:** each joint step is inside the `step_bounds` of the stream. A cut that stops a joint sharper (an
   obstacle stop or a guard cut) keeps it between those bounds and rest.
 - **Joint range:** each joint stays in the range of the stream and in the clip range of the guard, or keeps its place
@@ -353,8 +355,8 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `RateLimits` | `max_speed`, `max_accel`, `lower`, `upper`: one entry per joint (rad/s, rad/s², rad); `inf` in `max_accel` is no acceleration cap; `max_dt: float`: the control period (s) |
 | `RateStep` | `q`, `dq`, `accel_bound: bool` (the acceleration cap cut the change of speed), `joint_limit: list[int]`, `dt: float` (the time that the step counts) |
 | `StepBounds` | `least`, `most`: the least and the most turn of each joint in one step (rad) |
-| `JointStream` | `(limits: RateLimits, rest_after: float)`; `reset(q, now: float)`; `step(goal, now: float) -> RateStep`; `step_bounds(now: float) -> StepBounds`; `commit(q_sent)`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `limits`, `rest_after` |
-| `GuardedStream` | `(stream: JointStream, guard: Guard, obstacles: StreamObstacles \| None = None)`; `reset(q, now: float)`; `tick(goal, q_read, now: float, others: list[list[WorldCapsule]] = [], use: GuardUse = GuardUse.ENFORCE) -> StreamTick`; `step_bounds(now: float) -> StepBounds`; `commit(q_sent)`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `guard`. Two threads may share a stream: their calls run in turn |
+| `JointStream` | `(limits: RateLimits, rest_after: float)`; `reset(q, now: float, speeds)` (`speeds` optional, rest when absent); `step(goal, now: float) -> RateStep`; `step_bounds(now: float) -> StepBounds`; `commit(q_sent)`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `limits`, `rest_after` |
+| `GuardedStream` | `(stream: JointStream, guard: Guard, obstacles: StreamObstacles \| None = None)`; `reset(q, now: float, speeds)` (`speeds` optional); `tick(goal, q_read, now: float, others: list[list[WorldCapsule]] = [], use: GuardUse = GuardUse.ENFORCE) -> StreamTick`; `step_bounds(now: float) -> StepBounds`; `commit(q_sent)`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `guard`. Two threads may share a stream: their calls run in turn |
 | `StreamTick` | `step: RateStep`, `goal`, `goal_clip: ClipResult`, `step_clip: ClipResult`, `step_scale: ScaleResult`, `goal_cut: bool`, `obstacle_cut: bool`, `step_cut: bool` |
 | `StreamObstacles` | `(check: ObstacleCheck, approach_rate: float)`: the stream takes a copy of the check; `approach_rate` (1/s) is above 0 |
 | `GuardUse` | `ENFORCE` (send the goal and the steps as the guard cuts them), `REPORT` (report the cuts, send the steps uncut) |

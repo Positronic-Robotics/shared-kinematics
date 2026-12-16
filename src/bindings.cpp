@@ -274,7 +274,11 @@ PYBIND11_MODULE(_core, m) {
       .def_property_readonly("started", &sk::JointStream::started)
       .def_property_readonly("sent", [](const sk::JointStream& s) { return Eigen::VectorXd(s.sent()); })
       .def_property_readonly("speeds", [](const sk::JointStream& s) { return Eigen::VectorXd(s.speeds()); })
-      .def("reset", &sk::JointStream::reset, py::arg("q"), py::arg("now"))
+      .def("reset", py::overload_cast<const Eigen::VectorXd&, double>(&sk::JointStream::reset), py::arg("q"),
+           py::arg("now"))
+      .def("reset",
+           py::overload_cast<const Eigen::VectorXd&, double, const Eigen::VectorXd&>(&sk::JointStream::reset),
+           py::arg("q"), py::arg("now"), py::arg("speeds"))
       .def("step", &sk::JointStream::step, py::arg("goal"), py::arg("now"))
       .def("step_bounds", &sk::JointStream::step_bounds, py::arg("now"))
       .def("commit", &sk::JointStream::commit, py::arg("q_sent"))
@@ -397,6 +401,13 @@ PYBIND11_MODULE(_core, m) {
             g.stream.stream().reset(q, now);
           },
           py::arg("q"), py::arg("now"))
+      .def(
+          "reset",
+          [](Locked& g, const Eigen::VectorXd& q, double now, const Eigen::VectorXd& speeds) {
+            const std::lock_guard<std::mutex> hold(g.lock);
+            g.stream.stream().reset(q, now, speeds);
+          },
+          py::arg("q"), py::arg("now"), py::arg("speeds"))
       .def(
           "step_bounds",
           [](Locked& g, double now) {

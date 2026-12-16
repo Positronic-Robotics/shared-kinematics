@@ -69,6 +69,45 @@ void a_gap_longer_than_rest_after_starts_from_rest() {
   }
 }
 
+// The next step starts from the speeds of a reset, or from rest after a gap longer than rest_after.
+void a_reset_with_speeds_starts_the_next_step_from_them() {
+  const RateLimiter limiter(yam_like());
+  const VectorXd speeds = (VectorXd(6) << 1.0, -0.5, 0.8, 0.0, 2.0, -1.5).finished();
+  for (const double gap : {kTick, 0.05}) {
+    JointStream stream(yam_like(), kRestAfter);
+    stream.reset(kStart, 1.0, speeds);
+    check(stream.sent() == kStart && stream.speeds() == speeds, "the reset does not keep the joints and the speeds");
+    const RateStep s = stream.step(kGoal, 1.0 + gap);
+    const VectorXd from = gap > kRestAfter ? VectorXd(VectorXd::Zero(6)) : speeds;
+    const RateStep want = limiter.step(kStart, from, kGoal, gap);
+    check(s.q == want.q && s.dq == want.dq, "a step " + std::to_string(gap) + " s after the reset starts wrong");
+  }
+}
+
+// Speeds above the speed cap slow toward it within the acceleration cap, and then each step keeps the cap.
+void a_reset_above_the_speed_cap_slows_to_the_cap_within_the_acceleration_cap() {
+  const RateLimits limits = yam_like();
+  JointStream stream(limits, kRestAfter);
+  VectorXd before = VectorXd::Zero(6);
+  before(1) = 3.0;
+  before(2) = -2.5;
+  const VectorXd start = VectorXd::Constant(6, 1.5);
+  VectorXd goal = start;
+  goal(1) = 3.0;
+  goal(2) = 0.3;
+  stream.reset(start, 0.0, before);
+  for (int i = 1; i <= 30; ++i) {
+    const RateStep s = stream.step(goal, i * kTick);
+    for (int j = 0; j < 6; ++j) {
+      const std::string joint = "step " + std::to_string(i) + " joint " + std::to_string(j);
+      check(std::abs(s.dq(j) - before(j)) <= limits.max_accel(j) * kTick + 1e-12, joint + " passes the accel cap");
+      check(std::abs(s.dq(j)) <= std::max(std::abs(before(j)), limits.max_speed(j)) + 1e-12, joint + " speeds up");
+    }
+    before = s.dq;
+  }
+  check((before.cwiseAbs() - limits.max_speed).maxCoeff() <= 1e-12, "the speeds do not reach the speed cap");
+}
+
 void commit_takes_the_joints_sent_and_their_speeds() {
   JointStream stream(yam_like(), kRestAfter);
   stream.reset(kStart, 0.0);
@@ -203,6 +242,9 @@ void each_call_with_no_meaning_is_refused() {
   check(refused([&] { stream.travel_time(kGoal, kTick); }), "a travel_time before a reset is taken");
   check(refused([&] { stream.step_bounds(1.0); }), "a step_bounds before a reset is taken");
   check(refused([&] { stream.reset(VectorXd::Zero(5), 0.0); }), "a reset to 5 joints is taken");
+  check(refused([&] { stream.reset(kStart, 0.0, VectorXd::Zero(5)); }), "a reset at 5 speeds is taken");
+  check(refused([&] { stream.reset(kStart, 0.0, VectorXd::Constant(6, std::nan(""))); }), "NaN speeds are taken");
+  check(!stream.started(), "a refused reset starts the stream");
   stream.reset(kStart, 1.0);
   check(refused([&] { stream.commit(kStart); }), "a commit before a step is taken");
   check(refused([&] { stream.travel_time(kGoal, 0.0); }), "a travel_time in steps of 0 s is taken");
@@ -219,6 +261,9 @@ int main() {
   const std::vector<std::pair<const char*, std::function<void()>>> tests = {
       {"each_step_is_the_limiter_step_from_the_joints_sent", each_step_is_the_limiter_step_from_the_joints_sent},
       {"a_gap_longer_than_rest_after_starts_from_rest", a_gap_longer_than_rest_after_starts_from_rest},
+      {"a_reset_with_speeds_starts_the_next_step_from_them", a_reset_with_speeds_starts_the_next_step_from_them},
+      {"a_reset_above_the_speed_cap_slows_to_the_cap_within_the_acceleration_cap",
+       a_reset_above_the_speed_cap_slows_to_the_cap_within_the_acceleration_cap},
       {"commit_takes_the_joints_sent_and_their_speeds", commit_takes_the_joints_sent_and_their_speeds},
       {"travel_time_is_the_time_of_the_run", travel_time_is_the_time_of_the_run},
       {"with_no_acceleration_cap_travel_time_is_the_run_at_the_speed_cap",

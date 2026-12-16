@@ -39,11 +39,16 @@ class JointStream {
   const Eigen::VectorXd& speeds() const { return speeds_; }
 
   // The arm holds the joints `q` at the time `now`, s, at rest.
-  void reset(const Eigen::VectorXd& q, double now) {
+  void reset(const Eigen::VectorXd& q, double now) { reset(q, now, Eigen::VectorXd::Zero(q.size())); }
+
+  // The arm is at the joints `q` at the time `now`, s, at the joint `speeds`, rad/s, of a step that another source
+  // sent.
+  void reset(const Eigen::VectorXd& q, double now, const Eigen::VectorXd& speeds) {
     check_joints(q, "q");
+    check_joints(speeds, "speeds");
     require::finite(now, "now");
     sent_ = q;
-    speeds_ = Eigen::VectorXd::Zero(q.size());
+    speeds_ = speeds;
     before_ = q;
     at_ = now;
     last_dt_ = 0.0;
