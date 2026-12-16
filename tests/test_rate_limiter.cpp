@@ -373,12 +373,12 @@ void the_step_bounds_keep_the_caps_and_the_range_brake() {
   check(limiter.step_bounds(q, dq, 0.05).most == b.most, "a late tick turns further than one tick");
 }
 
-void in_range_moves_a_goal_past_the_range_onto_it() {
+void goal_within_range_moves_a_goal_past_the_range_onto_it() {
   const RateLimiter limiter(yam_like());
   const VectorXd q = (VectorXd(6) << 0.0, 1.0, 3.7, 0.0, 0.0, 0.0).finished();
   const VectorXd goal = (VectorXd(6) << 3.5, -0.2, 3.9, 0.5, -2.0, 0.0).finished();
   const VectorXd want = (VectorXd(6) << 3.1, 0.0, 3.7, 0.5, -1.6, 0.0).finished();
-  check(limiter.in_range(q, goal) == want, "a goal past the range, or past a joint past it, is not moved onto it");
+  check(limiter.goal_within_range(q, goal) == want, "a goal past the range, or past a joint past it, is not moved");
 }
 
 // From rest a joint reaches 0.12 rad/s in one tick of 0.01 s and then brakes: it travels 0.0018 rad.
@@ -427,7 +427,7 @@ void each_input_with_no_meaning_is_refused() {
   check(refused([&] { limiter.step_bounds(q, q, 0.0); }), "dt 0 of step_bounds is taken");
   check(refused([&] { limiter.step_bounds(VectorXd::Zero(5), q, 0.01); }), "step_bounds takes 5 joints");
   check(refused([&] { limiter.within_stop(q, q, 0.0); }), "dt 0 of within_stop is taken");
-  check(refused([&] { limiter.in_range(q, VectorXd::Constant(6, std::nan(""))); }), "in_range takes a NaN goal");
+  check(refused([&] { limiter.goal_within_range(q, VectorXd::Constant(6, std::nan(""))); }), "a NaN goal is taken");
   check(refused([&] { limiter.within_stop(VectorXd::Zero(5), q, 0.01); }), "within_stop takes 5 joints");
 }
 
@@ -466,7 +466,7 @@ int main() {
       {"every_step_turns_each_joint_within_its_step_bounds", every_step_turns_each_joint_within_its_step_bounds},
       {"a_far_goal_on_one_joint_turns_it_to_its_bound", a_far_goal_on_one_joint_turns_it_to_its_bound},
       {"the_step_bounds_keep_the_caps_and_the_range_brake", the_step_bounds_keep_the_caps_and_the_range_brake},
-      {"in_range_moves_a_goal_past_the_range_onto_it", in_range_moves_a_goal_past_the_range_onto_it},
+      {"goal_within_range_moves_a_goal_past_the_range_onto_it", goal_within_range_moves_a_goal_past_the_range_onto_it},
       {"within_stop_keeps_the_part_of_a_move_that_the_joints_can_stop_in",
        within_stop_keeps_the_part_of_a_move_that_the_joints_can_stop_in},
       {"each_input_with_no_meaning_is_refused", each_input_with_no_meaning_is_refused},

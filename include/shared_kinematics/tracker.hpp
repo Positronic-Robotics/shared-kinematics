@@ -146,7 +146,7 @@ class Tracker {
     TrackStep out;
     const Eigen::VectorXd q0 = start(q_read, dt, out);
     probe_q_.reset();
-    const Eigen::VectorXd inside = limiter_.in_range(q0, target.q);
+    const Eigen::VectorXd inside = limiter_.goal_within_range(q0, target.q);
     if (inside != target.q) add(out.held, Hold::kJointLimit);
     // A goal past the window moves toward the target along the same line, as a pose goal stays in the window.
     const Eigen::VectorXd move = inside - q0;

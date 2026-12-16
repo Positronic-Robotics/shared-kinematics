@@ -109,7 +109,7 @@ class RateLimiter {
   }
 
   // The goal inside the joint range, from the joints `q`. A joint past its range keeps its place on that side.
-  Eigen::VectorXd in_range(const Eigen::VectorXd& q, const Eigen::VectorXd& goal) const {
+  Eigen::VectorXd goal_within_range(const Eigen::VectorXd& q, const Eigen::VectorXd& goal) const {
     check_joints(q, "q");
     check_joints(goal, "goal");
     return goal.cwiseMax(limits_.lower.cwiseMin(q)).cwiseMin(limits_.upper.cwiseMax(q));
@@ -132,9 +132,9 @@ class RateLimiter {
   }
 
  private:
-  // in_range, and each joint whose goal it moves.
+  // goal_within_range, and each joint whose goal it moves.
   Eigen::VectorXd inside_range(const Eigen::VectorXd& q, const Eigen::VectorXd& goal, std::vector<int>& cut) const {
-    const Eigen::VectorXd aim = in_range(q, goal);
+    const Eigen::VectorXd aim = goal_within_range(q, goal);
     for (int j = 0; j < joint_count(); ++j)
       if (aim(j) != goal(j)) cut.push_back(j);
     return aim;
