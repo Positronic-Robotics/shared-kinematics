@@ -108,3 +108,14 @@ def test_commit_moves_the_state_that_the_next_step_bounds_start_from(fr3, low):
     want = sk.RateLimiter(limits(fr3)).step_bounds(cut, stream.speeds, 2 * TICK - TICK)
     np.testing.assert_array_equal(bounds.least, want.least)
     np.testing.assert_array_equal(bounds.most, want.most)
+
+
+def test_a_reset_with_speeds_sets_the_speeds_that_the_next_step_bounds_start_from(fr3, low):
+    stream = boxed(fr3)
+    speeds = np.full(low.size, 0.3)
+    stream.reset(low, now=0.0, speeds=speeds)
+    np.testing.assert_array_equal(stream.speeds, speeds)
+    bounds = stream.step_bounds(now=TICK)
+    want = sk.RateLimiter(limits(fr3)).step_bounds(low, speeds, TICK)
+    np.testing.assert_array_equal(bounds.least, want.least)
+    np.testing.assert_array_equal(bounds.most, want.most)
