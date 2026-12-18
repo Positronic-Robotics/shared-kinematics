@@ -69,21 +69,18 @@ inline double segment_distance_sq(const Eigen::Vector3d& p0, const Eigen::Vector
   const Eigen::Vector3d d0 = p1 - p0;
   const Eigen::Vector3d d1 = q1 - q0;
   const Eigen::Vector3d r = p0 - q0;
-  const double a = d0.squaredNorm();
-  const double e = d1.squaredNorm();
-  const double b = d0.dot(d1);
-  const double c = d0.dot(r);
-  const double f = d1.dot(r);
-  const double denom = a * e - b * b;
   double best = std::min({
       point_to_segment_distance_sq(p0, q0, q1),
       point_to_segment_distance_sq(p1, q0, q1),
       point_to_segment_distance_sq(q0, p0, p1),
       point_to_segment_distance_sq(q1, p0, p1),
   });
+  // Lagrange's identity avoids catastrophic cancellation in (a * e - b * b) for nearly-parallel crossing segments.
+  const Eigen::Vector3d n = d0.cross(d1);
+  const double denom = n.squaredNorm();
   if (denom > 0.0) {
-    const double s = std::clamp((b * f - c * e) / denom, 0.0, 1.0);
-    const double t = std::clamp((a * f - b * c) / denom, 0.0, 1.0);
+    const double s = std::clamp(n.dot(d1.cross(r)) / denom, 0.0, 1.0);
+    const double t = std::clamp(n.dot(d0.cross(r)) / denom, 0.0, 1.0);
     const double inside = (r + s * d0 - t * d1).squaredNorm();
     if (inside < best) best = inside;
   }
@@ -123,14 +120,56 @@ inline std::vector<CapsuleBound> build_capsule_bounds(const Eigen::Ref<const Cap
 
 inline bool capsule_pair_touches(const CapsuleBound& first, const CapsuleBound& second) {
   const double bound = first.bound_radius + second.bound_radius;
-  if ((first.center - second.center).squaredNorm() >= bound * bound) return false;
+  const double limit = bound + 1e-12 * (bound + first.center.norm() + second.center.norm());
+  if ((first.center - second.center).squaredNorm() >= limit * limit) return false;
   return std::sqrt(segment_distance_sq(first.a, first.b, second.a, second.b)) < first.radius + second.radius;
 }
 
 struct Simplex {
-  std::array<Eigen::Vector3d, 4> pts;
+  std::array<Eigen::Vector3d, 4> pts{{
+      Eigen::Vector3d::Zero(),
+      Eigen::Vector3d::Zero(),
+      Eigen::Vector3d::Zero(),
+      Eigen::Vector3d::Zero(),
+  }};
   int size = 0;
+
+  static Simplex of(const Eigen::Vector3d& a) {
+    Simplex s;
+    s.pts[0] = a;
+    s.size = 1;
+    return s;
+  }
+
+  static Simplex of(const Eigen::Vector3d& a, const Eigen::Vector3d& b) {
+    Simplex s;
+    s.pts[0] = a;
+    s.pts[1] = b;
+    s.size = 2;
+    return s;
+  }
+
+  static Simplex of(const Eigen::Vector3d& a, const Eigen::Vector3d& b, const Eigen::Vector3d& c) {
+    Simplex s;
+    s.pts[0] = a;
+    s.pts[1] = b;
+    s.pts[2] = c;
+    s.size = 3;
+    return s;
+  }
 };
+
+inline std::pair<Eigen::Vector3d, Simplex> nearest_on_segment(const Eigen::Vector3d& a, const Eigen::Vector3d& b) {
+  const Eigen::Vector3d ab = b - a;
+  const double dd = ab.squaredNorm();
+  if (dd <= 0.0) {
+    return a.squaredNorm() <= b.squaredNorm() ? std::pair{a, Simplex::of(a)} : std::pair{b, Simplex::of(b)};
+  }
+  const double t = std::clamp(-a.dot(ab) / dd, 0.0, 1.0);
+  if (t == 0.0) return {a, Simplex::of(a)};
+  if (t == 1.0) return {b, Simplex::of(b)};
+  return {a + t * ab, Simplex::of(a, b)};
+}
 
 // The point of triangle [a, b, c] nearest to the origin, and the minimal subset of corners holding it
 // (Ericson, Real-Time Collision Detection, 5.1.5).
@@ -140,66 +179,59 @@ inline std::pair<Eigen::Vector3d, Simplex> nearest_on_triangle(const Eigen::Vect
   const Eigen::Vector3d ac = c - a;
   const double d1 = -ab.dot(a);
   const double d2 = -ac.dot(a);
-  if (d1 <= 0.0 && d2 <= 0.0) return {a, {{a, {}, {}, {}}, 1}};
+  if (d1 <= 0.0 && d2 <= 0.0) return {a, Simplex::of(a)};
 
   const double d3 = -ab.dot(b);
   const double d4 = -ac.dot(b);
-  if (d3 >= 0.0 && d4 <= d3) return {b, {{b, {}, {}, {}}, 1}};
+  if (d3 >= 0.0 && d4 <= d3) return {b, Simplex::of(b)};
 
   const double vc = d1 * d4 - d3 * d2;
   if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
-    const double v = d1 / (d1 - d3);
-    return {a + v * ab, {{a, b, {}, {}}, 2}};
+    const double denom = d1 - d3;
+    if (denom > 0.0) return {a + (d1 / denom) * ab, Simplex::of(a, b)};
+    return nearest_on_segment(a, b);
   }
 
   const double d5 = -ab.dot(c);
   const double d6 = -ac.dot(c);
-  if (d6 >= 0.0 && d5 <= d6) return {c, {{c, {}, {}, {}}, 1}};
+  if (d6 >= 0.0 && d5 <= d6) return {c, Simplex::of(c)};
 
   const double vb = d5 * d2 - d1 * d6;
   if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
-    const double w = d2 / (d2 - d6);
-    return {a + w * ac, {{a, c, {}, {}}, 2}};
+    const double denom = d2 - d6;
+    if (denom > 0.0) return {a + (d2 / denom) * ac, Simplex::of(a, c)};
+    return nearest_on_segment(a, c);
   }
 
   const double va = d3 * d6 - d5 * d4;
   if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
-    const double w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-    return {b + w * (c - b), {{b, c, {}, {}}, 2}};
+    const double denom = (d4 - d3) + (d5 - d6);
+    if (denom > 0.0) return {b + ((d4 - d3) / denom) * (c - b), Simplex::of(b, c)};
+    return nearest_on_segment(b, c);
   }
 
   const double total = va + vb + vc;
   if (total <= 0.0) {
-    // Degenerate zero-area triangle under extreme rounding: return the closest corner.
-    const double da = a.squaredNorm(), db = b.squaredNorm(), dc = c.squaredNorm();
-    if (da <= db && da <= dc) return {a, {{a, {}, {}, {}}, 1}};
-    if (db <= dc) return {b, {{b, {}, {}, {}}, 1}};
-    return {c, {{c, {}, {}, {}}, 1}};
+    // Degenerate zero-area triangle: return the closest point across its three edges.
+    auto best = nearest_on_segment(a, b);
+    const auto cand_ac = nearest_on_segment(a, c);
+    if (cand_ac.first.squaredNorm() < best.first.squaredNorm()) best = cand_ac;
+    const auto cand_bc = nearest_on_segment(b, c);
+    if (cand_bc.first.squaredNorm() < best.first.squaredNorm()) best = cand_bc;
+    return best;
   }
-  return {a + ab * (vb / total) + ac * (vc / total), {{a, b, c, {}}, 3}};
+  return {a + ab * (vb / total) + ac * (vc / total), Simplex::of(a, b, c)};
 }
 
 // The point of the convex hull of simplex (1 to 4 points) nearest to the origin.
 // Reduces simplex in place to the minimal subset of corners holding that point.
 inline Eigen::Vector3d nearest_on_simplex(Simplex& s) {
-  constexpr double kFlatSimplexM = 1e-9;
+  constexpr double kFlatSimplexRel = 1e-12;
   if (s.size == 1) return s.pts[0];
   if (s.size == 2) {
-    const Eigen::Vector3d a = s.pts[0];
-    const Eigen::Vector3d b = s.pts[1];
-    const Eigen::Vector3d ab = b - a;
-    const double denom = std::max(ab.squaredNorm(), 1e-300);
-    const double t = std::clamp(-a.dot(ab) / denom, 0.0, 1.0);
-    if (t == 0.0) {
-      s.size = 1;
-      return a;
-    }
-    if (t == 1.0) {
-      s.pts[0] = b;
-      s.size = 1;
-      return b;
-    }
-    return a + t * ab;
+    auto [nearest, reduced] = nearest_on_segment(s.pts[0], s.pts[1]);
+    s = reduced;
+    return nearest;
   }
   if (s.size == 3) {
     auto [nearest, reduced] = nearest_on_triangle(s.pts[0], s.pts[1], s.pts[2]);
@@ -218,8 +250,10 @@ inline Eigen::Vector3d nearest_on_simplex(Simplex& s) {
       if (i != k) face[idx++] = s.pts[i];
     }
     const Eigen::Vector3d normal = (face[1] - face[0]).cross(face[2] - face[0]);
-    const double corner_side = normal.dot(s.pts[k] - face[0]);
-    if (normal.dot(-face[0]) * corner_side < 0.0 || std::abs(corner_side) < kFlatSimplexM * normal.norm()) {
+    const Eigen::Vector3d to_corner = s.pts[k] - face[0];
+    const double corner_side = normal.dot(to_corner);
+    if (normal.dot(-face[0]) * corner_side < 0.0 ||
+        std::abs(corner_side) <= kFlatSimplexRel * normal.norm() * to_corner.norm()) {
       auto [point, reduced] = nearest_on_triangle(face[0], face[1], face[2]);
       const double dist_sq = point.squaredNorm();
       if (!found_face || dist_sq < best_dist_sq) {
@@ -280,15 +314,12 @@ inline bool capsules_lie_inside(const Eigen::Ref<const CapsuleRows>& inner,
   if (inner.rows() == 0) return true;
   if (outer.rows() == 0) return false;
 
-  const double max_coord =
-      std::max(inner.leftCols<6>().cwiseAbs().maxCoeff(), outer.leftCols<6>().cwiseAbs().maxCoeff());
-  const double roundoff = 1e-12 * max_coord;
-
   struct OuterSegment {
     Eigen::Vector3d a;
     Eigen::Vector3d d;
     double dd;
     double radius;
+    double max_abs;
   };
   std::vector<OuterSegment> segments;
   segments.reserve(static_cast<std::size_t>(outer.rows()));
@@ -296,15 +327,19 @@ inline bool capsules_lie_inside(const Eigen::Ref<const CapsuleRows>& inner,
     const Eigen::Vector3d oa(outer(j, 0), outer(j, 1), outer(j, 2));
     const Eigen::Vector3d ob(outer(j, 3), outer(j, 4), outer(j, 5));
     const Eigen::Vector3d od = ob - oa;
-    segments.push_back({oa, od, od.squaredNorm(), outer(j, 6)});
+    const double max_abs = outer.row(j).cwiseAbs().maxCoeff();
+    segments.push_back({oa, od, od.squaredNorm(), outer(j, 6), max_abs});
   }
 
   for (Eigen::Index i = 0; i < inner.rows(); ++i) {
     const Eigen::Vector3d ia(inner(i, 0), inner(i, 1), inner(i, 2));
     const Eigen::Vector3d ib(inner(i, 3), inner(i, 4), inner(i, 5));
     const double irad = inner(i, 6);
+    const double inner_max_abs = inner.row(i).cwiseAbs().maxCoeff();
     bool held = false;
     for (const auto& seg : segments) {
+      // Scale roundoff to this pair alone so an unrelated distant capsule cannot loosen containment.
+      const double roundoff = 1e-12 * std::max(inner_max_abs, seg.max_abs);
       const double room = seg.radius - irad + roundoff;
       if (room < 0.0) continue;
       const double ta = seg.dd > 0.0 ? std::clamp((ia - seg.a).dot(seg.d) / seg.dd, 0.0, 1.0) : 0.0;
@@ -327,11 +362,14 @@ inline double hull_distance(const Eigen::Ref<const PointRows>& first, const Eige
   require::finite(first, "first");
   require::finite(second, "second");
 
-  constexpr double kGjkToleranceM2 = 1e-12;
+  constexpr double kGjkRelTol = 1e-12;
+  constexpr double kOriginRelTolSq = 1e-24;
   constexpr int kMaxIterations = 128;
 
   Eigen::Vector3d v = first.row(0).transpose() - second.row(0).transpose();
-  detail::Simplex simplex;
+  if (v.squaredNorm() == 0.0) return 0.0;
+
+  detail::Simplex simplex = detail::Simplex::of(v);
   for (int iter = 0; iter < kMaxIterations; ++iter) {
     Eigen::Index min_i = 0;
     double min_dot = first.row(0).dot(v);
@@ -354,7 +392,8 @@ inline double hull_distance(const Eigen::Ref<const PointRows>& first, const Eige
     }
 
     const Eigen::Vector3d w = first.row(min_i).transpose() - second.row(max_j).transpose();
-    if (v.squaredNorm() - v.dot(w) <= kGjkToleranceM2) break;
+    const double v_sq = v.squaredNorm();
+    if (v_sq - v.dot(w) <= kGjkRelTol * v_sq) break;
     bool duplicate = false;
     for (int k = 0; k < simplex.size; ++k) {
       if (simplex.pts[k] == w) {
@@ -365,7 +404,11 @@ inline double hull_distance(const Eigen::Ref<const PointRows>& first, const Eige
     if (duplicate) break;
     simplex.pts[simplex.size++] = w;
     v = detail::nearest_on_simplex(simplex);
-    if (v.squaredNorm() <= kGjkToleranceM2 || simplex.size == 4) return 0.0;
+    double max_vertex_sq = 0.0;
+    for (int k = 0; k < simplex.size; ++k) {
+      max_vertex_sq = std::max(max_vertex_sq, simplex.pts[k].squaredNorm());
+    }
+    if (v.squaredNorm() <= kOriginRelTolSq * max_vertex_sq || simplex.size == 4) return 0.0;
   }
   return v.norm();
 }
