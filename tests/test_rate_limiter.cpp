@@ -431,6 +431,14 @@ void goal_within_range_clamps_into_the_range_from_q() {
       shared_kinematics::range_from(q, limiter.goal_lower(), limiter.goal_upper(), lowest, highest);
       check(limiter.goal_within_range(q, goal) == goal.cwiseMax(lowest).cwiseMin(highest),
             "goal_within_range is not the clamp into range_from");
+      Eigen::Matrix<double, 6, 1> into;
+      limiter.goal_within_range_into(q, goal, into);
+      check(into == limiter.goal_within_range(q, goal), "goal_within_range_into is not goal_within_range");
+      for (int j = 0; j < 6; ++j) {
+        const shared_kinematics::JointRange one = shared_kinematics::range_from(q(j), limits.lower(j), limits.upper(j));
+        check(one.lowest == std::min(limits.lower(j), q(j)) && one.highest == std::max(limits.upper(j), q(j)),
+              "range_from of one joint is not [min(lower, q), max(upper, q)]");
+      }
     }
   }
 }
@@ -597,6 +605,11 @@ void each_input_with_no_meaning_is_refused() {
   check(refused([&] { limiter.within_stop(q, q, 0.0); }), "dt 0 of within_stop is taken");
   check(refused([&] { limiter.goal_within_range(q, VectorXd::Constant(6, std::nan(""))); }), "a NaN goal is taken");
   check(refused([&] { limiter.within_stop(VectorXd::Zero(5), q, 0.01); }), "within_stop takes 5 joints");
+  RateStep into;
+  check(refused([&] { limiter.step_into(q, q, VectorXd::Zero(7), 0.01, into); }), "step_into takes a goal of 7 joints");
+  check(refused([&] { limiter.step_into(q, q, q, -0.01, into); }), "a dt below 0 of step_into is taken");
+  VectorXd five(5);
+  check(refused([&] { limiter.goal_within_range_into(q, q, five); }), "goal_within_range_into writes 5 joints");
   const double nan = std::nan("");
   check(refused([&] { RateLimiter::stop_speed(nan, 0.01, 12.0); }), "a NaN distance to stop in is taken");
   for (const double dt : {-0.01, kInf, nan})
@@ -1016,11 +1029,47 @@ void after_an_acceleration_cut_the_backstop_brakes_a_joint_too_fast() {
   }
 }
 
+// RateStep(n) holds a step of n joints, so that the first step_into takes no heap memory.
+void a_sized_rate_step_holds_n_joints() {
+  const RateStep s(7);
+  check(s.q.size() == 7 && s.dq.size() == 7 && s.joint_limit.empty() && s.joint_limit.capacity() >= 7,
+        "RateStep(7) does not hold 7 joints");
+  check(RateStep().q.size() == 0, "the default RateStep holds joints");
+}
+
+// step_into reads q, dq and goal while it writes out.q and out.dq, so it refuses a RateStep that holds them.
+void step_into_refuses_a_rate_step_that_holds_its_input() {
+  const RateLimiter limiter(yam_like());
+  const VectorXd q = VectorXd::Constant(6, 0.5), rest = VectorXd::Zero(6);
+  RateStep s = limiter.step(q, rest, q, 0.01);
+  const auto refused = [&](const std::function<void()>& f) {
+    try {
+      f();
+    } catch (const std::invalid_argument&) {
+      return true;
+    }
+    return false;
+  };
+  check(refused([&] { limiter.step_into(s.q, rest, q, 0.01, s); }), "q in out.q is taken");
+  check(refused([&] { limiter.step_into(q, s.dq, q, 0.01, s); }), "dq in out.dq is taken");
+  check(refused([&] { limiter.step_into(q, s.q, q, 0.01, s); }), "dq in out.q is taken");
+  check(refused([&] { limiter.step_into(q, rest, s.dq, 0.01, s); }), "goal in out.dq is taken");
+}
+
+bool same_bits(const RateStep& a, const RateStep& b) {
+  return a.q == b.q && a.dq == b.dq && a.accel_bound == b.accel_bound && a.joint_limit == b.joint_limit &&
+         a.dt == b.dt;
+}
+
 void the_core_gives_the_recorded_result_of_each_case() {
   const auto cases = rate_cases::read_cases(SK_RATE_CASES);
   check(cases.size() >= 80, "the case file holds " + std::to_string(cases.size()) + " cases");
+  // One RateStep for all cases: step_into writes each field of it.
+  RateStep into;
   for (const auto& c : cases) {
     const RateStep s = RateLimiter(c.limits).step(c.q, c.dq, c.goal, c.dt);
+    RateLimiter(c.limits).step_into(c.q, c.dq, c.goal, c.dt, into);
+    check(same_bits(into, s), c.label + ": step_into does not give the bits of step");
     check((s.q - c.result.q).cwiseAbs().maxCoeff() <= 1e-12 && (s.dq - c.result.dq).cwiseAbs().maxCoeff() <= 1e-9,
           c.label + ": the joints differ from the recorded result");
     check(s.accel_bound == c.result.accel_bound && s.joint_limit == c.result.joint_limit,
@@ -1029,8 +1078,11 @@ void the_core_gives_the_recorded_result_of_each_case() {
     RateLimits braked = c.limits;
     braked.caps.brake = RangeBrake{c.limits.caps.max_accel, VectorXd::Zero(c.q.size())};
     const RateStep b = RateLimiter(braked).step(c.q, c.dq, c.goal, c.dt);
-    check(b.q == s.q && b.dq == s.dq && b.accel_bound == s.accel_bound && b.joint_limit == s.joint_limit,
-          c.label + ": the brake at max_accel with offset 0 changes the step");
+    check(same_bits(b, s), c.label + ": the brake at max_accel with offset 0 changes the step");
+    // A brake that binds early: each step_into has the bits of step.
+    const RateLimiter early(with_brake(c.limits, 0.5 * c.limits.caps.max_accel.minCoeff(), 0.2));
+    early.step_into(c.q, c.dq, c.goal, c.dt, into);
+    check(same_bits(into, early.step(c.q, c.dq, c.goal, c.dt)), c.label + ": step_into with a brake is not step");
   }
 }
 
@@ -1102,6 +1154,8 @@ int main() {
        a_joint_whose_brake_sets_the_line_keeps_its_line_speed},
       {"after_an_acceleration_cut_the_backstop_brakes_a_joint_too_fast",
        after_an_acceleration_cut_the_backstop_brakes_a_joint_too_fast},
+      {"a_sized_rate_step_holds_n_joints", a_sized_rate_step_holds_n_joints},
+      {"step_into_refuses_a_rate_step_that_holds_its_input", step_into_refuses_a_rate_step_that_holds_its_input},
       {"the_core_gives_the_recorded_result_of_each_case", the_core_gives_the_recorded_result_of_each_case},
   };
   int failed = 0;

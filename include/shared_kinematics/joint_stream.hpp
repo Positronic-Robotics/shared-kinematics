@@ -1,6 +1,5 @@
 #pragma once
 
-#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -85,19 +84,7 @@ class JointStream {
   // the goal, or at the joint range for a goal past it. A stream that does not rest within `most` s gives infinity.
   double travel_time(const Eigen::VectorXd& goal, double dt, double most = 600.0) const {
     if (!started_) throw std::logic_error("travel_time needs a reset before it");
-    require::positive(dt, "dt");
-    require::positive(most, "most");
-    const Eigen::VectorXd rest = Eigen::VectorXd::Zero(sent_.size());
-    Eigen::VectorXd q = sent_, dq = speeds_;
-    for (double t = 0.0; t <= most; t += dt) {
-      if (dt > rest_after_) dq = rest;
-      const RateStep s = limiter_.step(q, dq, goal, dt);
-      // A step can stop a joint that turns back; the joints rest only where a step from rest keeps them.
-      if (s.q == q && limiter_.step(q, rest, goal, dt).q == q) return t;
-      q = s.q;
-      dq = s.dq;
-    }
-    return std::numeric_limits<double>::infinity();
+    return limiter_.travel_time(sent_, speeds_, goal, dt, most, dt > rest_after_);
   }
 
  private:
