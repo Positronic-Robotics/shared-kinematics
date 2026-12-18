@@ -34,6 +34,7 @@ INT_BAD = {
     'rounds': [-1],
     'halvings': [-1],
     'passes': [0],
+    'readings': [0, -1],
 }
 # The properties that the core computes and no caller sets.
 DERIVED = {'joint_count', 'self_rate_bounds', 'plane_rate_bounds', 'started', 'sent', 'speeds'}
@@ -50,6 +51,7 @@ OUTPUTS = {
     'StreamTick',
     'ReachResult',
     'TrackStep',
+    'RestWait',
 }
 
 Q = np.zeros(7)
@@ -162,6 +164,7 @@ def _models(fr3):
         'Obstacle': ({'lower': np.zeros(3), 'upper': np.ones(3)}, lambda o: sk.ObstacleCheck(ARM, [], [o])),
         'ObstacleCheckParams': ({}, lambda p: sk.ObstacleCheck(ARM, [], [], params=p)),
         'ObstacleCheck': ({'chain': ARM, 'links': [], 'obstacles': [], 'base_pose': np.eye(4)}, lambda c: c),
+        'RestRule': ({'max_speed': 0.005, 'readings': 20, 'period': 0.001, 'timeout': 1.0}, lambda r: r),
     }
 
 

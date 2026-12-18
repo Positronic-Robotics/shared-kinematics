@@ -328,6 +328,17 @@ an x86-64 wheel does. The sine and the cosine of a joint come from the C library
 can give another last bit for them on a CPU with no fused multiply-add, so two machines can give steps that differ in
 the last bits.
 
+### The wait for rest
+
+`wait_for_rest(rule, read, now, sleep)` waits until an arm is at rest. Each driver gives its own `RestRule`:
+`max_speed` (rad/s), `readings`, `period` (s) and `timeout` (s). The wait calls `read` for the speed of each joint. A
+reading is slow when each joint moves slower than `max_speed`; a speed that is not finite is not slow. The arm is at
+rest after `readings` slow readings in a row. The wait checks the timeout after each reading, then sleeps `period`
+s. At `timeout` s after its start it stops, and the arm is not at rest. The `RestWait` result gives the count of
+readings and of slow readings, the longest run of slow readings, and the top speed of the last, the slowest and the
+fastest reading, so that a driver can tell why an arm is not at rest. An exception of `read`, `now` or `sleep` leaves
+the wait.
+
 ## Python API
 
 ```python
@@ -399,6 +410,9 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `JointSpeedLimits` | `(max_speed, brake: RangeBrake, tolerance: float = 0.0, lower, upper)`: a maker's joint speed limit near its own joint range, one entry per joint (rad/s, rad/s², rad); `accel` is half the `k` of `sqrt(k d)` |
 | `speed_limits_at` | `(limits: JointSpeedLimits, q) -> (down, up)`: the most speed toward lower (0 or less) and toward upper at `q` |
 | `within_share` | `(base: RateLimits, limits: JointSpeedLimits, share: float) -> RateLimits`: `base` capped at `share` of the curve |
+| `RestRule` | `(max_speed: float, readings: int, period: float, timeout: float)`: `max_speed` (rad/s) is above 0, `readings` is 1 or more, `period` and `timeout` (s) are 0 or more |
+| `wait_for_rest` | `(rule: RestRule, read: Callable[[], ArrayLike], now: Callable[[], float], sleep: Callable[[float], None]) -> RestWait`: `read` gives the speed of each joint (rad/s), `now` the time (s) |
+| `RestWait` | `at_rest: bool`, `readings`, `slow`, `longest_run: int`, `last`, `lowest`, `highest: float`: the top speed of the last reading (NaN when a speed is not finite), and the least and the most finite top speed |
 | `RateStep` | `q`, `dq`, `accel_bound: bool` (the acceleration cap cut the change of speed), `joint_limit: list[int]`, `dt: float` (the time that the step counts) |
 | `StepBounds` | `least`, `most`: the least and the most turn of each joint in one step (rad) |
 | `JointStream` | `(limits: RateLimits, rest_after: float)`; `reset(q, now: float, speeds)` (`speeds` optional, rest when absent); `step(goal, now: float) -> RateStep`; `step_bounds(now: float) -> StepBounds`; `commit(q_sent)`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `limits`, `rest_after` |
@@ -498,6 +512,11 @@ RateLimits within_share(RateLimits base, const JointSpeedLimits& limits, double 
 // curve(q, down, up) writes the maker's curve at q.
 template <class Curve>
 EnvelopeCheck envelope_within_curve(const RateLimits& limits, const Curve& curve, double share, int points);
+
+// RestRule: max_speed, readings, period, timeout. RestWait: at_rest, readings, slow, longest_run, last, lowest,
+// highest. read() gives a VectorXd of joint speeds, now() a double, sleep(double) waits.
+template <class Read, class Now, class Sleep>
+RestWait wait_for_rest(const RestRule& rule, Read&& read, Now&& now, Sleep&& sleep);
 
 shared_kinematics::JointStream stream(RateLimits{...}, rest_after);  // reset(q, now), step(goal, now), commit(q_sent)
 StepBounds step_bounds(double now) const;  // least, most
