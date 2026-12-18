@@ -41,28 +41,28 @@ void check(bool ok, const std::string& what) {
 
 RateLimits yam_like(double max_dt = 0.01) {
   RateLimits limits;
-  limits.max_speed = VectorXd::Constant(6, M_PI);
-  limits.max_accel = VectorXd::Constant(6, 12.0);
+  limits.caps.max_speed = VectorXd::Constant(6, M_PI);
+  limits.caps.max_accel = VectorXd::Constant(6, 12.0);
   limits.lower = (VectorXd(6) << -2.6, 0.0, 0.0, -1.6, -1.6, -2.1).finished();
   limits.upper = (VectorXd(6) << 3.1, 3.6, 3.6, 1.6, 1.6, 2.1).finished();
-  limits.max_dt = max_dt;
+  limits.caps.max_dt = max_dt;
   return limits;
 }
 
 RateLimits mixed() {
   RateLimits limits;
-  limits.max_speed = (VectorXd(6) << 2.0, 1.5, 3.0, 0.5, 4.0, 2.5).finished();
-  limits.max_accel = (VectorXd(6) << 10.0, 5.0, 20.0, 2.0, 30.0, 8.0).finished();
+  limits.caps.max_speed = (VectorXd(6) << 2.0, 1.5, 3.0, 0.5, 4.0, 2.5).finished();
+  limits.caps.max_accel = (VectorXd(6) << 10.0, 5.0, 20.0, 2.0, 30.0, 8.0).finished();
   limits.lower = (VectorXd(6) << -kInf, -1.0, -2.0, -kInf, -0.5, -3.0).finished();
   limits.upper = (VectorXd(6) << kInf, 1.0, 2.0, kInf, 0.5, 3.0).finished();
-  limits.max_dt = 0.002;
+  limits.caps.max_dt = 0.002;
   return limits;
 }
 
 // YAM-like caps with no acceleration cap: each joint changes its speed at once.
 RateLimits no_accel() {
   RateLimits limits = yam_like();
-  limits.max_accel = VectorXd::Constant(6, kInf);
+  limits.caps.max_accel = VectorXd::Constant(6, kInf);
   return limits;
 }
 
@@ -70,7 +70,7 @@ RateLimits no_accel() {
 std::vector<RateStep> run(const RateLimiter& limiter, const VectorXd& q, const VectorXd& goal, int most = 20000) {
   std::vector<RateStep> out;
   VectorXd at = q, dq = VectorXd::Zero(q.size());
-  const double dt = limiter.limits().max_dt;
+  const double dt = limiter.limits().caps.max_dt;
   for (int i = 0; i < most; ++i) {
     out.push_back(limiter.step(at, dq, goal, dt));
     if (out.back().q == at && out.back().dq.isZero()) break;
@@ -87,9 +87,9 @@ void check_caps(const RateLimiter& limiter, const std::vector<RateStep>& r) {
   for (std::size_t i = 0; i < r.size(); ++i) {
     const VectorXd& dq = r[i].dq;
     for (int j = 0; j < dq.size(); ++j) {
-      check(std::abs(dq(j)) <= l.max_speed(j) + kRounding,
+      check(std::abs(dq(j)) <= l.caps.max_speed(j) + kRounding,
             "step " + std::to_string(i) + " joint " + std::to_string(j) + " goes past the speed cap");
-      check(std::abs(dq(j) - before(j)) <= l.max_accel(j) * l.max_dt + kRounding,
+      check(std::abs(dq(j) - before(j)) <= l.caps.max_accel(j) * l.caps.max_dt + kRounding,
             "step " + std::to_string(i) + " joint " + std::to_string(j) + " goes past the acceleration cap");
     }
     before = dq;
@@ -138,11 +138,11 @@ void the_joints_stop_on_the_goal_with_no_overshoot() {
 
 void a_shorter_tick_after_a_landing_does_not_pass_the_goal() {
   RateLimits limits;
-  limits.max_speed = VectorXd::Constant(1, 1.0);
-  limits.max_accel = VectorXd::Constant(1, 1.0);
+  limits.caps.max_speed = VectorXd::Constant(1, 1.0);
+  limits.caps.max_accel = VectorXd::Constant(1, 1.0);
   limits.lower = VectorXd::Constant(1, -1.0);
   limits.upper = VectorXd::Constant(1, 1.0);
-  limits.max_dt = 0.01;
+  limits.caps.max_dt = 0.01;
   const RateLimiter limiter(limits);
   const VectorXd goal = VectorXd::Constant(1, 1e-4);
   VectorXd q = VectorXd::Zero(1), dq = VectorXd::Zero(1);
@@ -167,14 +167,14 @@ void with_any_tick_length_the_joints_keep_the_caps_and_do_not_pass_the_goal_or_r
       VectorXd q = from, dq = VectorXd::Zero(from.size());
       for (int i = 0; i < 20000 && !(q == aim && dq.isZero()); ++i) {
         // Tick lengths from 1e-4 to 1 of max_dt, with a full tick at times
-        const double dt = limits.max_dt * (i % 3 == 0 ? 1.0 : std::pow(10.0, -4.0 * fraction(rng)));
+        const double dt = limits.caps.max_dt * (i % 3 == 0 ? 1.0 : std::pow(10.0, -4.0 * fraction(rng)));
         const RateStep s = limiter.step(q, dq, goal, dt);
         for (int j = 0; j < q.size(); ++j) {
           const std::string at = "step " + std::to_string(i) + " joint " + std::to_string(j);
           check((s.q(j) - aim(j)) * (from(j) - aim(j)) >= 0, at + " passes the goal");
           check(s.q(j) <= limits.upper(j) && s.q(j) >= limits.lower(j), at + " leaves the joint range");
           // A speed is a joint step over dt, so its rounding grows as dt shrinks.
-          check(std::abs(s.dq(j) - dq(j)) <= limits.max_accel(j) * dt + kRounding + 1e-14 / dt,
+          check(std::abs(s.dq(j) - dq(j)) <= limits.caps.max_accel(j) * dt + kRounding + 1e-14 / dt,
                 at + " passes the acceleration cap");
         }
         q = s.q;
@@ -188,11 +188,11 @@ void with_any_tick_length_the_joints_keep_the_caps_and_do_not_pass_the_goal_or_r
 // Runs one joint from `from` at rest toward `goal` with 10 ms ticks, and returns the steps until it rests.
 std::vector<RateStep> one_joint_run(double from, double goal, double lower, double upper) {
   RateLimits limits;
-  limits.max_speed = VectorXd::Constant(1, M_PI);
-  limits.max_accel = VectorXd::Constant(1, 12.0);
+  limits.caps.max_speed = VectorXd::Constant(1, M_PI);
+  limits.caps.max_accel = VectorXd::Constant(1, 12.0);
   limits.lower = VectorXd::Constant(1, lower);
   limits.upper = VectorXd::Constant(1, upper);
-  limits.max_dt = 0.01;
+  limits.caps.max_dt = 0.01;
   return run(RateLimiter(limits), VectorXd::Constant(1, from), VectorXd::Constant(1, goal), 200);
 }
 
@@ -335,10 +335,10 @@ void every_step_turns_each_joint_within_its_step_bounds() {
       for (int j = 0; j < 6; ++j) {
         // Some joints start past their range, and some faster than their speed cap.
         q(j) = 3.5 * unit(rng);
-        dq(j) = 1.5 * limits.max_speed(j) * unit(rng);
+        dq(j) = 1.5 * limits.caps.max_speed(j) * unit(rng);
         goal(j) = q(j) + (i % 3 == 0 ? 1e-3 : 2.0) * unit(rng);
       }
-      const double dt = limits.max_dt * (i % 4 == 0 ? 3.0 : 0.2 + std::abs(unit(rng)));
+      const double dt = limits.caps.max_dt * (i % 4 == 0 ? 3.0 : 0.2 + std::abs(unit(rng)));
       const auto bounds = limiter.step_bounds(q, dq, dt);
       const VectorXd turn = limiter.step(q, dq, goal, dt).q - q;
       for (int j = 0; j < 6; ++j)
@@ -475,8 +475,8 @@ void with_no_acceleration_cap_the_bounds_and_the_stop_are_one_step_at_the_speed_
 // A joint with no acceleration cap joins a line that the capped joints set.
 void a_run_with_some_joints_capped_keeps_their_caps_and_rests_on_the_goal() {
   RateLimits limits = mixed();
-  limits.max_accel(0) = kInf;
-  limits.max_accel(4) = kInf;
+  limits.caps.max_accel(0) = kInf;
+  limits.caps.max_accel(4) = kInf;
   const RateLimiter limiter(limits);
   for (const auto& [from, goal] : random_moves(limits, 40, 13)) {
     const std::vector<RateStep> r = run(limiter, from, goal);
@@ -529,14 +529,14 @@ void each_input_with_no_meaning_is_refused() {
   };
   const RateLimits good = yam_like();
   std::vector<RateLimits> bad(8, good);
-  bad[0].max_speed(2) = 0.0;
-  bad[1].max_accel(0) = -1.0;
+  bad[0].caps.max_speed(2) = 0.0;
+  bad[1].caps.max_accel(0) = -1.0;
   bad[2].lower(3) = 2.0;
-  bad[3].max_dt = 0.0;
+  bad[3].caps.max_dt = 0.0;
   bad[4].upper = VectorXd::Zero(5);
-  bad[5].max_speed(1) = std::nan("");
-  bad[6].max_accel(3) = std::nan("");
-  bad[7].max_speed(0) = kInf;
+  bad[5].caps.max_speed(1) = std::nan("");
+  bad[6].caps.max_accel(3) = std::nan("");
+  bad[7].caps.max_speed(0) = kInf;
   for (std::size_t i = 0; i < bad.size(); ++i)
     check(refused([&] { RateLimiter{bad[i]}; }), "bad limits " + std::to_string(i) + " are taken");
   const RateLimiter limiter(good);

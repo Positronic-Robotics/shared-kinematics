@@ -54,9 +54,9 @@ constexpr double kRounding = 1e-9;
 
 TrackParams yam_like(int joints) {
   TrackParams p;
-  p.max_speed = VectorXd::Constant(joints, kSpeed);
-  p.max_accel = VectorXd::Constant(joints, kAccel);
-  p.max_dt = kDt;
+  p.caps.max_speed = VectorXd::Constant(joints, kSpeed);
+  p.caps.max_accel = VectorXd::Constant(joints, kAccel);
+  p.caps.max_dt = kDt;
   return p;
 }
 
@@ -67,7 +67,7 @@ TrackParams following(int joints) {
 }
 
 Tracker tracker(const ArmModel& model, const std::vector<Plane>& planes = {}, TrackParams params = yam_like(0)) {
-  if (params.max_speed.size() == 0) params = yam_like(model.chain.joint_count());
+  if (params.caps.max_speed.size() == 0) params = yam_like(model.chain.joint_count());
   return Tracker(Guard(model, planes), fr3::kFlange, Isometry3d::Identity(), std::move(params));
 }
 
@@ -176,8 +176,7 @@ void a_joint_target_steps_as_a_guarded_stream() {
   Tracker k = tracker(fr3::model(), fr3::box(), params);
   const shared_kinematics::Chain& chain = k.guard().model().chain;
   const VectorXd margin = VectorXd::Constant(7, k.guard().params().joint_limit_margin);
-  const RateLimits limits{params.max_speed, params.max_accel, chain.lower_limits() + margin,
-                          chain.upper_limits() - margin, params.max_dt};
+  const RateLimits limits{params.caps, chain.lower_limits() + margin, chain.upper_limits() - margin};
   GuardedStream g(JointStream(limits, 1.0), k.guard());
   VectorXd target = fr3::low();  // the pads 6 cm past the desk, 0.35 rad from low()
   target(1) += 0.35;
@@ -530,8 +529,20 @@ void each_input_with_no_meaning_is_refused() {
     return false;
   };
   TrackParams params = yam_like(6);
-  params.max_speed = VectorXd::Constant(7, kSpeed);
+  params.caps.max_speed = VectorXd::Constant(7, kSpeed);
   check(refused([&] { tracker(model, {}, params); }), "a speed cap per joint of another arm is taken");
+  const auto message = [](const std::function<void()>& call) -> std::string {
+    try {
+      call();
+    } catch (const std::invalid_argument& e) {
+      return e.what();
+    }
+    return "";
+  };
+  params = yam_like(6);
+  params.caps.max_accel(2) = 0.0;
+  check(message([&] { tracker(model, {}, params); }).rfind("TrackParams.max_accel", 0) == 0,
+        "the check of the caps does not name TrackParams");
   const std::vector<Plane> named_as_other = {
       fr3::side("other:wall", shared_kinematics::SideKind::kVirtual, {0, -1, 0}, {0, 0.6, 0}, 0.0)};
   check(refused([&] { tracker(model, named_as_other); }), "a side named as another body is taken");

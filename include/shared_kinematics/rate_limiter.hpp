@@ -14,14 +14,32 @@
 
 namespace shared_kinematics {
 
-// The caps of a RateLimiter, one entry per joint.
-struct RateLimits {
+// The caps of a step, one entry per joint.
+struct RateCaps {
   Eigen::VectorXd max_speed;  // rad/s
   Eigen::VectorXd max_accel;  // rad/s^2; +inf is no acceleration cap
-  Eigen::VectorXd lower;      // the joint range, rad; an infinite bound is no limit on that side
-  Eigen::VectorXd upper;
   // The most time that one step counts, s: the control period, so a late tick does not catch up. 0 is refused.
   double max_dt = 0.0;
+
+  // Refuses caps that do not have `joints` entries or that have no meaning. `owner` names the struct in a message.
+  void check(Eigen::Index joints, const std::string& owner) const {
+    for (const auto& [caps, name] : {std::pair{&max_speed, "max_speed"}, std::pair{&max_accel, "max_accel"}})
+      if (caps->size() != joints)
+        throw std::invalid_argument(owner + "." + name + " does not have " + std::to_string(joints) + " joints");
+    for (Eigen::Index j = 0; j < joints; ++j) {
+      const std::string joint = " of joint " + std::to_string(j);
+      require::positive(max_speed(j), owner + ".max_speed" + joint);
+      require::cap(max_accel(j), owner + ".max_accel" + joint);
+    }
+    require::positive(max_dt, owner + ".max_dt");
+  }
+};
+
+// The caps and the joint range of a RateLimiter.
+struct RateLimits {
+  RateCaps caps;
+  Eigen::VectorXd lower;  // the joint range, rad; an infinite bound is no limit on that side
+  Eigen::VectorXd upper;
 };
 
 struct RateStep {
@@ -42,20 +60,16 @@ struct StepBounds {
 class RateLimiter {
  public:
   explicit RateLimiter(RateLimits limits) : limits_(std::move(limits)) {
-    const auto n = limits_.max_speed.size();
-    if (limits_.max_accel.size() != n || limits_.lower.size() != n || limits_.upper.size() != n)
-      throw std::invalid_argument("RateLimits max_speed, max_accel, lower and upper do not have the same length");
-    for (Eigen::Index j = 0; j < n; ++j) {
-      const std::string joint = " of joint " + std::to_string(j);
-      require::positive(limits_.max_speed(j), "RateLimits.max_speed" + joint);
-      require::cap(limits_.max_accel(j), "RateLimits.max_accel" + joint);
-      require::joint_range(limits_.lower(j), limits_.upper(j), "RateLimits" + joint);
-    }
-    require::positive(limits_.max_dt, "RateLimits.max_dt");
+    const auto n = limits_.caps.max_speed.size();
+    limits_.caps.check(n, "RateLimits");
+    if (limits_.lower.size() != n || limits_.upper.size() != n)
+      throw std::invalid_argument("RateLimits lower and upper do not have the length of max_speed");
+    for (Eigen::Index j = 0; j < n; ++j)
+      require::joint_range(limits_.lower(j), limits_.upper(j), "RateLimits of joint " + std::to_string(j));
   }
 
   const RateLimits& limits() const { return limits_; }
-  int joint_count() const { return static_cast<int>(limits_.max_speed.size()); }
+  int joint_count() const { return static_cast<int>(limits_.caps.max_speed.size()); }
 
   // One step of dt s from the joints `q` at the speeds `dq` (0 at rest) toward `goal`. The README states the rules.
   RateStep step(const Eigen::VectorXd& q, const Eigen::VectorXd& dq, const Eigen::VectorXd& goal, double dt) const {
@@ -63,7 +77,7 @@ class RateLimiter {
     check_joints(dq, "dq");
     check_joints(goal, "goal");
     require::positive(dt, "dt");
-    const double h = std::min(dt, limits_.max_dt);
+    const double h = std::min(dt, limits_.caps.max_dt);
     RateStep out;
     out.dt = h;
     const Eigen::VectorXd aim = inside_range(q, goal, out.joint_limit);
@@ -95,16 +109,16 @@ class RateLimiter {
     check_joints(q, "q");
     check_joints(dq, "dq");
     require::positive(dt, "dt");
-    const double h = std::min(dt, limits_.max_dt);
+    const double h = std::min(dt, limits_.caps.max_dt);
     StepBounds out{Eigen::VectorXd(joint_count()), Eigen::VectorXd(joint_count())};
     for (int j = 0; j < joint_count(); ++j) {
       // The speed of a step lies between dq and a wanted speed inside the speed cap, within the acceleration cap.
-      const double change = limits_.max_accel(j) * h;
-      const double cap = limits_.max_speed(j);
+      const double change = limits_.caps.max_accel(j) * h;
+      const double cap = limits_.caps.max_speed(j);
       const double low = std::max(dq(j) - change, std::min(dq(j), -cap));
       const double high = std::min(dq(j) + change, std::max(dq(j), cap));
-      const double up = stop_speed(limits_.upper(j) - q(j), h, limits_.max_accel(j));
-      const double down = -stop_speed(q(j) - limits_.lower(j), h, limits_.max_accel(j));
+      const double up = stop_speed(limits_.upper(j) - q(j), h, limits_.caps.max_accel(j));
+      const double down = -stop_speed(q(j) - limits_.lower(j), h, limits_.caps.max_accel(j));
       out.least(j) = std::clamp(low, down, up) * h;
       out.most(j) = std::clamp(high, down, up) * h;
     }
@@ -124,11 +138,11 @@ class RateLimiter {
     check_joints(move, "the move");
     check_joints(dq, "dq");
     require::positive(dt, "dt");
-    const double h = std::min(dt, limits_.max_dt);
+    const double h = std::min(dt, limits_.caps.max_dt);
     double part = 1.0;
     for (int j = 0; j < joint_count(); ++j) {
-      const double v = std::min(limits_.max_speed(j), std::abs(dq(j)) + limits_.max_accel(j) * h);
-      const double travel = v * v / (2 * limits_.max_accel(j)) + v * h;
+      const double v = std::min(limits_.caps.max_speed(j), std::abs(dq(j)) + limits_.caps.max_accel(j) * h);
+      const double travel = v * v / (2 * limits_.caps.max_accel(j)) + v * h;
       if (std::abs(move(j)) > travel) part = std::min(part, travel / std::abs(move(j)));
     }
     return part < 1.0 ? Eigen::VectorXd(part * move) : move;
@@ -164,11 +178,12 @@ class RateLimiter {
 
   // The speed per rad of the line from q to aim, 1/s, that keeps each speed cap and can stop on aim. +inf if q is aim.
   double line_rate(const Eigen::VectorXd& q, const Eigen::VectorXd& aim, double h) const {
+    const RateCaps& caps = limits_.caps;
     double rate = std::numeric_limits<double>::infinity();
     for (int j = 0; j < joint_count(); ++j) {
       const double distance = std::abs(aim(j) - q(j));
       if (distance > 0)
-        rate = std::min({rate, limits_.max_speed(j) / distance, stop_rate(distance, h, limits_.max_accel(j))});
+        rate = std::min({rate, caps.max_speed(j) / distance, stop_rate(distance, h, caps.max_accel(j))});
     }
     return rate;
   }
@@ -178,7 +193,7 @@ class RateLimiter {
     const Eigen::VectorXd change = wanted - dq;
     double scale = 1.0;
     for (int j = 0; j < joint_count(); ++j) {
-      const double most = limits_.max_accel(j) * h;
+      const double most = limits_.caps.max_accel(j) * h;
       if (std::abs(change(j)) > most) scale = std::min(scale, most / std::abs(change(j)));
     }
     bound = scale < 1.0;
@@ -191,8 +206,8 @@ class RateLimiter {
   std::vector<int> brake_at_range(const Eigen::VectorXd& q, double h, Eigen::VectorXd& speeds) const {
     std::vector<int> braked;
     for (int j = 0; j < joint_count(); ++j) {
-      const double up = stop_speed(limits_.upper(j) - q(j), h, limits_.max_accel(j));
-      const double down = -stop_speed(q(j) - limits_.lower(j), h, limits_.max_accel(j));
+      const double up = stop_speed(limits_.upper(j) - q(j), h, limits_.caps.max_accel(j));
+      const double down = -stop_speed(q(j) - limits_.lower(j), h, limits_.caps.max_accel(j));
       if (speeds(j) <= up && speeds(j) >= down) continue;
       speeds(j) = std::clamp(speeds(j), down, up);
       braked.push_back(j);
@@ -201,7 +216,7 @@ class RateLimiter {
   }
 
   void check_joints(const Eigen::VectorXd& x, const std::string& what) const {
-    if (x.size() != limits_.max_speed.size())
+    if (x.size() != limits_.caps.max_speed.size())
       throw std::invalid_argument(what + " does not have " + std::to_string(joint_count()) + " joints");
     require::finite(x, what);
   }

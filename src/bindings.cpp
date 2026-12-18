@@ -22,6 +22,14 @@ Eigen::Isometry3d isometry(const Eigen::Matrix4d& m) {
 
 Eigen::Matrix4d matrix(const Eigen::Isometry3d& t) { return t.matrix(); }
 
+// The fields of `Owner::caps` as flat, read-only Python attributes.
+template <class Owner>
+void def_caps(py::class_<Owner>& owner) {
+  owner.def_property_readonly("max_speed", [](const Owner& o) -> const Eigen::VectorXd& { return o.caps.max_speed; })
+      .def_property_readonly("max_accel", [](const Owner& o) -> const Eigen::VectorXd& { return o.caps.max_accel; })
+      .def_property_readonly("max_dt", [](const Owner& o) { return o.caps.max_dt; });
+}
+
 // Tracker::step releases the GIL, so the lock keeps two threads from stepping one tracker at once.
 struct LockedTracker {
   sk::Tracker tracker;
@@ -232,19 +240,18 @@ PYBIND11_MODULE(_core, m) {
       .def("capsules_at", &sk::Guard::capsules_at, py::arg("q"))
       .def("swept_capsules", &sk::Guard::swept_capsules, py::arg("q_from"), py::arg("q_to"));
 
-  py::class_<sk::RateLimits>(m, "RateLimits")
+  py::class_<sk::RateLimits> rate_limits(m, "RateLimits");
+  rate_limits
       .def(py::init([](Eigen::VectorXd max_speed, Eigen::VectorXd max_accel, Eigen::VectorXd lower,
                        Eigen::VectorXd upper, double max_dt) {
-             return sk::RateLimits{std::move(max_speed), std::move(max_accel), std::move(lower), std::move(upper),
-                                   max_dt};
+             return sk::RateLimits{
+                 sk::RateCaps{std::move(max_speed), std::move(max_accel), max_dt}, std::move(lower), std::move(upper)};
            }),
            py::kw_only(), py::arg("max_speed"), py::arg("max_accel"), py::arg("lower"), py::arg("upper"),
            py::arg("max_dt"))
-      .def_readonly("max_speed", &sk::RateLimits::max_speed)
-      .def_readonly("max_accel", &sk::RateLimits::max_accel)
       .def_readonly("lower", &sk::RateLimits::lower)
-      .def_readonly("upper", &sk::RateLimits::upper)
-      .def_readonly("max_dt", &sk::RateLimits::max_dt);
+      .def_readonly("upper", &sk::RateLimits::upper);
+  def_caps(rate_limits);
 
   py::class_<sk::RateStep>(m, "RateStep")
       .def_readonly("q", &sk::RateStep::q)
@@ -514,24 +521,23 @@ PYBIND11_MODULE(_core, m) {
   py::enum_<sk::OnMiss>(m, "OnMiss").value("FOLLOW", sk::OnMiss::kFollow).value("HOLD", sk::OnMiss::kHold);
 
   const sk::TrackParams track{};
-  py::class_<sk::TrackParams>(m, "TrackParams")
+  py::class_<sk::TrackParams> track_params(m, "TrackParams");
+  track_params
       .def(py::init([](Eigen::VectorXd max_speed, Eigen::VectorXd max_accel, double max_dt, double standoff,
                        double slide_band, double reach_tolerance, sk::ReachParams reach, sk::OnMiss on_miss) {
-             return sk::TrackParams{std::move(max_speed), std::move(max_accel), max_dt,  standoff, slide_band,
-                                    reach_tolerance,      std::move(reach),     on_miss};
+             sk::RateCaps caps{std::move(max_speed), std::move(max_accel), max_dt};
+             return sk::TrackParams{std::move(caps), standoff, slide_band, reach_tolerance, std::move(reach), on_miss};
            }),
            py::kw_only(), py::arg("max_speed"), py::arg("max_accel"), py::arg("max_dt"),
            py::arg("standoff") = track.standoff, py::arg("slide_band") = track.slide_band,
            py::arg("reach_tolerance") = track.reach_tolerance, py::arg("reach") = track.reach,
            py::arg("on_miss") = track.on_miss)
-      .def_readonly("max_speed", &sk::TrackParams::max_speed)
-      .def_readonly("max_accel", &sk::TrackParams::max_accel)
-      .def_readonly("max_dt", &sk::TrackParams::max_dt)
       .def_readonly("standoff", &sk::TrackParams::standoff)
       .def_readonly("slide_band", &sk::TrackParams::slide_band)
       .def_readonly("reach_tolerance", &sk::TrackParams::reach_tolerance)
       .def_readonly("reach", &sk::TrackParams::reach)
       .def_readonly("on_miss", &sk::TrackParams::on_miss);
+  def_caps(track_params);
 
   py::enum_<sk::Hold>(m, "Hold")
       .value("REACH", sk::Hold::kReach)

@@ -27,6 +27,7 @@ using shared_kinematics::Obstacle;
 using shared_kinematics::ObstacleCheck;
 using shared_kinematics::ObstacleCheckParams;
 using shared_kinematics::OtherBody;
+using shared_kinematics::RateCaps;
 using shared_kinematics::RateLimits;
 using shared_kinematics::RateStep;
 using shared_kinematics::StreamObstacles;
@@ -46,7 +47,7 @@ constexpr double kSpeed = M_PI;
 JointStream stream7() {
   const VectorXd lower = Eigen::Map<const VectorXd>(fr3::kLower.data(), 7);
   const VectorXd upper = Eigen::Map<const VectorXd>(fr3::kUpper.data(), 7);
-  return JointStream(RateLimits{VectorXd::Constant(7, kSpeed), VectorXd::Constant(7, 12.0), lower, upper, kTick},
+  return JointStream(RateLimits{{VectorXd::Constant(7, kSpeed), VectorXd::Constant(7, 12.0), kTick}, lower, upper},
                      0.04);
 }
 
@@ -124,7 +125,7 @@ TakeOver take_over(const RateLimits& limits, const VectorXd& start, const Vector
 // joint 4 past the joint range of the guard: a guard cut keeps the line of the step, so each joint keeps its speed cap.
 void a_guard_cut_keeps_the_line_of_the_stream_step() {
   RateLimits limits = stream7().limiter().limits();
-  limits.max_speed << kSpeed, 1.0, kSpeed, 0.6, kSpeed, 1.5, kSpeed;
+  limits.caps.max_speed << kSpeed, 1.0, kSpeed, 0.6, kSpeed, 1.5, kSpeed;
   shared_kinematics::GuardParams params;
   params.joint_limit_margin = 0.2;
   VectorXd start = fr3::low(), past = fr3::low();
@@ -140,7 +141,7 @@ void a_guard_cut_keeps_the_line_of_the_stream_step() {
     const double part = t.step.dot(t.line) / t.line.squaredNorm();
     check(part >= 0.0 && part < 1.0 && (t.step - part * t.line).norm() <= 1e-12,
           "the " + name + " step leaves the line of the stream step");
-    check((t.step.cwiseAbs().array() <= limits.max_speed.array() * kTick).all(),
+    check((t.step.cwiseAbs().array() <= limits.caps.max_speed.array() * kTick).all(),
           "the " + name + " step passes the speed cap of a joint");
   }
 }
@@ -288,8 +289,8 @@ void report_sends_the_stream_steps_into_a_wall_and_names_the_cut() {
 // of the obstacle step, so the flange moves no further into the box.
 void a_guard_cut_keeps_the_obstacle_slide() {
   RateLimits limits = stream7().limiter().limits();
-  limits.max_speed << 1.50, 1.68, 0.77, 0.60, 0.51, 0.71, 2.11;
-  limits.max_accel << 22.50, 7.22, 9.92, 13.75, 16.92, 20.89, 5.92;
+  limits.caps.max_speed << 1.50, 1.68, 0.77, 0.60, 0.51, 0.71, 2.11;
+  limits.caps.max_accel << 22.50, 7.22, 9.92, 13.75, 16.92, 20.89, 5.92;
   const std::vector<Obstacle> box = {Obstacle{{0.3681, -0.189, 0.1657}, {0.5907, -0.0006, 0.4328}}};
   const auto desk = fr3::side("desk", shared_kinematics::SideKind::kSurface, {0, 0, 1}, {0, 0, 0.06}, 0.01);
   shared_kinematics::GuardParams params;
@@ -360,8 +361,8 @@ RandomCase random_case(std::mt19937& rng) {
   std::uniform_real_distribution<double> u(0.0, 1.0);
   RandomCase c{stream7().limiter().limits(), {}, {}, {}, 1.0 + 4.0 * u(rng)};
   for (int j = 0; j < 7; ++j) {
-    c.limits.max_speed(j) = 0.4 + 2.7 * u(rng);
-    c.limits.max_accel(j) = 3.0 + 20.0 * u(rng);
+    c.limits.caps.max_speed(j) = 0.4 + 2.7 * u(rng);
+    c.limits.caps.max_accel(j) = 3.0 + 20.0 * u(rng);
   }
   using shared_kinematics::SideKind;
   c.sides = {fr3::side("desk", SideKind::kSurface, {0, 0, 1}, {0, 0, 0.03 + 0.08 * u(rng)}, 0.01),
@@ -388,7 +389,7 @@ void check_tick(const std::string& at, const RandomCase& c, GuardedStream& g, Ob
   const bool cut = t.step_cut || t.obstacle_cut;
   const VectorXd least = cut ? bounds.least.cwiseMin(0.0) : bounds.least;
   const VectorXd most = cut ? bounds.most.cwiseMax(0.0) : bounds.most;
-  check((step.cwiseAbs().array() <= c.limits.max_speed.array() * t.step.dt * (1 + 1e-9)).all(),
+  check((step.cwiseAbs().array() <= c.limits.caps.max_speed.array() * t.step.dt * (1 + 1e-9)).all(),
         at + " passes the speed cap of a joint");
   check((step.array() >= least.array() - 1e-12).all() && (step.array() <= most.array() + 1e-12).all(),
         at + " passes the acceleration cap of a joint");
@@ -496,7 +497,8 @@ void each_call_with_no_meaning_is_refused() {
     }
     return false;
   };
-  const RateLimits six{VectorXd::Ones(6), VectorXd::Ones(6), -VectorXd::Ones(6), VectorXd::Ones(6), kTick};
+  const RateCaps six_caps{VectorXd::Ones(6), VectorXd::Ones(6), kTick};
+  const RateLimits six{six_caps, -VectorXd::Ones(6), VectorXd::Ones(6)};
   check(refused([&] { GuardedStream(JointStream(six, 0.04), Guard(fr3::model())); }), "a 6-joint stream is taken");
   const auto with = [](ObstacleCheck check, double rate) {
     GuardedStream(stream7(), Guard(fr3::model()), StreamObstacles{std::move(check), rate});

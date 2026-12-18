@@ -74,7 +74,8 @@ class GuardedStream {
     const Eigen::VectorXd sent = stream_.sent();
     const Eigen::VectorXd inside = limiter.goal_within_range(sent, goal);
     // A clip of the whole move to a far goal is too slow for a tick. A later tick checks the rest of the move.
-    const Eigen::VectorXd reach = sent + limiter.within_stop(inside - sent, stream_.speeds(), limiter.limits().max_dt);
+    const double max_dt = limiter.limits().caps.max_dt;
+    const Eigen::VectorXd reach = sent + limiter.within_stop(inside - sent, stream_.speeds(), max_dt);
     StreamTick out;
     out.goal_clip.q = reach;
     if (guard_) out.goal_clip = guard_->clip(sent, reach, others);
