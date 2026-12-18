@@ -209,8 +209,9 @@ void a_joint_target_steps_as_a_guarded_stream() {
   params.slide_band = 0.0;
   const TrackerRun free = a_joint_target_steps_as_a_guarded_stream_with(params);
   check(free.stops_above_the_desk, "the tracker does not stop above the desk");
-  // A range brake in the caps of the tracker goes to its limiter: rest bands of 1.33 rad slow the run.
-  params.caps.brake = RangeBrake{VectorXd::Constant(7, kAccel / 2), VectorXd::Constant(7, 4.0)};
+  // A range brake in the caps of the tracker goes to its limiter: a brake at 0.002 rad/s^2 slows the run below the
+  // speed of the guard. With offset 0 the goal range is the joint range.
+  params.caps.brake = RangeBrake{VectorXd::Constant(7, 0.002), VectorXd::Zero(7)};
   check(a_joint_target_steps_as_a_guarded_stream_with(params).sent != free.sent,
         "the range brake does not change the run of the tracker");
 }

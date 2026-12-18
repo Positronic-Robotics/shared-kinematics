@@ -25,7 +25,7 @@ struct StreamTick {
   ClipResult goal_clip;       // the guard clip of the goal move, as far as the joints can travel before they stop
   ClipResult step_clip;       // the guard clip of the step, inside the joint range of the guard
   ScaleResult step_scale;     // the lower speed_scale of the step, at the joints sent or at the joints read
-  bool goal_cut = false;      // the guard or the joint range moves the goal, so the stream does not rest on it
+  bool goal_cut = false;      // the guard or the goal range moves the goal, so the stream does not rest on it
   bool obstacle_cut = false;  // the obstacle check moved the step to keep the arm clear of a box
   bool step_cut = false;      // the guard cut the step on its line, or slowed it near a side or a body
 };

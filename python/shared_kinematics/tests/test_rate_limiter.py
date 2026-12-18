@@ -243,6 +243,28 @@ def test_each_step_and_its_bounds_keep_the_range_brake():
     assert braked > 100
 
 
+def test_with_a_brake_a_goal_in_the_band_ends_at_its_edge_and_the_line_slows():
+    """FR3-like caps: no acceleration cap, a brake at 6 rad/s^2 with an offset of 0.3 rad/s."""
+    limits = with_brake(yam_like(max_accel=np.full(6, np.inf)), 6.0, 0.3)
+    limiter = sk.RateLimiter(limits)
+    band = 0.3 * 0.3 / (2.0 * 6.0) + 0.3 * 0.01
+    q, goal = np.full(6, 0.5), np.full(6, 0.5)
+    goal[0], goal[3] = 1.0, limits.upper[3] - 0.5 * band
+    first = limiter.step(q, np.zeros(6), goal, 0.01)
+    assert first.joint_limit == [3] and not first.accel_bound
+    at, dq = q, np.zeros(6)
+    for _ in range(1000):
+        out = limiter.step(at, dq, goal, 0.01)
+        if np.array_equal(out.q, at):
+            break
+        line = (out.q - at) / np.linalg.norm(out.q - at)
+        aim = np.where(np.arange(6) == 3, limits.upper - band, goal)
+        np.testing.assert_allclose(line, (aim - at) / np.linalg.norm(aim - at), rtol=0, atol=1e-12)
+        at, dq = out.q, out.dq
+    assert np.array_equal(out.q, at) and not out.dq.any()
+    assert at[3] == limits.upper[3] - band and at[0] == 1.0
+
+
 @pytest.mark.parametrize(
     ('distance', 'dt', 'accel', 'offset', 'name'),
     [
