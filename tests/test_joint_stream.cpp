@@ -32,9 +32,9 @@ void check(bool ok, const std::string& what) {
 }
 
 RateLimits yam_like() {
-  return RateLimits{(VectorXd(6) << M_PI, 2.0, 2.0, M_PI, M_PI, M_PI).finished(), VectorXd::Constant(6, 12.0),
+  return RateLimits{{(VectorXd(6) << M_PI, 2.0, 2.0, M_PI, M_PI, M_PI).finished(), VectorXd::Constant(6, 12.0), kTick},
                     (VectorXd(6) << -2.6, 0.0, 0.0, -1.6, -1.6, -2.1).finished(),
-                    (VectorXd(6) << 3.1, 3.6, 3.6, 1.6, 1.6, 2.1).finished(), kTick};
+                    (VectorXd(6) << 3.1, 3.6, 3.6, 1.6, 1.6, 2.1).finished()};
 }
 
 const VectorXd kStart = VectorXd::Constant(6, 0.5);
@@ -100,12 +100,12 @@ void a_reset_above_the_speed_cap_slows_to_the_cap_within_the_acceleration_cap() 
     const RateStep s = stream.step(goal, i * kTick);
     for (int j = 0; j < 6; ++j) {
       const std::string joint = "step " + std::to_string(i) + " joint " + std::to_string(j);
-      check(std::abs(s.dq(j) - before(j)) <= limits.max_accel(j) * kTick + 1e-12, joint + " passes the accel cap");
-      check(std::abs(s.dq(j)) <= std::max(std::abs(before(j)), limits.max_speed(j)) + 1e-12, joint + " speeds up");
+      check(std::abs(s.dq(j) - before(j)) <= limits.caps.max_accel(j) * kTick + 1e-12, joint + " passes the accel cap");
+      check(std::abs(s.dq(j)) <= std::max(std::abs(before(j)), limits.caps.max_speed(j)) + 1e-12, joint + " speeds up");
     }
     before = s.dq;
   }
-  check((before.cwiseAbs() - limits.max_speed).maxCoeff() <= 1e-12, "the speeds do not reach the speed cap");
+  check((before.cwiseAbs() - limits.caps.max_speed).maxCoeff() <= 1e-12, "the speeds do not reach the speed cap");
 }
 
 void commit_takes_the_joints_sent_and_their_speeds() {
@@ -148,7 +148,7 @@ bool rests_on(const JointStream& stream, const VectorXd& goal) {
 
 void with_no_acceleration_cap_travel_time_is_the_run_at_the_speed_cap() {
   RateLimits limits = yam_like();
-  limits.max_accel = VectorXd::Constant(6, std::numeric_limits<double>::infinity());
+  limits.caps.max_accel = VectorXd::Constant(6, std::numeric_limits<double>::infinity());
   JointStream stream(limits, kRestAfter);
   stream.reset(kStart, 0.0);
   const double planned = stream.travel_time(kGoal, kTick);
@@ -176,7 +176,7 @@ void travel_time_counts_the_time_between_steps() {
 // A step that stops a joint on its way back to a goal is no rest: the joint goes on toward the goal.
 void travel_time_goes_on_after_a_stop_on_the_way_back() {
   const VectorXd one = VectorXd::Ones(1);
-  JointStream stream(RateLimits{one, one, -10.0 * one, 10.0 * one, 0.125}, 0.25);
+  JointStream stream(RateLimits{{one, one, 0.125}, -10.0 * one, 10.0 * one}, 0.25);
   stream.reset(VectorXd::Zero(1), 0.0);
   stream.step(one, 0.125);
   const double planned = stream.travel_time(-one, 0.125);
@@ -191,11 +191,11 @@ void set_limits_keeps_the_state_and_steps_with_the_new_limits() {
   stream.reset(kStart, 0.0);
   for (int i = 1; i <= 10; ++i) stream.step(kGoal, i * kTick);
   RateLimits capped = yam_like();
-  capped.max_accel = VectorXd::Constant(6, 3.0);
+  capped.caps.max_accel = VectorXd::Constant(6, 3.0);
   const VectorXd q = stream.sent(), dq = stream.speeds();
   stream.set_limits(capped);
   check(stream.sent() == q && stream.speeds() == dq, "set_limits changes the state of the stream");
-  check(stream.limiter().limits().max_accel == capped.max_accel, "set_limits does not keep the new limits");
+  check(stream.limiter().limits().caps.max_accel == capped.caps.max_accel, "set_limits does not keep the new limits");
   const RateStep want = RateLimiter(capped).step(q, dq, kGoal, 11 * kTick - 10 * kTick);
   check(stream.step(kGoal, 11 * kTick).q == want.q, "the step after set_limits does not keep the new limits");
 }
@@ -232,10 +232,10 @@ void each_call_with_no_meaning_is_refused() {
   check(refused([] { JointStream(yam_like(), 0.005); }), "rest_after under max_dt is taken");
   check(refused([] { JointStream(yam_like(), std::nan("")); }), "a NaN rest_after is taken");
   RateLimits slow_tick = yam_like();
-  slow_tick.max_dt = 0.1;
+  slow_tick.caps.max_dt = 0.1;
   check(refused([&] { JointStream(yam_like(), kRestAfter).set_limits(slow_tick); }), "max_dt over rest_after is taken");
   RateLimits five = yam_like();
-  for (VectorXd* v : {&five.max_speed, &five.max_accel, &five.lower, &five.upper}) v->conservativeResize(5);
+  for (VectorXd* v : {&five.caps.max_speed, &five.caps.max_accel, &five.lower, &five.upper}) v->conservativeResize(5);
   check(refused([&] { JointStream(yam_like(), kRestAfter).set_limits(five); }), "limits of 5 joints are taken");
   JointStream stream(yam_like(), kRestAfter);
   check(refused([&] { stream.step(kGoal, 1.0); }), "a step before a reset is taken");

@@ -48,9 +48,7 @@ enum class OnMiss {
 };
 
 struct TrackParams {
-  Eigen::VectorXd max_speed;  // rad/s, one entry per joint
-  Eigen::VectorXd max_accel;  // rad/s^2, one entry per joint
-  double max_dt = 0.0;        // the control period, s: a late tick does not catch up
+  RateCaps caps;  // the caps of the limiter; max_dt is the control period, so a late tick does not catch up
   // The joints sent stay this near the joints read, rad. A larger gap is a stall.
   double standoff = 0.4;
   // A check of the guard less than this above its floor bends the move to the goal, m.
@@ -182,12 +180,9 @@ class Tracker {
 
   static RateLimits limits_of(const Guard& guard, const TrackParams& p) {
     const Chain& chain = guard.model().chain;
-    for (const auto& [caps, name] : {std::pair{&p.max_speed, "max_speed"}, std::pair{&p.max_accel, "max_accel"}})
-      if (caps->size() != chain.joint_count())
-        throw std::invalid_argument(std::string("TrackParams.") + name + " does not have " +
-                                    std::to_string(chain.joint_count()) + " joints");
+    p.caps.check(chain.joint_count(), "TrackParams");
     const Eigen::VectorXd margin = Eigen::VectorXd::Constant(chain.joint_count(), guard.params().joint_limit_margin);
-    return {p.max_speed, p.max_accel, chain.lower_limits() + margin, chain.upper_limits() - margin, p.max_dt};
+    return {p.caps, chain.lower_limits() + margin, chain.upper_limits() - margin};
   }
 
   template <typename T>

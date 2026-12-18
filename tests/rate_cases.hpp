@@ -36,10 +36,10 @@ inline void write_vector(std::ostream& out, const Eigen::VectorXd& x) {
 inline void write_case(std::ostream& out, const RateCase& c) {
   out << c.label;
   write_number(out, c.dt);
-  write_number(out, c.limits.max_dt);
+  write_number(out, c.limits.caps.max_dt);
   out << ' ' << c.q.size();
-  for (const Eigen::VectorXd* x : {&c.limits.max_speed, &c.limits.max_accel, &c.limits.lower, &c.limits.upper, &c.q,
-                                   &c.dq, &c.goal, &c.result.q, &c.result.dq})
+  for (const Eigen::VectorXd* x : {&c.limits.caps.max_speed, &c.limits.caps.max_accel, &c.limits.lower,
+                                   &c.limits.upper, &c.q, &c.dq, &c.goal, &c.result.q, &c.result.dq})
     write_vector(out, *x);
   out << ' ' << int(c.result.accel_bound) << ' ' << c.result.joint_limit.size();
   for (int j : c.result.joint_limit) out << ' ' << j;
@@ -72,10 +72,10 @@ inline std::vector<RateCase> read_cases(const std::filesystem::path& path) {
     RateCase c;
     in >> c.label;
     c.dt = read_number(in);
-    c.limits.max_dt = read_number(in);
+    c.limits.caps.max_dt = read_number(in);
     const int n = static_cast<int>(read_number(in));
-    for (Eigen::VectorXd* x : {&c.limits.max_speed, &c.limits.max_accel, &c.limits.lower, &c.limits.upper, &c.q,
-                               &c.dq, &c.goal, &c.result.q, &c.result.dq})
+    for (Eigen::VectorXd* x : {&c.limits.caps.max_speed, &c.limits.caps.max_accel, &c.limits.lower,
+                               &c.limits.upper, &c.q, &c.dq, &c.goal, &c.result.q, &c.result.dq})
       *x = read_vector(in, n);
     c.result.accel_bound = read_number(in) != 0.0;
     const int limited = static_cast<int>(read_number(in));

@@ -16,8 +16,8 @@ namespace shared_kinematics {
 // goes through a RateLimiter, so every step keeps the speed cap, the acceleration cap and the joint range brake.
 class JointStream {
  public:
-  // `limits.max_dt` is the most time that one step counts. A gap longer than `rest_after` s means that the arm held
-  // the joints sent, so the next step starts from rest.
+  // `limits.caps.max_dt` is the most time that one step counts. A gap longer than `rest_after` s means that the arm
+  // held the joints sent, so the next step starts from rest.
   JointStream(RateLimits limits, double rest_after) : limiter_(std::move(limits)), rest_after_(rest_after) {
     require::positive(rest_after_, "rest_after");
     check_max_dt(limiter_);
@@ -114,7 +114,7 @@ class JointStream {
   }
 
   void check_max_dt(const RateLimiter& limiter) const {
-    if (rest_after_ < limiter.limits().max_dt)
+    if (rest_after_ < limiter.limits().caps.max_dt)
       throw std::invalid_argument("rest_after is less than max_dt, so a step after a hold would count the hold");
   }
 

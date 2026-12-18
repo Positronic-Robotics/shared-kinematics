@@ -23,21 +23,21 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 
 RateLimits even_limits() {
   RateLimits limits;
-  limits.max_speed = VectorXd::Constant(6, M_PI);
-  limits.max_accel = VectorXd::Constant(6, 12.0);
+  limits.caps.max_speed = VectorXd::Constant(6, M_PI);
+  limits.caps.max_accel = VectorXd::Constant(6, 12.0);
   limits.lower = (VectorXd(6) << -2.6, 0.0, 0.0, -1.6, -1.6, -2.1).finished();
   limits.upper = (VectorXd(6) << 3.1, 3.6, 3.6, 1.6, 1.6, 2.1).finished();
-  limits.max_dt = 0.01;
+  limits.caps.max_dt = 0.01;
   return limits;
 }
 
 RateLimits mixed_limits() {
   RateLimits limits;
-  limits.max_speed = (VectorXd(6) << 2.0, 1.5, 3.0, 0.5, 4.0, 2.5).finished();
-  limits.max_accel = (VectorXd(6) << 10.0, 5.0, 20.0, 2.0, 30.0, 8.0).finished();
+  limits.caps.max_speed = (VectorXd(6) << 2.0, 1.5, 3.0, 0.5, 4.0, 2.5).finished();
+  limits.caps.max_accel = (VectorXd(6) << 10.0, 5.0, 20.0, 2.0, 30.0, 8.0).finished();
   limits.lower = (VectorXd(6) << -kInf, -1.0, -2.0, -kInf, -0.5, -3.0).finished();
   limits.upper = (VectorXd(6) << kInf, 1.0, 2.0, kInf, 0.5, 3.0).finished();
-  limits.max_dt = 0.002;
+  limits.caps.max_dt = 0.002;
   return limits;
 }
 
@@ -56,9 +56,10 @@ struct Writer {
   // last three steps.
   void add_run(const std::string& label, const RateLimits& limits, VectorXd q, VectorXd dq, const VectorXd& goal) {
     const RateLimiter limiter(limits);
+    const double dt = limits.caps.max_dt;
     std::vector<RateCase> steps;
     for (int i = 0; i < 100000; ++i) {
-      steps.push_back(RateCase{label, limits, q, dq, goal, limits.max_dt, limiter.step(q, dq, goal, limits.max_dt)});
+      steps.push_back(RateCase{label, limits, q, dq, goal, dt, limiter.step(q, dq, goal, dt)});
       if (steps.back().result.q == q && steps.back().result.dq.isZero()) break;
       q = steps.back().result.q;
       dq = steps.back().result.dq;
@@ -84,9 +85,9 @@ VectorXd uniform_in(std::mt19937_64& rng, const RateLimits& limits, double span)
 }
 
 VectorXd uniform_speeds(std::mt19937_64& rng, const RateLimits& limits) {
-  VectorXd x(limits.max_speed.size());
+  VectorXd x(limits.caps.max_speed.size());
   for (int j = 0; j < x.size(); ++j)
-    x(j) = std::uniform_real_distribution<double>(-limits.max_speed(j), limits.max_speed(j))(rng);
+    x(j) = std::uniform_real_distribution<double>(-limits.caps.max_speed(j), limits.caps.max_speed(j))(rng);
   return x;
 }
 
@@ -114,22 +115,22 @@ int main(int argc, char** argv) {
       const VectorXd q = uniform_in(rng, limits, 3.0);
       const VectorXd goal = uniform_in(rng, limits, 3.0);
       const VectorXd dq = uniform_speeds(rng, limits);
-      writer.add(set + "-moving-" + std::to_string(i), limits, q, dq, goal, limits.max_dt);
-      writer.add(set + "-late-" + std::to_string(i), limits, q, dq, goal, 3.5 * limits.max_dt);
-      writer.add(set + "-early-" + std::to_string(i), limits, q, dq, goal, limits.max_dt / 3);
+      writer.add(set + "-moving-" + std::to_string(i), limits, q, dq, goal, limits.caps.max_dt);
+      writer.add(set + "-late-" + std::to_string(i), limits, q, dq, goal, 3.5 * limits.caps.max_dt);
+      writer.add(set + "-early-" + std::to_string(i), limits, q, dq, goal, limits.caps.max_dt / 3);
     }
 
     VectorXd at_limit = home;
     at_limit(2) = limits.upper(2) - 0.01;
     VectorXd toward = VectorXd::Zero(6);
-    toward(2) = limits.max_speed(2);
-    writer.add(set + "-fast-at-a-limit", limits, at_limit, toward, past_upper, limits.max_dt);
+    toward(2) = limits.caps.max_speed(2);
+    writer.add(set + "-fast-at-a-limit", limits, at_limit, toward, past_upper, limits.caps.max_dt);
 
     VectorXd outside = home;
     outside(4) = limits.lower(4) - 0.05;
     writer.add(set + "-past-a-limit-goal-further-out", limits, outside, rest, outside - VectorXd::Constant(6, 0.3),
-               limits.max_dt);
-    writer.add(set + "-past-a-limit-goal-inside", limits, outside, rest, home, limits.max_dt);
+               limits.caps.max_dt);
+    writer.add(set + "-past-a-limit-goal-inside", limits, outside, rest, home, limits.caps.max_dt);
   }
   std::cout << writer.written << " cases\n";
   return 0;

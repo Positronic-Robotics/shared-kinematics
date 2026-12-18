@@ -422,7 +422,8 @@ void check_values(const JointsRef& q, Guard::Scratch& scratch, std::vector<doubl
 ScaleBound speed_scale(const JointsRef& q, const JointsRef& dq_step, double dt, Guard::Scratch& scratch,
                        const std::vector<OtherBody>& others = {}) const;
 
-shared_kinematics::RateLimiter limiter(RateLimits{max_speed, max_accel, lower, upper, max_dt});
+// RateCaps: max_speed, max_accel, max_dt. RateLimits and TrackParams hold one as `caps`.
+shared_kinematics::RateLimiter limiter(RateLimits{RateCaps{max_speed, max_accel, max_dt}, lower, upper});
 RateStep step(const VectorXd& q, const VectorXd& dq, const VectorXd& goal, double dt) const;
 StepBounds step_bounds(const VectorXd& q, const VectorXd& dq, double dt) const;  // least, most
 VectorXd goal_within_range(const VectorXd& q, const VectorXd& goal) const;
@@ -442,7 +443,7 @@ shared_kinematics::ReachSolver solver(guard, tool_link, tool = Isometry3d::Ident
 ReachResult solve(const Isometry3d& target, const VectorXd& q_ref) const;  // q, start, miss_m, miss_rad
 Isometry3d tool_pose(const VectorXd& q) const;
 
-shared_kinematics::Tracker tracker(guard, tool_link, tool, TrackParams{max_speed, max_accel, max_dt});
+shared_kinematics::Tracker tracker(guard, tool_link, tool, TrackParams{RateCaps{...}});
 void reset(const VectorXd& q_read);
 TrackStep step(const PoseTarget& target, const VectorXd& q_read, double dt, const std::vector<OtherBody>& others = {});
 TrackStep step(const JointTarget& target, const VectorXd& q_read, double dt, const std::vector<OtherBody>& others = {});

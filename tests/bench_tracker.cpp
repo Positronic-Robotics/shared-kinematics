@@ -53,9 +53,9 @@ void time_tracker(const std::string& arm, const shared_kinematics::ArmModel& mod
   box[0] = fr3::side("desk", shared_kinematics::SideKind::kSurface, {0, 0, 1}, {0, 0, -0.08}, 0.01);
   const int n = model.chain.joint_count();
   TrackParams params;
-  params.max_speed = VectorXd::Constant(n, M_PI);
-  params.max_accel = VectorXd::Constant(n, 12.0);
-  params.max_dt = kDt;
+  params.caps.max_speed = VectorXd::Constant(n, M_PI);
+  params.caps.max_accel = VectorXd::Constant(n, 12.0);
+  params.caps.max_dt = kDt;
   Tracker k(Guard(model, box), fr3::kFlange, Isometry3d::Identity(), params);
   TrackParams following = params;
   following.on_miss = shared_kinematics::OnMiss::kFollow;
