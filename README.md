@@ -81,6 +81,8 @@ stall. The limiter keeps no state. Each joint has a speed cap `max_speed` and an
   cap. It passes the cap only when the input speed is too high to stop in the range, for example after a goal change
   near a limit. `joint_limit` names each joint that the brake slows.
 - **Late tick:** a step counts `min(dt, max_dt)` s, with `max_dt` the control period. A late tick does not catch up.
+- **No time:** a step of `dt` 0 is a hold. `step` gives `q` at the speeds `dq` with `dt` 0, and `step_bounds` gives
+  0 for each joint.
 - **No acceleration cap:** a `max_accel` of `inf` is no acceleration cap for that joint. Its speed changes in one
   step, and it can stop at once, so its stop speed is `d / dt`. When no joint of the line has a cap, a step goes
   along the line with the farthest joint at its speed cap, and a goal within one step is reached in that step, bit
@@ -356,8 +358,9 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `GuardParams` | `path_tolerance=0.001`, `least_samples=16`, `bisections=8`, `approach_gain=2.0`, `touch_speed=0.05`, `other_clearance=0.05`, `swept_spacing=0.01`, `max_swept_samples=64`, `gripper_clearance=0.01`, `joint_limit_margin=0.0` (rad) |
 | `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005`, `pad_margin: float = 0.0`, `touch_speed: float = 0.05` (m/s), `press_cap: float = 10.0` (N) |
 | `Side` | `name: str`, `kind: 'surface' \| 'virtual'`, `n: (x, y, z)`, `d: float` |
-| `RateLimiter` | `(limits: RateLimits)`; `step(q, dq, goal, dt: float) -> RateStep`; `step_bounds(q, dq, dt: float) -> StepBounds`; static `stop_speed(distance, dt, accel) -> float` (each argument a number or an array; arrays give an array) |
-| `RateLimits` | `max_speed`, `max_accel`, `lower`, `upper`: one entry per joint (rad/s, rad/s², rad); `inf` in `max_accel` is no acceleration cap; `max_dt: float`: the control period (s) |
+| `RateLimiter` | `(limits: RateLimits)`; `step(q, dq, goal, dt: float) -> RateStep`; `step_bounds(q, dq, dt: float) -> StepBounds`; static `stop_speed(distance, dt, accel, offset=0.0) -> float` (each argument a number or an array; arrays give an array; `dt` 0 gives `sqrt(2 accel distance) - offset`, the most speed of any `dt`) |
+| `RateLimits` | `max_speed`, `max_accel`, `lower`, `upper`: one entry per joint (rad/s, rad/s², rad); `inf` in `max_accel` is no acceleration cap; `max_dt: float`: the control period (s); `brake: RangeBrake \| None = None` (none: the brake at `max_accel` with offset 0) |
+| `RangeBrake` | `(accel, offset)`: one entry per joint. Toward a side `d` rad away, a joint moves at most `v`, with `(v + offset)^2 = 2 accel (d - v dt)`, and 0 when `d <= offset^2 / (2 accel)`. `accel` (rad/s²) is above 0 and at most `max_accel`; `inf` needs `offset` 0. `offset` (rad/s) is 0 or more |
 | `RateStep` | `q`, `dq`, `accel_bound: bool` (the acceleration cap cut the change of speed), `joint_limit: list[int]`, `dt: float` (the time that the step counts) |
 | `StepBounds` | `least`, `most`: the least and the most turn of each joint in one step (rad) |
 | `JointStream` | `(limits: RateLimits, rest_after: float)`; `reset(q, now: float, speeds)` (`speeds` optional, rest when absent); `step(goal, now: float) -> RateStep`; `step_bounds(now: float) -> StepBounds`; `commit(q_sent)`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `limits`, `rest_after` |
@@ -369,7 +372,7 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `ReachSolver` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: ReachParams = ReachParams())`; `solve(target: ndarray[4, 4], q_ref) -> ReachResult`; `tool_pose(q) -> ndarray[4, 4]` |
 | `ReachResult` | `q`, `start` (the point of the joint box nearest `q_ref`), `miss_m: float`, `miss_rad: float` |
 | `Tracker` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: TrackParams)`; `reset(q_read)`; `step(target: PoseTarget \| JointTarget, q_read, dt: float, others: list[list[WorldCapsule]] = []) -> TrackStep`; `sent` (the joints sent last, or `None`). Two threads may share a tracker: their steps run in turn |
-| `TrackParams` | `max_speed`, `max_accel`: one entry per joint; `max_dt: float`; `standoff=0.4` (rad), `slide_band=0.02` (m), `reach_tolerance=0.001`, `reach=ReachParams(max_iterations=8, rotation_weight=0.1)`, `on_miss=OnMiss.HOLD` |
+| `TrackParams` | `max_speed`, `max_accel`: one entry per joint; `max_dt: float`; `brake: RangeBrake \| None = None`; `standoff=0.4` (rad), `slide_band=0.02` (m), `reach_tolerance=0.001`, `reach=ReachParams(max_iterations=8, rotation_weight=0.1)`, `on_miss=OnMiss.HOLD` |
 | `OnMiss` | `FOLLOW` (the goal follows the target to the edge of reach), `HOLD` (the goal stays at the goal of the last tick) |
 | `PoseTarget`, `JointTarget` | `(pose: ndarray[4, 4])`: a tool pose in the arm base frame; `(q)`: the joints |
 | `TrackStep` | `q`, `dq`, `goal`, `miss_m: float`, `miss_rad: float`, `held: list[Hold]`, `sides: list[str]`, `others: list[int]` |
@@ -383,7 +386,8 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 Joint vectors are numpy arrays in the joint order of the arm table. Lengths are in metres, angles in radians.
 
 Each numeric input must be finite. A length, a radius, a clearance, a speed and a gain must also be 0 or more, and
-`path_tolerance`, `swept_spacing` and `dt` above 0. An index must name an item that exists, and a link joint is -1
+`path_tolerance`, `swept_spacing` and `dt` above 0 (a `dt` of 0 is a hold in `RateLimiter.step`, `step_bounds` and
+`stop_speed`). An index must name an item that exists, and a link joint is -1
 (fixed) or more. A pose must be a rigid transform. A side offset and an allowance
 keep their sign. A joint limit may be infinite: then that side has no limit. The reach `window` may be infinite too,
 `max_iterations` is 1 or more, and `rotation_weight`, `standoff` and `approach_rate` are above 0. The core raises
@@ -422,13 +426,14 @@ void check_values(const JointsRef& q, Guard::Scratch& scratch, std::vector<doubl
 ScaleBound speed_scale(const JointsRef& q, const JointsRef& dq_step, double dt, Guard::Scratch& scratch,
                        const std::vector<OtherBody>& others = {}) const;
 
-// RateCaps: max_speed, max_accel, max_dt. RateLimits and TrackParams hold one as `caps`.
-shared_kinematics::RateLimiter limiter(RateLimits{RateCaps{max_speed, max_accel, max_dt}, lower, upper});
+// RateCaps: max_speed, max_accel, max_dt, brake (a RangeBrake{accel, offset}, or none). RateLimits and TrackParams hold
+// one as `caps`.
+shared_kinematics::RateLimiter limiter(RateLimits{RateCaps{max_speed, max_accel, max_dt, brake}, lower, upper});
 RateStep step(const VectorXd& q, const VectorXd& dq, const VectorXd& goal, double dt) const;
 StepBounds step_bounds(const VectorXd& q, const VectorXd& dq, double dt) const;  // least, most
 VectorXd goal_within_range(const VectorXd& q, const VectorXd& goal) const;
 VectorXd within_stop(const VectorXd& move, const VectorXd& dq, double dt) const;
-static double stop_speed(double distance, double dt, double accel);  // rad/s
+static double stop_speed(double distance, double dt, double accel, double offset = 0.0);  // rad/s
 
 shared_kinematics::JointStream stream(RateLimits{...}, rest_after);  // reset(q, now), step(goal, now), commit(q_sent)
 StepBounds step_bounds(double now) const;  // least, most

@@ -23,6 +23,7 @@
 namespace {
 
 using Eigen::VectorXd;
+using shared_kinematics::RangeBrake;
 using shared_kinematics::RateLimiter;
 using shared_kinematics::RateLimits;
 using shared_kinematics::RateStep;
@@ -63,6 +64,13 @@ RateLimits mixed() {
 RateLimits no_accel() {
   RateLimits limits = yam_like();
   limits.caps.max_accel = VectorXd::Constant(6, kInf);
+  return limits;
+}
+
+// `limits` with the same range brake on each joint.
+RateLimits with_brake(RateLimits limits, double accel, double offset) {
+  const auto n = limits.caps.max_speed.size();
+  limits.caps.brake = RangeBrake{VectorXd::Constant(n, accel), VectorXd::Constant(n, offset)};
   return limits;
 }
 
@@ -541,21 +549,252 @@ void each_input_with_no_meaning_is_refused() {
     check(refused([&] { RateLimiter{bad[i]}; }), "bad limits " + std::to_string(i) + " are taken");
   const RateLimiter limiter(good);
   const VectorXd q = VectorXd::Zero(6);
-  check(refused([&] { limiter.step(q, q, q, 0.0); }), "dt 0 is taken");
+  check(refused([&] { limiter.step(q, q, q, -0.01); }), "a dt below 0 is taken");
   check(refused([&] { limiter.step(q, q, VectorXd::Zero(7), 0.01); }), "a goal of 7 joints is taken");
   check(refused([&] { limiter.step(q, VectorXd::Constant(6, kInf), q, 0.01); }), "an infinite speed is taken");
-  check(refused([&] { limiter.step_bounds(q, q, 0.0); }), "dt 0 of step_bounds is taken");
+  check(refused([&] { limiter.step_bounds(q, q, -0.01); }), "a dt below 0 of step_bounds is taken");
   check(refused([&] { limiter.step_bounds(VectorXd::Zero(5), q, 0.01); }), "step_bounds takes 5 joints");
   check(refused([&] { limiter.within_stop(q, q, 0.0); }), "dt 0 of within_stop is taken");
   check(refused([&] { limiter.goal_within_range(q, VectorXd::Constant(6, std::nan(""))); }), "a NaN goal is taken");
   check(refused([&] { limiter.within_stop(VectorXd::Zero(5), q, 0.01); }), "within_stop takes 5 joints");
   const double nan = std::nan("");
   check(refused([&] { RateLimiter::stop_speed(nan, 0.01, 12.0); }), "a NaN distance to stop in is taken");
-  for (const double dt : {0.0, -0.01, kInf, nan})
+  for (const double dt : {-0.01, kInf, nan})
     check(refused([&] { RateLimiter::stop_speed(0.2, dt, 12.0); }), "the stop speed takes dt " + std::to_string(dt));
   for (const double accel : {0.0, -1.0, nan})
     check(refused([&] { RateLimiter::stop_speed(0.2, 0.01, accel); }),
           "the stop speed takes the acceleration cap " + std::to_string(accel));
+  for (const double offset : {-0.1, kInf, nan})
+    check(refused([&] { RateLimiter::stop_speed(0.2, 0.01, 12.0, offset); }),
+          "the stop speed takes the offset " + std::to_string(offset));
+  check(refused([&] { RateLimiter::stop_speed(0.2, 0.01, kInf, 0.1); }), "an offset with an infinite accel is taken");
+}
+
+void each_range_brake_with_no_meaning_is_refused() {
+  const auto message = [](const RateLimits& limits) -> std::string {
+    try {
+      RateLimiter{limits};
+    } catch (const std::invalid_argument& e) {
+      return e.what();
+    }
+    return "";
+  };
+  const RateLimits good = with_brake(yam_like(), 6.0, 0.3);
+  check(message(good).empty(), "a good range brake is refused");
+  check(message(with_brake(yam_like(), 12.0, 0.0)).empty(), "the brake at max_accel with offset 0 is refused");
+  RateLimits no_cap = with_brake(no_accel(), kInf, 0.0);
+  check(message(no_cap).empty(), "an infinite brake with no acceleration cap is refused");
+  no_cap.caps.brake->offset(2) = 0.1;
+  check(message(no_cap) == "RateLimits.brake.offset of joint 2 is not 0 with an infinite brake.accel",
+        "an offset with an infinite brake accel is taken");
+  check(message(with_brake(yam_like(), 12.5, 0.0)) == "RateLimits.brake.accel of joint 0 is above max_accel",
+        "a brake accel above max_accel is taken");
+  check(message(with_brake(yam_like(), kInf, 0.0)) == "RateLimits.brake.accel of joint 0 is above max_accel",
+        "an infinite brake accel with a finite max_accel is taken");
+  std::vector<RateLimits> bad(7, good);
+  bad[0].caps.brake->accel(1) = 0.0;
+  bad[1].caps.brake->accel(1) = std::nan("");
+  bad[2].caps.brake->offset(4) = -0.1;
+  bad[3].caps.brake->offset(4) = std::nan("");
+  bad[4].caps.brake->offset(4) = kInf;
+  bad[5].caps.brake->accel = VectorXd::Constant(5, 6.0);
+  bad[6].caps.brake->offset = VectorXd::Constant(7, 0.3);
+  for (std::size_t i = 0; i < bad.size(); ++i)
+    check(message(bad[i]).rfind("RateLimits.brake.", 0) == 0, "bad brake " + std::to_string(i) + " is taken");
+}
+
+// The closed form of the stop law with an offset: the root v of (v + c)^2 = 2 a (d - v h), or 0 when it is not
+// above 0.
+double closed_form(double d, double h, double a, double c) {
+  const double b = a * h + c;
+  return std::max(0.0, std::sqrt(b * b + 2 * a * d - c * c) - b);
+}
+
+void the_stop_speed_with_an_offset_solves_its_law_and_equals_its_closed_form() {
+  std::mt19937 rng(23);
+  std::uniform_real_distribution<double> unit(0.0, 1.0);
+  int moving = 0;
+  for (int i = 0; i < 20000; ++i) {
+    const double distance = 2.0 * unit(rng) - 0.2;
+    const double dt = i % 5 == 0 ? 0.0 : 0.1 * unit(rng);
+    const double accel = 0.5 + 30.0 * unit(rng);
+    const double offset = i % 7 == 0 ? 0.0 : 0.5 * unit(rng);
+    const double v = RateLimiter::stop_speed(distance, dt, accel, offset);
+    const double b = accel * dt + offset;
+    const double scale = std::sqrt(b * b + std::abs(2 * accel * distance - offset * offset)) + b;
+    const std::string at = " at case " + std::to_string(i);
+    check(std::abs(v - closed_form(distance, dt, accel, offset)) <= 1e-14 * scale,
+          "the stop speed is not the closed form of its law" + at);
+    if (v == 0) continue;
+    ++moving;
+    check(v * dt <= distance, "the step of the stop speed passes the side" + at);
+    check(std::abs((v + offset) * (v + offset) - 2 * accel * (distance - v * dt)) <= 1e-12 * 2 * accel * distance,
+          "the stop speed does not solve (v + c)^2 = 2 a (d - v dt)" + at);
+  }
+  check(moving > 10000, "only " + std::to_string(moving) + " cases move");
+}
+
+void at_offset_0_the_stop_speed_has_the_bits_of_the_law_with_no_offset() {
+  std::mt19937 rng(29);
+  std::uniform_real_distribution<double> unit(0.0, 1.0);
+  for (int i = 0; i < 20000; ++i) {
+    const double d = 1e-6 + 5.0 * unit(rng);
+    const double h = 1e-4 + 0.1 * unit(rng);
+    const double a = 0.5 + 200.0 * unit(rng);
+    // The law of v^2 + 2 a h v = 2 a d before the offset, written out.
+    const double brake = a * h;
+    const double old = d * (2.0 * a / (std::sqrt(brake * brake + 2.0 * a * d) + brake));
+    check(RateLimiter::stop_speed(d, h, a, 0.0) == old && RateLimiter::stop_speed(d, h, a) == old,
+          "the stop speed at offset 0 changes its bits at case " + std::to_string(i));
+  }
+}
+
+void the_stop_speed_is_zero_in_the_rest_band_and_past_the_side_for_every_dt() {
+  const double accel = 4.0, offset = 0.3;
+  const double band = offset * offset / (2 * accel);
+  for (const double dt : {0.0, 1e-4, 1e-3, 0.01, 0.1, 1.0})
+    for (const double distance : {band, 0.999 * band, 0.5 * band, 0.0, -1e-3, -1.0, -kInf}) {
+      const double v = RateLimiter::stop_speed(distance, dt, accel, offset);
+      check(v == 0.0, "a distance of " + std::to_string(distance) + " at dt " + std::to_string(dt) + " gives " +
+                          std::to_string(v));
+    }
+  check(RateLimiter::stop_speed(1.001 * band, 0.01, accel, offset) > 0, "the speed is 0 outside the rest band");
+  check(RateLimiter::stop_speed(kInf, 0.0, accel, offset) == kInf, "a side with no limit has a finite speed");
+  check(RateLimiter::stop_speed(0.2, 0.0, kInf) == kInf, "with no acceleration cap and dt 0 the speed is finite");
+}
+
+void at_dt_0_the_stop_speed_is_the_curve_that_bounds_every_dt() {
+  std::mt19937 rng(31);
+  std::uniform_real_distribution<double> unit(0.0, 1.0);
+  for (int i = 0; i < 20000; ++i) {
+    const double accel = 0.5 + 30.0 * unit(rng);
+    const double offset = 0.5 * unit(rng);
+    const double distance = offset * offset / (2 * accel) + 2.0 * unit(rng);
+    const double curve = std::sqrt(2 * accel * distance) - offset;
+    const double v0 = RateLimiter::stop_speed(distance, 0.0, accel, offset);
+    const std::string at = " at case " + std::to_string(i);
+    check(std::abs(v0 - curve) <= 1e-12 * (curve + offset), "dt 0 does not give sqrt(2 a d) - c" + at);
+    double last = v0;
+    for (const double dt : {1e-4, 1e-3, 0.01, 0.1}) {
+      const double v = RateLimiter::stop_speed(distance, dt, accel, offset);
+      check(v <= last, "a longer step is faster" + at);
+      last = v;
+    }
+  }
+}
+
+void a_step_of_dt_0_is_a_hold() {
+  for (const RateLimits& limits : {yam_like(), mixed(), with_brake(yam_like(), 6.0, 0.3), no_accel()}) {
+    const RateLimiter limiter(limits);
+    const VectorXd q = (VectorXd(6) << 0.0, 1.0, 3.7, 0.0, -0.4, 1.0).finished();
+    const VectorXd dq = (VectorXd(6) << 0.5, -1.0, 2.0, 0.0, 4.0, -0.1).finished();
+    const RateStep s = limiter.step(q, dq, q + VectorXd::Constant(6, 0.5), 0.0);
+    check(s.q == q && s.dq == dq && s.dt == 0.0, "a step of dt 0 moves or changes the speeds");
+    check(!s.accel_bound && s.joint_limit.empty(), "a step of dt 0 names a cap");
+    const auto bounds = limiter.step_bounds(q, dq, 0.0);
+    check(bounds.least == VectorXd::Zero(6) && bounds.most == VectorXd::Zero(6), "the bounds of dt 0 are not 0");
+  }
+}
+
+// The range brake of each joint of `limiter` at q for a step of h s: {toward lower, toward upper}.
+std::pair<VectorXd, VectorXd> range_brake(const RateLimiter& limiter, const VectorXd& q, double h) {
+  const RateLimits& l = limiter.limits();
+  VectorXd down(q.size()), up(q.size());
+  for (int j = 0; j < q.size(); ++j) {
+    const double a = l.caps.brake->accel(j), c = l.caps.brake->offset(j);
+    down(j) = -RateLimiter::stop_speed(q(j) - l.lower(j), h, a, c);
+    up(j) = RateLimiter::stop_speed(l.upper(j) - q(j), h, a, c);
+  }
+  return {down, up};
+}
+
+void each_step_and_its_bounds_keep_the_range_brake() {
+  RateLimits mixed_caps = with_brake(mixed(), 0.0, 0.0);
+  mixed_caps.caps.max_accel(0) = kInf;
+  mixed_caps.caps.max_accel(4) = kInf;
+  mixed_caps.caps.brake->accel = (VectorXd(6) << 6.0, 2.5, 10.0, 1.0, 17.0, 4.0).finished();
+  mixed_caps.caps.brake->offset = (VectorXd(6) << 0.3, 0.2, 0.0, 0.1, 0.35, 0.5).finished();
+  std::mt19937_64 rng(37);
+  std::uniform_real_distribution<double> unit(-1.0, 1.0);
+  int braked = 0;
+  for (const RateLimits& limits : {with_brake(yam_like(), 6.0, 0.3), mixed_caps}) {
+    const RateLimiter limiter(limits);
+    for (int i = 0; i < 4000; ++i) {
+      VectorXd q(6), dq(6), goal(6);
+      for (int j = 0; j < 6; ++j) {
+        // Some joints start past their range or in the rest band, and some faster than their speed cap or the brake.
+        q(j) = 3.5 * unit(rng);
+        dq(j) = 1.5 * limits.caps.max_speed(j) * unit(rng);
+        goal(j) = q(j) + (i % 3 == 0 ? 1e-3 : 4.0) * unit(rng);
+      }
+      const double dt = limits.caps.max_dt * (i % 4 == 0 ? 3.0 : 0.2 + std::abs(unit(rng)));
+      const double h = std::min(dt, limits.caps.max_dt);
+      const RateStep s = limiter.step(q, dq, goal, dt);
+      const auto bounds = limiter.step_bounds(q, dq, dt);
+      const auto [down, up] = range_brake(limiter, q, h);
+      const std::string at = "case " + std::to_string(i);
+      check(s.q.allFinite() && s.dq.allFinite() && bounds.least.allFinite() && bounds.most.allFinite(),
+            at + " gives a value that is not finite");
+      // A speed is a joint step over dt, so its rounding grows as dt shrinks.
+      const double rounding = 1e-12 + 1e-14 / h;
+      for (int j = 0; j < 6; ++j) {
+        const std::string joint = at + " joint " + std::to_string(j);
+        check(s.dq(j) <= up(j) + rounding && s.dq(j) >= down(j) - rounding, joint + " passes the range brake");
+        check(bounds.most(j) <= up(j) * h && bounds.least(j) >= down(j) * h, joint + " has bounds past the brake");
+        const double turn = s.q(j) - q(j);
+        check(turn >= bounds.least(j) - 1e-12 && turn <= bounds.most(j) + 1e-12, joint + " turns past its bounds");
+      }
+      braked += !s.joint_limit.empty();
+    }
+  }
+  check(braked > 1000, "the brake binds in only " + std::to_string(braked) + " cases");
+}
+
+// The counterexample of a backstop that trusts the acceleration cap: the cap cuts the step to 0.9 rad/s, but the
+// brake allows 0.1 rad/s.
+void the_brake_holds_a_joint_that_comes_too_fast_after_the_acceleration_cap() {
+  RateLimits limits;
+  limits.caps.max_speed = VectorXd::Constant(1, 2.0);
+  limits.caps.max_accel = VectorXd::Constant(1, 1.0);
+  limits.caps.max_dt = 0.1;
+  limits.caps.brake = RangeBrake{VectorXd::Constant(1, 1.0), VectorXd::Constant(1, 1.0)};
+  limits.lower = VectorXd::Constant(1, -1.0);
+  limits.upper = VectorXd::Constant(1, 0.615);
+  const RateLimiter limiter(limits);
+  const VectorXd q = VectorXd::Zero(1);
+  for (const double goal : {0.6, 0.0, -0.5}) {
+    const RateStep s = limiter.step(q, VectorXd::Ones(1), VectorXd::Constant(1, goal), 0.1);
+    check(s.dq(0) <= 0.1 + 1e-15, "the step toward " + std::to_string(goal) + " passes the brake speed 0.1 rad/s");
+  }
+  const RateStep s = limiter.step(q, VectorXd::Ones(1), VectorXd::Constant(1, 0.6), 0.1);
+  check(std::abs(s.dq(0) - 0.1) <= 1e-15 && s.joint_limit == std::vector<int>{0},
+        "the brake does not hold the joint at 0.1 rad/s or does not name it");
+  check(std::abs(limiter.step_bounds(q, VectorXd::Ones(1), 0.1).most(0) - 0.01) <= 1e-15,
+        "the step bounds do not hold the brake");
+}
+
+void a_joint_past_its_range_with_a_brake_moves_back_in_only() {
+  const RateLimiter limiter(with_brake(yam_like(), 6.0, 0.3));
+  VectorXd q = VectorXd::Constant(6, 0.5);
+  q(3) = 1.7;  // 0.1 rad past the upper limit
+  const VectorXd dq = VectorXd::Constant(6, 1.0);
+  const RateStep out = limiter.step(q, dq, q + VectorXd::Constant(6, 0.3), 0.01);
+  check(out.q.allFinite() && out.dq.allFinite(), "a joint past its range gives a value that is not finite");
+  check(out.q(3) == 1.7 && out.dq(3) == 0.0, "joint 3 moves further out");
+  check(limiter.step_bounds(q, dq, 0.01).most(3) == 0.0, "the bounds of joint 3 let it move further out");
+  const auto bounds = limiter.step_bounds(q, VectorXd::Zero(6), 0.01);
+  check(bounds.most(3) == 0.0 && bounds.least(3) < 0.0, "the bounds of joint 3 at rest do not let it move back in");
+  const RateStep in = limiter.step(q, VectorXd::Zero(6), VectorXd::Constant(6, 0.5), 0.01);
+  check(in.q(3) < 1.7, "joint 3 does not move back in");
+}
+
+void the_step_bounds_brake_at_the_stop_speed_of_the_range_brake() {
+  const RateLimiter limiter(with_brake(yam_like(), 6.0, 0.3));
+  VectorXd q = VectorXd::Constant(6, 0.5);
+  q(3) = 1.6 - 0.2;
+  const VectorXd dq = VectorXd::Constant(6, M_PI);
+  check(limiter.step_bounds(q, dq, 0.01).most(3) == RateLimiter::stop_speed(1.6 - q(3), 0.01, 6.0, 0.3) * 0.01,
+        "the range brake of joint 3 is not its stop speed with the offset");
 }
 
 void the_core_gives_the_recorded_result_of_each_case() {
@@ -567,6 +806,12 @@ void the_core_gives_the_recorded_result_of_each_case() {
           c.label + ": the joints differ from the recorded result");
     check(s.accel_bound == c.result.accel_bound && s.joint_limit == c.result.joint_limit,
           c.label + ": the caps that bind differ from the recorded result");
+    // The brake at max_accel with offset 0 is the brake with none set, bit for bit.
+    RateLimits braked = c.limits;
+    braked.caps.brake = RangeBrake{c.limits.caps.max_accel, VectorXd::Zero(c.q.size())};
+    const RateStep b = RateLimiter(braked).step(c.q, c.dq, c.goal, c.dt);
+    check(b.q == s.q && b.dq == s.dq && b.accel_bound == s.accel_bound && b.joint_limit == s.joint_limit,
+          c.label + ": the brake at max_accel with offset 0 changes the step");
   }
 }
 
@@ -610,6 +855,23 @@ int main() {
        the_stop_speed_is_zero_at_or_past_the_limit_and_infinite_with_no_limit},
       {"the_step_bounds_brake_at_the_stop_speed", the_step_bounds_brake_at_the_stop_speed},
       {"each_input_with_no_meaning_is_refused", each_input_with_no_meaning_is_refused},
+      {"each_range_brake_with_no_meaning_is_refused", each_range_brake_with_no_meaning_is_refused},
+      {"the_stop_speed_with_an_offset_solves_its_law_and_equals_its_closed_form",
+       the_stop_speed_with_an_offset_solves_its_law_and_equals_its_closed_form},
+      {"at_offset_0_the_stop_speed_has_the_bits_of_the_law_with_no_offset",
+       at_offset_0_the_stop_speed_has_the_bits_of_the_law_with_no_offset},
+      {"the_stop_speed_is_zero_in_the_rest_band_and_past_the_side_for_every_dt",
+       the_stop_speed_is_zero_in_the_rest_band_and_past_the_side_for_every_dt},
+      {"at_dt_0_the_stop_speed_is_the_curve_that_bounds_every_dt",
+       at_dt_0_the_stop_speed_is_the_curve_that_bounds_every_dt},
+      {"a_step_of_dt_0_is_a_hold", a_step_of_dt_0_is_a_hold},
+      {"each_step_and_its_bounds_keep_the_range_brake", each_step_and_its_bounds_keep_the_range_brake},
+      {"the_brake_holds_a_joint_that_comes_too_fast_after_the_acceleration_cap",
+       the_brake_holds_a_joint_that_comes_too_fast_after_the_acceleration_cap},
+      {"a_joint_past_its_range_with_a_brake_moves_back_in_only",
+       a_joint_past_its_range_with_a_brake_moves_back_in_only},
+      {"the_step_bounds_brake_at_the_stop_speed_of_the_range_brake",
+       the_step_bounds_brake_at_the_stop_speed_of_the_range_brake},
       {"the_core_gives_the_recorded_result_of_each_case", the_core_gives_the_recorded_result_of_each_case},
   };
   int failed = 0;
