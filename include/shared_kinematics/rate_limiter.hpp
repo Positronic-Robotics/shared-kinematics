@@ -211,7 +211,7 @@ class RateLimiter {
     return 2.0 * a / (std::sqrt(brake * brake + 2.0 * a * rest) + brake);
   }
 
-  // The range brake of joint j at q for a step of h s: the one place that calls stop_speed for a side.
+  // The range brake of joint j at q for a step of h s.
   RangeSpeeds range_speeds(int j, double q, double h) const {
     const RateCaps& caps = limits_.caps;
     const double accel = caps.brake ? caps.brake->accel(j) : caps.max_accel(j);
