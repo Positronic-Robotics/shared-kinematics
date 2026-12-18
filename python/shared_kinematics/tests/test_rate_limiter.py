@@ -43,13 +43,14 @@ def yam_like(**change) -> sk.RateLimits:
     return sk.RateLimits(**(limits | change))
 
 
-def test_the_binding_gives_the_result_of_the_cpp_core_on_each_recorded_case():
+def test_the_binding_gives_the_bits_of_the_cpp_core_on_each_recorded_case():
+    """The module builds with no fused multiply-add, so each step has the bits of tests/rate_cases.txt."""
     cases = [read_case(line) for line in CASES.read_text().splitlines()]
     assert len(cases) >= 80
     for c in cases:
         out = sk.RateLimiter(c.limits).step(c.q, c.dq, c.goal, c.dt)
-        np.testing.assert_allclose(out.q, c.out_q, rtol=0, atol=1e-12, err_msg=c.label)
-        np.testing.assert_allclose(out.dq, c.out_dq, rtol=0, atol=1e-9, err_msg=c.label)
+        np.testing.assert_array_equal(out.q, c.out_q, err_msg=c.label)
+        np.testing.assert_array_equal(out.dq, c.out_dq, err_msg=c.label)
         assert (out.accel_bound, out.joint_limit) == (c.accel_bound, c.joint_limit), c.label
 
 

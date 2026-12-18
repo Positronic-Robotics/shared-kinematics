@@ -3,7 +3,6 @@
 import numpy as np
 import pytest
 import shared_kinematics as sk
-from test_rate_limiter import CASES, read_case
 
 SPEED = np.array([2.0, 1.5, 3.0, 0.5, 4.0, 2.5, 1.0])
 ACCEL = np.array([10.0, 5.0, 20.0, 2.0, np.inf, 8.0, 12.0])
@@ -35,14 +34,3 @@ def test_track_params_keep_their_flat_keywords_and_attributes(fr3):
     assert params.standoff == 0.3
     tracker = sk.Tracker(sk.guard(fr3), fr3.chain.find('link8'), params=params)
     _check_caps(tracker.params, 0.01)
-
-
-def test_the_binding_gives_the_recorded_bits_of_each_case():
-    """The module builds with no fused multiply-add, so each step has the bits of tests/rate_cases.txt."""
-    cases = [read_case(line) for line in CASES.read_text().splitlines()]
-    assert len(cases) >= 80
-    for c in cases:
-        out = sk.RateLimiter(c.limits).step(c.q, c.dq, c.goal, c.dt)
-        np.testing.assert_array_equal(out.q, c.out_q, err_msg=c.label)
-        np.testing.assert_array_equal(out.dq, c.out_dq, err_msg=c.label)
-        assert (out.accel_bound, out.joint_limit) == (c.accel_bound, c.joint_limit), c.label

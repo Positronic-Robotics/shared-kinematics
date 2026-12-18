@@ -14,7 +14,7 @@
 
 namespace shared_kinematics {
 
-// The caps of a step, one entry per joint. RateLimits and TrackParams hold them.
+// The caps of a step, one entry per joint.
 struct RateCaps {
   Eigen::VectorXd max_speed;  // rad/s
   Eigen::VectorXd max_accel;  // rad/s^2; +inf is no acceleration cap
