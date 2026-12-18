@@ -99,15 +99,19 @@ def _py_nearest_on_simplex(points: list[np.ndarray]) -> tuple[np.ndarray, list[n
         return a + t * ab, [a] if t == 0.0 else [b] if t == 1.0 else points
     if len(points) == 3:
         return _py_nearest_on_triangle(*points)
-    best: tuple[np.ndarray, list[np.ndarray]] | None = None
+    faces = []
+    is_flat = False
     for k in range(4):
         face = [p for i, p in enumerate(points) if i != k]
         normal = np.cross(face[1] - face[0], face[2] - face[0])
         to_corner = points[k] - face[0]
-        corner_side = normal @ to_corner
-        if (normal @ -face[0]) * corner_side < 0 or abs(corner_side) <= 1e-12 * np.linalg.norm(normal) * np.linalg.norm(
-            to_corner
-        ):
+        corner_side = float(normal @ to_corner)
+        if abs(corner_side) <= 1e-12 * np.linalg.norm(normal) * np.linalg.norm(to_corner):
+            is_flat = True
+        faces.append((face, normal, corner_side))
+    best: tuple[np.ndarray, list[np.ndarray]] | None = None
+    for face, normal, corner_side in faces:
+        if is_flat or (normal @ -face[0]) * corner_side < 0:
             found = _py_nearest_on_triangle(*face)
             if best is None or found[0] @ found[0] < best[0] @ best[0]:
                 best = found
