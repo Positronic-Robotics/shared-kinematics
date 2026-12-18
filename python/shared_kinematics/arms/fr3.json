@@ -328,5 +328,60 @@
         "link7"
       ]
     ]
+  },
+  "joint_speed": {
+    "source": "libfranka 0.15.3 include/franka/rate_limiting.h computeUpper/LowerLimitsJointVelocity",
+    "tolerance": 0.001,
+    "joints": [
+      {
+        "max_speed": 2.62,
+        "accel": 6.0,
+        "offset": 0.3,
+        "lower": -2.7501,
+        "upper": 2.7501
+      },
+      {
+        "max_speed": 2.62,
+        "accel": 2.585,
+        "offset": 0.2,
+        "lower": -1.7918,
+        "upper": 1.7918
+      },
+      {
+        "max_speed": 2.62,
+        "accel": 3.5,
+        "offset": 0.2,
+        "lower": -2.9065,
+        "upper": 2.9065
+      },
+      {
+        "max_speed": 2.62,
+        "accel": 4.0,
+        "offset": 0.3,
+        "lower": -3.0481,
+        "upper": -0.1458
+      },
+      {
+        "max_speed": 5.26,
+        "accel": 17.0,
+        "offset": 0.35,
+        "lower": -2.8101,
+        "upper": 2.8101
+      },
+      {
+        "max_speed": 4.18,
+        "accel": 5.5,
+        "offset": 0.35,
+        "lower": 0.54092,
+        "upper": 4.5205
+      },
+      {
+        "max_speed": 5.26,
+        "accel": 17.0,
+        "offset": 0.35,
+        "lower": -3.0196,
+        "upper": 3.0196
+      }
+    ]
   }
 }

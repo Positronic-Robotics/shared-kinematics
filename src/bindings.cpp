@@ -263,6 +263,30 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("upper", &sk::RateLimits::upper);
   def_caps(rate_limits);
 
+  py::class_<sk::JointSpeedLimits>(m, "JointSpeedLimits")
+      .def(py::init([](Eigen::VectorXd max_speed, sk::RangeBrake brake, double tolerance, Eigen::VectorXd lower,
+                       Eigen::VectorXd upper) {
+             return sk::JointSpeedLimits{std::move(max_speed), std::move(brake), tolerance, std::move(lower),
+                                         std::move(upper)};
+           }),
+           py::kw_only(), py::arg("max_speed"), py::arg("brake"), py::arg("tolerance") = 0.0, py::arg("lower"),
+           py::arg("upper"))
+      .def_readonly("max_speed", &sk::JointSpeedLimits::max_speed)
+      .def_readonly("brake", &sk::JointSpeedLimits::brake)
+      .def_readonly("tolerance", &sk::JointSpeedLimits::tolerance)
+      .def_readonly("lower", &sk::JointSpeedLimits::lower)
+      .def_readonly("upper", &sk::JointSpeedLimits::upper);
+
+  m.def(
+      "speed_limits_at",
+      [](const sk::JointSpeedLimits& limits, const Eigen::VectorXd& q) {
+        Eigen::VectorXd down(q.size()), up(q.size());
+        sk::speed_limits_at(limits, q, down, up);
+        return std::pair{std::move(down), std::move(up)};
+      },
+      py::arg("limits"), py::arg("q"));
+  m.def("within_share", &sk::within_share, py::arg("base"), py::arg("limits"), py::arg("share"));
+
   py::class_<sk::RateStep>(m, "RateStep")
       .def_readonly("q", &sk::RateStep::q)
       .def_readonly("dq", &sk::RateStep::dq)

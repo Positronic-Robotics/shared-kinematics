@@ -308,27 +308,27 @@ class RateLimiter {
     return rest > 0 ? rest * stop_rate(rest, dt, accel, offset) : 0.0;
   }
 
- private:
   // The most speed toward lower (0 or less) and toward upper (0 or more), rad/s, of a joint at q.
   struct RangeSpeeds {
     double down;
     double up;
   };
 
+  // The range brake of joint j at q for a step of h s; h 0 gives the speed that bounds every h. No check of j or q.
+  RangeSpeeds range_speeds(int j, double q, double h) const {
+    const RateCaps& caps = limits_.caps;
+    const double accel = caps.brake ? caps.brake->accel(j) : caps.max_accel(j);
+    const double offset = caps.brake ? caps.brake->offset(j) : 0.0;
+    return {-stop_speed(q - limits_.lower(j), h, accel, offset), stop_speed(limits_.upper(j) - q, h, accel, offset)};
+  }
+
+ private:
   // stop_speed / rest, for a rest above 0: the v of v^2 + 2 b v = 2 a rest, b = a h + offset, per rad. This root form
   // does not subtract two near-equal numbers when rest is small.
   static double stop_rate(double rest, double h, double a, double offset = 0.0) {
     if (std::isinf(a)) return 1.0 / h;  // the joint stops at once, so it may reach the end of rest in this step
     const double brake = a * h + offset;
     return 2.0 * a / (std::sqrt(brake * brake + 2.0 * a * rest) + brake);
-  }
-
-  // The range brake of joint j at q for a step of h s.
-  RangeSpeeds range_speeds(int j, double q, double h) const {
-    const RateCaps& caps = limits_.caps;
-    const double accel = caps.brake ? caps.brake->accel(j) : caps.max_accel(j);
-    const double offset = caps.brake ? caps.brake->offset(j) : 0.0;
-    return {-stop_speed(q - limits_.lower(j), h, accel, offset), stop_speed(limits_.upper(j) - q, h, accel, offset)};
   }
 
   // The goal of joint j inside range_from(q, goal_lower, goal_upper).

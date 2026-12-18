@@ -59,6 +59,25 @@ jobs:
             -isystem /usr/include/eigen3 tests/test_rate_limiter.cpp -o test_rate_limiter_fma
           ./test_rate_limiter_fma
 
+      - name: Run the joint speed limit tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            tests/test_speed_limits.cpp -o test_speed_limits
+          ./test_speed_limits
+
+      # The FR3 brake test checks the steps against the joint speed limit of libfranka 0.15.3, pinned to its commit.
+      - name: Fetch the libfranka joint speed limit header
+        run: .github/scripts/fetch-libfranka-header.sh
+
+      - name: Run the FR3 brake tests, also with fused multiply-add
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            -isystem libfranka/include tests/test_fr3_brake.cpp -o test_fr3_brake
+          ./test_fr3_brake
+          g++ -std=c++17 -O2 -march=x86-64-v3 -ffp-contract=fast -Wall -Wextra -Werror -I include -I tests \
+            -isystem /usr/include/eigen3 -isystem libfranka/include tests/test_fr3_brake.cpp -o test_fr3_brake_fma
+          ./test_fr3_brake_fma
+
       - name: Run the reach solver tests
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \

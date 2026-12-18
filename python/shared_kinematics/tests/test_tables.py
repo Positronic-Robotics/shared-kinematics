@@ -242,3 +242,53 @@ def test_the_wxai_self_pairs_stop_a_wrist_turn_of_the_gripper_into_the_forearm()
     result = sk.guard(wxai_model()).clip(WXAI_HOME, folded)
     assert result.self_bound
     assert 0.0 < result.fraction < 1.0
+
+
+def header_tool():
+    spec = importlib.util.spec_from_file_location('gen_fr3_speed_limits', REPO / 'tests' / 'gen_fr3_speed_limits.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_fr3_speed_limit_header_is_the_output_of_its_generator():
+    tool = header_tool()
+    assert tool.HEADER.read_text() == tool.header(tool.fr3_joint_speed())
+
+
+def test_the_fr3_urdf_range_lies_inside_the_curve_range_of_the_speed_table(fr3):
+    table = sk.arm_table('fr3').joint_speed.limits()
+    links = sorted((link for link in fr3.chain.links if link.joint >= 0), key=lambda link: link.joint)
+    lower, upper = np.array([link.lower for link in links]), np.array([link.upper for link in links])
+    assert len(links) == 7
+    assert (lower - table.lower).min() > 0.0035  # the least inset, 3.58 mrad on joint 6
+    assert (table.upper - upper).min() > 0.0035
+
+
+def test_only_the_fr3_table_has_a_joint_speed_limit():
+    assert [sk.arm_table(arm).joint_speed is None for arm in ('fr3', 'yam', 'wxai')] == [False, True, True]
+
+
+def test_the_speed_table_gives_the_core_the_curve_and_within_share_caps_a_rate_limits_at_its_share():
+    table = sk.arm_table('fr3').joint_speed
+    limits = table.limits()
+    assert limits.tolerance == 0.001
+    np.testing.assert_array_equal(limits.brake.accel, [6.0, 2.585, 3.5, 4.0, 17.0, 5.5, 17.0])
+    q = np.zeros(7)
+    q[0] = 2.7
+    down, up = sk.speed_limits_at(limits, q)
+    assert up[0] == np.sqrt(12.0 * (2.7501 - 2.7)) - 0.3 - 0.001
+    assert down[1] == -2.62 + 0.001
+    base = sk.RateLimits(
+        max_speed=limits.max_speed, max_accel=np.full(7, np.inf), lower=limits.lower, upper=limits.upper, max_dt=0.01
+    )
+    capped = sk.within_share(base, limits, 0.8)
+    np.testing.assert_allclose(capped.max_speed, 0.8 * (limits.max_speed - 0.001), rtol=0, atol=1e-15)
+    np.testing.assert_allclose(capped.brake.accel, 0.64 * limits.brake.accel, rtol=1e-15)
+    np.testing.assert_allclose(capped.brake.offset, 0.8 * (limits.brake.offset + 0.001), rtol=1e-15)
+    speed = sk.RateLimiter.stop_speed(2.7501 - 2.7, 0.0, capped.brake.accel[0], capped.brake.offset[0])
+    assert abs(speed - 0.8 * up[0]) <= 1e-12
+    with pytest.raises(ValueError, match='brake'):
+        sk.within_share(capped, limits, 0.8)
+    with pytest.raises(ValueError, match='share'):
+        sk.within_share(base, limits, 1.5)

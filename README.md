@@ -114,6 +114,26 @@ range, as `step` aims at it. In C++, `RateLimiter::within_stop(move, dq, dt)` gi
 that the joints can travel from the speeds `dq` before they stop: one step up to the speed cap, then a brake at the
 acceleration cap. A guard clip of that part checks the goal move as far as the next ticks can reach.
 
+### The maker's joint speed limit
+
+A maker can limit the speed of a joint near its own joint range. `JointSpeedLimits` holds such a curve: toward a side
+`d` rad away, a joint moves at most `min(max_speed, max(0, sqrt(2 accel d) - offset)) - tolerance`, with `accel` and
+`offset` in its `brake`, and `d` from the maker's own `[lower, upper]`. `speed_limits_at(limits, q)` gives the curve
+at the joints `q`. The `joint_speed` section of the `fr3` arm table holds the FR3 curve of libfranka 0.15.3
+(`rate_limiting.h`), and `ArmTable.joint_speed.limits()` gives it to the core. The other arm tables have none.
+
+`within_share(base, limits, share)` gives the `RateLimits` of `base` with each joint at or under `share` of the curve:
+the speed cap `min(max_speed, share (limits.max_speed - tolerance))` and the range brake
+`{share^2 accel, share (offset + tolerance)}`. The brake measures `d` from the range of `base`, so that range must lie
+inside the curve range. A `base` with a brake and a `share` outside `(0, 1]` are refused.
+
+`envelope_within_curve(limits, curve, share, points)` (C++ only) checks the `dt` 0 speed of a `RateLimits`, which
+bounds the speed of each `dt`, against a maker curve, for example the speed limit that a robot reports. It takes
+`points` grid points over each joint range. Both the speed and the curve rise with the distance to a side, so the
+speed at a point must fit `share` of the curve at the next point toward that side; then the bound holds between the
+points too. Where the curve is at or under 0, the speed must be 0. It refuses a curve that falls with the distance to
+a side.
+
 ### The joint stream
 
 `JointStream(limits, rest_after)` keeps the state of one stream of joint goals: the joints sent last, their speeds and
@@ -359,7 +379,7 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | Name | Signature |
 |---|---|
 | `load_arm` | `(urdf: str, arm: ArmTable, gripper: GripperTable \| None = None, attachments: Sequence[Attachment] = (), base_pose: ndarray[4, 4] \| None = None, gripper_self_pairs: bool = False) -> ArmModel` |
-| `arm_table`, `gripper_table` | `(name: str) -> ArmTable`, `(name: str) -> GripperTable`: the bundled tables, for example `fr3`, `yam`, `wxai`, `robotiq_2f85`, `linear_4310` and `wxai_v0_follower` |
+| `arm_table`, `gripper_table` | `(name: str) -> ArmTable`, `(name: str) -> GripperTable`: the bundled tables, for example `fr3`, `yam`, `wxai`, `robotiq_2f85`, `linear_4310` and `wxai_v0_follower`; `ArmTable.joint_speed` is a `JointSpeedTable` (`limits() -> JointSpeedLimits`) or `None` |
 | `guard` | `(model: ArmModel, box: Box \| None = None, params: GuardParams \| None = None) -> Guard`: with a box, the guard takes the `touch_speed` of the box |
 | `Guard.clip` | `(q_from, q_to, others: list[list[WorldCapsule]] = []) -> ClipResult` |
 | `Guard.speed_scale` | `(q, dq_step, dt: float, others: list[list[WorldCapsule]] = []) -> ScaleResult` |
@@ -376,6 +396,9 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `RateLimiter` | `(limits: RateLimits)`; `step(q, dq, goal, dt: float) -> RateStep`; `step_bounds(q, dq, dt: float) -> StepBounds`; `goal_within_range(q, goal) -> ndarray`; static `stop_speed(distance, dt, accel, offset=0.0) -> float` (each argument a number or an array; arrays give an array; `dt` 0 gives `sqrt(2 accel distance) - offset`, the most speed of any `dt`) |
 | `RateLimits` | `max_speed`, `max_accel`, `lower`, `upper`: one entry per joint (rad/s, rad/s², rad); `inf` in `max_accel` is no acceleration cap; `max_dt: float`: the control period (s); `brake: RangeBrake \| None = None` (none: the brake at `max_accel` with offset 0) |
 | `RangeBrake` | `(accel, offset)`: one entry per joint. Toward a side `d` rad away, a joint moves at most `v`, with `(v + offset)^2 = 2 accel (d - v dt)`, and 0 when `d <= offset^2 / (2 accel)`. `accel` (rad/s²) is above 0 and at most `max_accel`; `inf` needs `offset` 0. `offset` (rad/s) is 0 or more |
+| `JointSpeedLimits` | `(max_speed, brake: RangeBrake, tolerance: float = 0.0, lower, upper)`: a maker's joint speed limit near its own joint range, one entry per joint (rad/s, rad/s², rad); `accel` is half the `k` of `sqrt(k d)` |
+| `speed_limits_at` | `(limits: JointSpeedLimits, q) -> (down, up)`: the most speed toward lower (0 or less) and toward upper at `q` |
+| `within_share` | `(base: RateLimits, limits: JointSpeedLimits, share: float) -> RateLimits`: `base` capped at `share` of the curve |
 | `RateStep` | `q`, `dq`, `accel_bound: bool` (the acceleration cap cut the change of speed), `joint_limit: list[int]`, `dt: float` (the time that the step counts) |
 | `StepBounds` | `least`, `most`: the least and the most turn of each joint in one step (rad) |
 | `JointStream` | `(limits: RateLimits, rest_after: float)`; `reset(q, now: float, speeds)` (`speeds` optional, rest when absent); `step(goal, now: float) -> RateStep`; `step_bounds(now: float) -> StepBounds`; `commit(q_sent)`; `set_limits(limits: RateLimits)`; `travel_time(goal, dt: float, most: float = 600.0) -> float`; `sent`, `speeds` (copies), `started`, `limits`, `rest_after` |
@@ -467,6 +490,14 @@ static double stop_speed(double distance, double dt, double accel, double offset
 void range_from(const JointsRef& q, const JointsRef& lower, const JointsRef& upper, Ref<VectorXd> lowest,
                 Ref<VectorXd> highest);
 JointRange range_from(double q, double lower, double upper);
+
+// JointSpeedLimits: max_speed, brake, tolerance, lower, upper. EnvelopeCheck: within, worst_down, worst_up.
+void speed_limits_at(const JointSpeedLimits& limits, const JointsRef& q, Eigen::Ref<VectorXd> down,
+                     Eigen::Ref<VectorXd> up);
+RateLimits within_share(RateLimits base, const JointSpeedLimits& limits, double share);
+// curve(q, down, up) writes the maker's curve at q.
+template <class Curve>
+EnvelopeCheck envelope_within_curve(const RateLimits& limits, const Curve& curve, double share, int points);
 
 shared_kinematics::JointStream stream(RateLimits{...}, rest_after);  // reset(q, now), step(goal, now), commit(q_sent)
 StepBounds step_bounds(double now) const;  // least, most
@@ -571,7 +602,18 @@ g++ -std=c++17 -O2 -DNDEBUG -I include -I tests -isystem /usr/include/eigen3 tes
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_obstacle_check.cpp \
   -o test_obstacle_check
 ./test_obstacle_check
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_speed_limits.cpp \
+  -o test_speed_limits
+./test_speed_limits
+.github/scripts/fetch-libfranka-header.sh  # franka/rate_limiting.h of libfranka 0.15.3
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 -isystem libfranka/include \
+  tests/test_fr3_brake.cpp -o test_fr3_brake
+./test_fr3_brake
 ```
+
+`tests/fr3_speed_limits.hpp` holds the FR3 curve of the arm table for the C++ tests. After a change of the table, run
+`.venv/bin/python tests/gen_fr3_speed_limits.py` (it reads the table with the installed module); a Python test fails
+while the header differs.
 
 ### Parity
 
