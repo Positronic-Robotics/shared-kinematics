@@ -72,20 +72,17 @@ class JointSpeedTable(_Frozen):
     joints: list[JointSpeed]
 
     def limits(self) -> JointSpeedLimits:
-        def column(name: str) -> list[float]:
-            return [getattr(j, name) for j in self.joints]
-
         return JointSpeedLimits(
-            max_speed=column('max_speed'),
-            brake=RangeBrake(accel=column('accel'), offset=column('offset')),
+            max_speed=[j.max_speed for j in self.joints],
+            brake=RangeBrake(accel=[j.accel for j in self.joints], offset=[j.offset for j in self.joints]),
             tolerance=self.tolerance,
-            lower=column('lower'),
-            upper=column('upper'),
+            lower=[j.lower for j in self.joints],
+            upper=[j.upper for j in self.joints],
         )
 
 
 class ArmTable(_Frozen):
-    """The capsules of one arm: `capsules` hold the link meshes (tools/fit_capsules.py fits them)."""
+    """The capsules of one arm (tools/fit_capsules.py fits them to the link meshes), and its joint speed limit."""
 
     arm: str
     joints: list[str]

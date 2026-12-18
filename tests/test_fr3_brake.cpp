@@ -52,12 +52,6 @@ void franka_curve(const VectorXd& q, VectorXd& down, VectorXd& up) {
   }
 }
 
-std::string excess(double x) {
-  std::ostringstream out;
-  out << std::scientific << x << " rad/s";
-  return out.str();
-}
-
 VectorXd urdf(const std::array<double, 7>& values) { return Eigen::Map<const VectorXd>(values.data(), 7); }
 
 // The FR3 reference limits within 0.8 of the table: the URDF range, the table cap, and `max_accel` (+inf: no cap).
@@ -75,6 +69,12 @@ RateLimits fr3_reference(const VectorXd& max_accel) {
 std::vector<std::pair<std::string, RateLimiter>> limiters() {
   return {{"no acceleration cap", RateLimiter(fr3_reference(VectorXd::Constant(7, kInf)))},
           {"an acceleration cap", RateLimiter(fr3_reference(fr3_speed_limits().brake.accel))}};
+}
+
+std::string excess(double x) {
+  std::ostringstream out;
+  out << std::scientific << x << " rad/s";
+  return out.str();
 }
 
 // Each joint of a step from q moves toward a side at most 0.8 of the curve at both ends of the step, and stays where
@@ -114,6 +114,23 @@ void the_fr3_envelope_fits_the_libfranka_curve() {
             << out.worst_up.maxCoeff() << "\n";
 }
 
+// The steps of joint j from q toward each side, from rest and from the speed cap, at each tick length.
+void check_steps_toward_the_sides(const std::string& name, const RateLimiter& limiter, int j, const VectorXd& q) {
+  const RateLimits& limits = limiter.limits();
+  for (const double dt : {0.0005, 0.001, 0.002, 0.01}) {
+    for (const double side : {-1.0, 1.0}) {
+      VectorXd goal = q;
+      goal(j) = side > 0 ? limits.upper(j) : limits.lower(j);
+      for (const double start : {0.0, side * limits.caps.max_speed(j)}) {
+        VectorXd dq = VectorXd::Zero(7);
+        dq(j) = start;
+        check_step(q, limiter.step(q, dq, goal, dt),
+                   [&] { return name + ", dt " + std::to_string(dt) + ", q " + std::to_string(q(j)) + ","; });
+      }
+    }
+  }
+}
+
 void each_step_toward_a_side_keeps_0_8_of_the_curve_at_both_ends() {
   for (const auto& [name, limiter] : limiters()) {
     const RateLimits& limits = limiter.limits();
@@ -121,19 +138,7 @@ void each_step_toward_a_side_keeps_0_8_of_the_curve_at_both_ends() {
       for (int i = 0; i < kPoints; ++i) {
         VectorXd q = VectorXd::Zero(7).cwiseMax(limits.lower).cwiseMin(limits.upper);
         q(j) = limits.lower(j) + (limits.upper(j) - limits.lower(j)) * (static_cast<double>(i) / (kPoints - 1));
-        for (const double dt : {0.0005, 0.001, 0.002, 0.01}) {
-          for (const double side : {-1.0, 1.0}) {
-            VectorXd goal = q;
-            goal(j) = side > 0 ? limits.upper(j) : limits.lower(j);
-            for (const double start : {0.0, side * limits.caps.max_speed(j)}) {
-              VectorXd dq = VectorXd::Zero(7);
-              dq(j) = start;
-              check_step(q, limiter.step(q, dq, goal, dt), [&] {
-                return name + ", dt " + std::to_string(dt) + ", q " + std::to_string(q(j)) + ",";
-              });
-            }
-          }
-        }
+        check_steps_toward_the_sides(name, limiter, j, q);
       }
     }
   }
