@@ -1,5 +1,10 @@
+#include <cstdint>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include <pybind11/eigen.h>
 #include <pybind11/numpy.h>
@@ -43,6 +48,15 @@ struct LockedObstacleCheck {
   sk::ObstacleCheck check;
   std::mutex lock;
 };
+
+template <int Cols>
+Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Cols, Eigen::RowMajor>> map_rows(
+    const py::array_t<double, py::array::c_style | py::array::forcecast>& arr, std::string_view name) {
+  if (arr.ndim() != 2 || arr.shape(1) != Cols) {
+    throw std::invalid_argument(std::string(name) + " must have shape (N, " + std::to_string(Cols) + ")");
+  }
+  return {arr.data(), arr.shape(0), Cols};
+}
 
 }  // namespace
 
@@ -327,14 +341,13 @@ PYBIND11_MODULE(_core, m) {
       .def("set_limits", &sk::JointStream::set_limits, py::arg("limits"))
       .def("travel_time", &sk::JointStream::travel_time, py::arg("goal"), py::arg("dt"), py::arg("most") = 600.0);
 
-  using PointRows = Eigen::Matrix<double, Eigen::Dynamic, 3, Eigen::RowMajor>;
   py::class_<sk::LinkPoints>(m, "LinkPoints")
-      .def(py::init([](int link, const PointRows& points, const Eigen::VectorXd& cover, double clearance) {
+      .def(py::init([](int link, const sk::PointRows& points, const Eigen::VectorXd& cover, double clearance) {
              return sk::LinkPoints{link, points.transpose(), cover, clearance};
            }),
            py::arg("link"), py::arg("points"), py::arg("cover"), py::arg("clearance"))
       .def_readonly("link", &sk::LinkPoints::link)
-      .def_property_readonly("points", [](const sk::LinkPoints& l) { return PointRows(l.points.transpose()); })
+      .def_property_readonly("points", [](const sk::LinkPoints& l) { return sk::PointRows(l.points.transpose()); })
       .def_readonly("cover", &sk::LinkPoints::cover)
       .def_readonly("clearance", &sk::LinkPoints::clearance);
 
@@ -627,4 +640,54 @@ PYBIND11_MODULE(_core, m) {
            py::arg("others") = Others{}, py::call_guard<py::gil_scoped_release>())
       .def("step", step(sk::JointTarget{}), py::arg("target"), py::arg("q_read"), py::arg("dt"),
            py::arg("others") = Others{}, py::call_guard<py::gil_scoped_release>());
+
+  // These geometry functions release the GIL while reading zero-copy Eigen::Map views of caller-owned NumPy arrays;
+  // callers must not mutate those arrays concurrently from another thread.
+  using Array = py::array_t<double, py::array::c_style | py::array::forcecast>;
+  m.def(
+      "capsules_touching",
+      [](const Array& first, const Array& second) {
+        const auto a = map_rows<7>(first, "first");
+        const auto b = map_rows<7>(second, "second");
+        std::vector<std::uint8_t> hits;
+        {
+          const py::gil_scoped_release release;
+          hits = sk::capsules_touching(a, b);
+        }
+        py::array_t<bool> out(static_cast<py::ssize_t>(hits.size()));
+        bool* dst = out.mutable_data();
+        for (std::size_t i = 0; i < hits.size(); ++i) dst[i] = hits[i] != 0;
+        return out;
+      },
+      py::arg("first"), py::arg("second"));
+
+  m.def(
+      "capsules_overlap",
+      [](const Array& first, const Array& second) {
+        const auto a = map_rows<7>(first, "first");
+        const auto b = map_rows<7>(second, "second");
+        const py::gil_scoped_release release;
+        return sk::capsules_overlap(a, b);
+      },
+      py::arg("first"), py::arg("second"));
+
+  m.def(
+      "capsules_lie_inside",
+      [](const Array& inner, const Array& outer) {
+        const auto a = map_rows<7>(inner, "inner");
+        const auto b = map_rows<7>(outer, "outer");
+        const py::gil_scoped_release release;
+        return sk::capsules_lie_inside(a, b);
+      },
+      py::arg("inner"), py::arg("outer"));
+
+  m.def(
+      "hull_distance",
+      [](const Array& first, const Array& second) {
+        const auto a = map_rows<3>(first, "first");
+        const auto b = map_rows<3>(second, "second");
+        const py::gil_scoped_release release;
+        return sk::hull_distance(a, b);
+      },
+      py::arg("first"), py::arg("second"));
 }
