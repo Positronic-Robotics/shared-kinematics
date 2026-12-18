@@ -110,6 +110,15 @@ jobs:
             tests/test_obstacle_check.cpp -o test_obstacle_check
           ./test_obstacle_check
 
+      - name: Run the geometry tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Wmissing-braces -I include -I tests -isystem /usr/include/eigen3 \
+            tests/test_geometry.cpp -o test_geometry
+          ./test_geometry
+          g++ -std=c++17 -O2 -march=x86-64-v3 -ffp-contract=fast -Wall -Wextra -Werror -Wmissing-braces -I include \
+            -I tests -isystem /usr/include/eigen3 tests/test_geometry.cpp -o test_geometry_fma
+          ./test_geometry_fma
+
       - name: Run the rest wait tests
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
