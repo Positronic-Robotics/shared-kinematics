@@ -177,15 +177,26 @@ class RateLimiter {
     // Until the last pass, out.q holds the line brake of each joint, and out.dq the speeds.
     const double rate = line_rate(q, goal, h, out.q);
     for (int j = 0; j < n; ++j) out.dq(j) = std::isinf(rate) ? 0.0 : (aim_of(j, q(j), goal(j)) - q(j)) * rate;
-    out.accel_bound = accel_capped(dq, h, out.dq);
+    // One scale on the change of all joint speeds keeps the direction of the change. With no cut the wanted speeds
+    // stay as they are: dq + (wanted - dq) loses the low bits of a wanted speed much smaller than dq.
+    const double scale = accel_scale(dq, h, out.dq);
+    out.accel_bound = scale < 1.0;
+    if (out.accel_bound)
+      for (int j = 0; j < n; ++j) out.dq(j) = dq(j) + scale * (out.dq(j) - dq(j));
     bool braked = false;
     for (int j = 0; j < n; ++j) {
-      const double aim = aim_of(j, q(j), goal(j));
-      const bool sets_line = aim != q(j) && brakes_early(j) && out.q(j) == rate;
-      // A joint whose brake set the rate keeps its line speed, unless the acceleration cap changed that speed.
-      const bool backstop = (out.accel_bound || !sets_line) && brake_at_range(j, q(j), h, out.dq(j));
+      const bool sets_line = out.q(j) == rate;
+      bool backstop = false;
+      // The backstop: each joint brakes alone. A joint whose brake set the rate keeps its line speed, unless the
+      // acceleration cap changed that speed. This brake may pass the acceleration cap only when a joint comes too fast
+      // near its limit, for example after a goal change.
+      if (out.accel_bound || !sets_line) {
+        const RangeSpeeds range = range_speeds(j, q(j), h);
+        backstop = out.dq(j) > range.up || out.dq(j) < range.down;
+        out.dq(j) = std::clamp(out.dq(j), range.down, range.up);
+      }
       braked = braked || backstop;
-      if (aim != goal(j) || sets_line || backstop) out.joint_limit.push_back(j);
+      if (aim_of(j, q(j), goal(j)) != goal(j) || sets_line || backstop) out.joint_limit.push_back(j);
     }
     // The clamps remove rounding only, for example of a fused multiply-add: a step that no cap cuts goes along the
     // line and stops short of the aim, and no step passes the joint range.
@@ -328,11 +339,13 @@ class RateLimiter {
 
   // The speed per rad of the line from q to the aim of goal, 1/s, that keeps each speed cap, can stop on the aim, and
   // keeps the range brake of each joint that brakes earlier than at max_accel. +inf if q is the aim. `brakes` gets
-  // the rate that the brake of each such moving joint allows; a joint whose entry equals the result sets the rate.
+  // the rate that the brake of each such moving joint allows, and NaN for the other joints: a joint whose entry
+  // equals the result sets the rate.
   double line_rate(const JointsRef& q, const JointsRef& goal, double h, Eigen::Ref<Eigen::VectorXd> brakes) const {
     const RateCaps& caps = limits_.caps;
     double rate = std::numeric_limits<double>::infinity();
     for (int j = 0; j < joint_count(); ++j) {
+      brakes(j) = std::numeric_limits<double>::quiet_NaN();
       const double aim = aim_of(j, q(j), goal(j));
       const double distance = std::abs(aim - q(j));
       if (!(distance > 0)) continue;
@@ -351,28 +364,15 @@ class RateLimiter {
     return brake && (brake->offset(j) > 0 || brake->accel(j) < limits_.caps.max_accel(j));
   }
 
-  // Cuts the change from dq to the wanted `speeds` with one scale on all joints, which keeps the direction of the
-  // change. Returns true when the acceleration cap cuts.
-  bool accel_capped(const JointsRef& dq, double h, Eigen::Ref<Eigen::VectorXd> speeds) const {
+  // The scale on the change from dq to the wanted `speeds` that keeps each acceleration cap, at most 1.
+  double accel_scale(const JointsRef& dq, double h, const JointsRef& speeds) const {
     double scale = 1.0;
     for (int j = 0; j < joint_count(); ++j) {
       const double most = limits_.caps.max_accel(j) * h;
       const double change = std::abs(speeds(j) - dq(j));
       if (change > most) scale = std::min(scale, most / change);
     }
-    // The wanted speeds stay as they are: dq + (wanted - dq) loses the low bits of a wanted speed much smaller than dq.
-    if (!(scale < 1.0)) return false;
-    for (int j = 0; j < joint_count(); ++j) speeds(j) = dq(j) + scale * (speeds(j) - dq(j));
-    return true;
-  }
-
-  // Cuts the speed of joint j to its range brake, and returns true when it cuts. This brake may pass the
-  // acceleration cap only when a joint comes too fast near its limit, for example after a goal change.
-  bool brake_at_range(int j, double q, double h, double& speed) const {
-    const RangeSpeeds range = range_speeds(j, q, h);
-    if (speed <= range.up && speed >= range.down) return false;
-    speed = std::clamp(speed, range.down, range.up);
-    return true;
+    return scale;
   }
 
   void check_joints(const JointsRef& x, std::string_view what) const {

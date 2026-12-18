@@ -1029,11 +1029,6 @@ void after_an_acceleration_cut_the_backstop_brakes_a_joint_too_fast() {
   }
 }
 
-bool same_bits(const RateStep& a, const RateStep& b) {
-  return a.q == b.q && a.dq == b.dq && a.accel_bound == b.accel_bound && a.joint_limit == b.joint_limit &&
-         a.dt == b.dt;
-}
-
 // RateStep(n) holds a step of n joints, so that the first step_into takes no heap memory.
 void a_sized_rate_step_holds_n_joints() {
   const RateStep s(7);
@@ -1059,6 +1054,11 @@ void step_into_refuses_a_rate_step_that_holds_its_input() {
   check(refused([&] { limiter.step_into(q, s.dq, q, 0.01, s); }), "dq in out.dq is taken");
   check(refused([&] { limiter.step_into(q, s.q, q, 0.01, s); }), "dq in out.q is taken");
   check(refused([&] { limiter.step_into(q, rest, s.dq, 0.01, s); }), "goal in out.dq is taken");
+}
+
+bool same_bits(const RateStep& a, const RateStep& b) {
+  return a.q == b.q && a.dq == b.dq && a.accel_bound == b.accel_bound && a.joint_limit == b.joint_limit &&
+         a.dt == b.dt;
 }
 
 void the_core_gives_the_recorded_result_of_each_case() {

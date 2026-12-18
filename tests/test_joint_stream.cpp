@@ -186,8 +186,8 @@ void travel_time_goes_on_after_a_stop_on_the_way_back() {
         "travel_time " + std::to_string(planned) + " s is not the run of " + std::to_string(steps - 1) + " steps");
 }
 
-// The loop of JointStream::travel_time before it moved to RateLimiter::travel_time.
-double old_travel_time(const RateLimiter& limiter, VectorXd q, VectorXd dq, const VectorXd& goal, double dt) {
+// A reference loop: steps toward goal until a step, and a step from rest, keep the joints.
+double reference_travel_time(const RateLimiter& limiter, VectorXd q, VectorXd dq, const VectorXd& goal, double dt) {
   const VectorXd rest = VectorXd::Zero(q.size());
   for (double t = 0.0; t <= 600.0; t += dt) {
     if (dt > kRestAfter) dq = rest;
@@ -199,9 +199,9 @@ double old_travel_time(const RateLimiter& limiter, VectorXd q, VectorXd dq, cons
   return std::numeric_limits<double>::infinity();
 }
 
-// RateLimiter::travel_time, which the stream calls, gives the time of the old stream loop: from a moving state, with
-// a dt on each side of rest_after, with a brake and with none, to a goal in range and to a goal in the goal band.
-void the_limiter_travel_time_is_the_old_stream_travel_time() {
+// RateLimiter::travel_time and JointStream::travel_time give the time of the reference loop: from a moving state,
+// with a dt on each side of rest_after, with a brake and with none, to a goal in range and to a goal in the goal band.
+void travel_time_is_the_time_of_the_reference_loop() {
   RateLimits braked = yam_like();
   braked.caps.brake = shared_kinematics::RangeBrake{VectorXd::Constant(6, 6.0), VectorXd::Constant(6, 0.3)};
   VectorXd in_band = kGoal;
@@ -214,11 +214,12 @@ void the_limiter_travel_time_is_the_old_stream_travel_time() {
       for (int i = 1; i <= 15; ++i) stream.step(goal, i * kTick);
       check(stream.speeds().cwiseAbs().maxCoeff() > 0.5, "the stream does not move");
       for (const double dt : {kTick, 0.03, 0.05}) {
-        const double old = old_travel_time(limiter, stream.sent(), stream.speeds(), goal, dt);
+        const double reference = reference_travel_time(limiter, stream.sent(), stream.speeds(), goal, dt);
         const std::string at = " at dt " + std::to_string(dt);
-        check(std::isfinite(old) && stream.travel_time(goal, dt) == old, "the stream travel_time changes" + at);
-        check(limiter.travel_time(stream.sent(), stream.speeds(), goal, dt, 600.0, dt > kRestAfter) == old,
-              "the limiter travel_time is not the old stream travel_time" + at);
+        check(std::isfinite(reference) && stream.travel_time(goal, dt) == reference,
+              "the stream travel_time is not the reference loop" + at);
+        check(limiter.travel_time(stream.sent(), stream.speeds(), goal, dt, 600.0, dt > kRestAfter) == reference,
+              "the limiter travel_time is not the reference loop" + at);
       }
       const double from_rest = limiter.travel_time(stream.sent(), stream.speeds(), goal, 0.05, 600.0, true);
       check(limiter.travel_time(stream.sent(), stream.speeds(), goal, 0.05, 600.0, false) != from_rest,
@@ -318,7 +319,7 @@ int main() {
        with_no_acceleration_cap_travel_time_is_the_run_at_the_speed_cap},
       {"travel_time_counts_the_time_between_steps", travel_time_counts_the_time_between_steps},
       {"travel_time_goes_on_after_a_stop_on_the_way_back", travel_time_goes_on_after_a_stop_on_the_way_back},
-      {"the_limiter_travel_time_is_the_old_stream_travel_time", the_limiter_travel_time_is_the_old_stream_travel_time},
+      {"travel_time_is_the_time_of_the_reference_loop", travel_time_is_the_time_of_the_reference_loop},
       {"set_limits_keeps_the_state_and_steps_with_the_new_limits",
        set_limits_keeps_the_state_and_steps_with_the_new_limits},
       {"step_bounds_hold_each_step_after_a_tick_or_a_hold", step_bounds_hold_each_step_after_a_tick_or_a_hold},
