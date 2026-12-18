@@ -1,5 +1,5 @@
-"""Arm models, the box, clearance and obstacle checks, the rate limiter, the reach solver and the tracker that drivers
-share."""
+"""Arm models, the box, clearance and obstacle checks, the rate limiter, the reach solver, the tracker and the wait for
+rest that drivers share."""
 
 from ._core import (
     ArmModel,
@@ -35,6 +35,8 @@ from ._core import (
     ReachParams,
     ReachResult,
     ReachSolver,
+    RestRule,
+    RestWait,
     Role,
     ScaleResult,
     SelfCollision,
@@ -48,6 +50,7 @@ from ._core import (
     TrackStep,
     WorldCapsule,
     speed_limits_at,
+    wait_for_rest,
     within_share,
 )
 from .arm import load_arm
@@ -94,6 +97,8 @@ __all__ = [
     'ReachParams',
     'ReachResult',
     'ReachSolver',
+    'RestRule',
+    'RestWait',
     'Role',
     'ScaleResult',
     'SelfCollision',
@@ -114,5 +119,6 @@ __all__ = [
     'guard',
     'load_arm',
     'speed_limits_at',
+    'wait_for_rest',
     'within_share',
 ]

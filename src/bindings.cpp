@@ -1,7 +1,9 @@
+#include <functional>
 #include <mutex>
 #include <optional>
 
 #include <pybind11/eigen.h>
+#include <pybind11/functional.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -49,7 +51,7 @@ struct LockedObstacleCheck {
 PYBIND11_MODULE(_core, m) {
   m.doc() =
       "The C++ core of shared_kinematics: the arm model, clip, speed_scale, distances, the rate limiter and the "
-      "reach solver, the tracker and the obstacle check.";
+      "reach solver, the tracker, the obstacle check and the wait for rest.";
 
   py::class_<sk::Link>(m, "Link")
       .def(py::init([](std::string name, int parent, const Eigen::Matrix4d& origin, int joint,
@@ -286,6 +288,33 @@ PYBIND11_MODULE(_core, m) {
       },
       py::arg("limits"), py::arg("q"));
   m.def("within_share", &sk::within_share, py::arg("base"), py::arg("limits"), py::arg("share"));
+
+  py::class_<sk::RestRule>(m, "RestRule")
+      .def(py::init([](double max_speed, int readings, double period, double timeout) {
+             sk::RestRule rule{max_speed, readings, period, timeout};
+             rule.check();
+             return rule;
+           }),
+           py::kw_only(), py::arg("max_speed"), py::arg("readings"), py::arg("period"), py::arg("timeout"))
+      .def_readonly("max_speed", &sk::RestRule::max_speed)
+      .def_readonly("readings", &sk::RestRule::readings)
+      .def_readonly("period", &sk::RestRule::period)
+      .def_readonly("timeout", &sk::RestRule::timeout);
+
+  py::class_<sk::RestWait>(m, "RestWait")
+      .def_readonly("at_rest", &sk::RestWait::at_rest)
+      .def_readonly("readings", &sk::RestWait::readings)
+      .def_readonly("slow", &sk::RestWait::slow)
+      .def_readonly("longest_run", &sk::RestWait::longest_run)
+      .def_readonly("last", &sk::RestWait::last)
+      .def_readonly("lowest", &sk::RestWait::lowest)
+      .def_readonly("highest", &sk::RestWait::highest);
+
+  m.def(
+      "wait_for_rest",
+      [](const sk::RestRule& rule, const std::function<Eigen::VectorXd()>& read, const std::function<double()>& now,
+         const std::function<void(double)>& sleep) { return sk::wait_for_rest(rule, read, now, sleep); },
+      py::arg("rule"), py::kw_only(), py::arg("read"), py::arg("now"), py::arg("sleep"));
 
   py::class_<sk::RateStep>(m, "RateStep")
       .def_readonly("q", &sk::RateStep::q)

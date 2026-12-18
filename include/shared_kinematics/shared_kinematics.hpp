@@ -10,5 +10,6 @@
 #include "obstacle_check.hpp"
 #include "rate_limiter.hpp"
 #include "reach.hpp"
+#include "rest.hpp"
 #include "speed_limits.hpp"
 #include "tracker.hpp"
