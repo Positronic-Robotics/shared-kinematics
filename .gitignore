@@ -8,3 +8,4 @@ __pycache__/
 *.o
 .pytest_cache/
 .ruff_cache/
+libfranka/

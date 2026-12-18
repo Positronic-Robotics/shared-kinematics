@@ -6,8 +6,11 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
+from ._core import JointSpeedLimits, RangeBrake
+
 Vec3 = tuple[FiniteFloat, FiniteFloat, FiniteFloat]
 Length = Annotated[FiniteFloat, Field(ge=0.0)]
+Positive = Annotated[FiniteFloat, Field(gt=0.0)]
 
 
 class _Frozen(BaseModel):
@@ -51,6 +54,36 @@ class SelfCollisionTable(_Frozen):
     parallel_test: Literal['angle', 'franka32'] = 'angle'  # how the pairs of this table test parallel axes
 
 
+class JointSpeed(_Frozen):
+    """The maker's speed limit of one joint near its own range [lower, upper]; `accel` is half the k of sqrt(k d)."""
+
+    max_speed: Positive
+    accel: Positive
+    offset: Length
+    lower: FiniteFloat
+    upper: FiniteFloat
+
+
+class JointSpeedTable(_Frozen):
+    """The maker's joint speed limit near the joint range, as `source` gives it; `limits()` gives it to the core."""
+
+    source: str
+    tolerance: Length
+    joints: list[JointSpeed]
+
+    def limits(self) -> JointSpeedLimits:
+        def column(name: str) -> list[float]:
+            return [getattr(j, name) for j in self.joints]
+
+        return JointSpeedLimits(
+            max_speed=column('max_speed'),
+            brake=RangeBrake(accel=column('accel'), offset=column('offset')),
+            tolerance=self.tolerance,
+            lower=column('lower'),
+            upper=column('upper'),
+        )
+
+
 class ArmTable(_Frozen):
     """The capsules of one arm: `capsules` hold the link meshes (tools/fit_capsules.py fits them)."""
 
@@ -59,6 +92,7 @@ class ArmTable(_Frozen):
     flange: str
     capsules: list[LinkCapsule]
     self_collision: SelfCollisionTable
+    joint_speed: JointSpeedTable | None = None  # the maker's joint speed limit, if the maker gives one
 
 
 class GripperTable(_Frozen):

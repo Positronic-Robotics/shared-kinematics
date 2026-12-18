@@ -13,6 +13,7 @@ from ._core import (
     GuardParams,
     GuardUse,
     Hold,
+    JointSpeedLimits,
     JointStream,
     JointTarget,
     Link,
@@ -46,10 +47,12 @@ from ._core import (
     TrackParams,
     TrackStep,
     WorldCapsule,
+    speed_limits_at,
+    within_share,
 )
 from .arm import load_arm
 from .box import Box, Side, deepest_per_side, guard
-from .tables import ArmTable, Attachment, GripperTable, arm_table, gripper_table
+from .tables import ArmTable, Attachment, GripperTable, JointSpeedTable, arm_table, gripper_table
 from .urdf import chain_from_urdf
 
 __all__ = [
@@ -68,6 +71,8 @@ __all__ = [
     'GuardUse',
     'GuardedStream',
     'Hold',
+    'JointSpeedLimits',
+    'JointSpeedTable',
     'JointStream',
     'JointTarget',
     'Link',
@@ -108,4 +113,6 @@ __all__ = [
     'gripper_table',
     'guard',
     'load_arm',
+    'speed_limits_at',
+    'within_share',
 ]

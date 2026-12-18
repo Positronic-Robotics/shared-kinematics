@@ -124,6 +124,16 @@ def _models(fr3):
                 sk.RateLimits(max_speed=ONES, max_accel=ONES, lower=-ONES, upper=ONES, max_dt=0.01, brake=b)
             ),
         ),
+        'JointSpeedLimits': (
+            {
+                'max_speed': ONES,
+                'brake': sk.RangeBrake(accel=ONES, offset=ONES),
+                'tolerance': 0.001,
+                'lower': -2 * ONES,
+                'upper': 2 * ONES,
+            },
+            lambda s: sk.within_share(limits, s, 0.8),
+        ),
         'RateLimiter': ({'limits': limits}, lambda r: r),
         'JointStream': ({'limits': limits, 'rest_after': 0.04}, lambda s: s),
         'GuardedStream': ({'stream': sk.JointStream(arm_limits, 0.04), 'guard': sk.Guard(fr3)}, lambda g: g),
@@ -212,6 +222,8 @@ VALID = {
     'LinkCapsule': {'name': 'c', 'link': 'l', 'a': (0.0, 0.0, 0.0), 'b': (0.0, 0.0, 0.1), 'radius': 0.02},
     'SelfCapsule': {'link': 'l', 'a': (0.0, 0.0, 0.0), 'b': (0.0, 0.0, 0.1), 'radius': 0.02},
     'SelfCollisionTable': {'source': 's', 'clearance': 0.05},
+    'JointSpeed': {'max_speed': 2.62, 'accel': 6.0, 'offset': 0.3, 'lower': -2.75, 'upper': 2.75},
+    'JointSpeedTable': {'source': 's', 'tolerance': 0.001, 'joints': []},
     'Attachment': {
         'name': 'c',
         'mount_type': 'm',
