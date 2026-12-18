@@ -449,18 +449,28 @@ shared_kinematics::RateLimiter limiter(RateLimits{RateCaps{max_speed, max_accel,
 RateStep step(const VectorXd& q, const VectorXd& dq, const VectorXd& goal, double dt) const;
 StepBounds step_bounds(const VectorXd& q, const VectorXd& dq, double dt) const;  // least, most
 VectorXd goal_within_range(const VectorXd& q, const VectorXd& goal) const;  // the goal in range_from(q, goal range)
+// step and goal_within_range into caller storage, for a control loop: after the first call with this joint count,
+// no heap memory. RateStep(n) holds n joints, so that also the first call takes none. `out` must not share memory
+// with q, dq or goal; step_into refuses a RateStep that does.
+void step_into(const JointsRef& q, const JointsRef& dq, const JointsRef& goal, double dt, RateStep& out) const;
+void goal_within_range_into(const JointsRef& q, const JointsRef& goal, Ref<VectorXd> out) const;
+// The time until steps of dt s from q at dq toward goal rest; with rest_each_step, each step starts from rest.
+double travel_time(const JointsRef& q, const JointsRef& dq, const JointsRef& goal, double dt, double most,
+                   bool rest_each_step) const;
 const VectorXd& goal_lower() const;  // the goal range: [lower + band, upper - band], band 0 with no brake
 const VectorXd& goal_upper() const;
 VectorXd within_stop(const VectorXd& move, const VectorXd& dq, double dt) const;
 static double stop_speed(double distance, double dt, double accel, double offset = 0.0);  // rad/s
 // The joint range from q, [min(lower, q), max(upper, q)], into caller storage of the length of q: the one rule of
-// goal_within_range and of the joint range of Guard::clip and Guard::range_part.
+// goal_within_range and of the joint range of Guard::clip and Guard::range_part. The form of one joint gives a
+// JointRange{lowest, highest}.
 void range_from(const JointsRef& q, const JointsRef& lower, const JointsRef& upper, Ref<VectorXd> lowest,
                 Ref<VectorXd> highest);
+JointRange range_from(double q, double lower, double upper);
 
 shared_kinematics::JointStream stream(RateLimits{...}, rest_after);  // reset(q, now), step(goal, now), commit(q_sent)
 StepBounds step_bounds(double now) const;  // least, most
-double travel_time(const VectorXd& goal, double dt, double most = 600.0) const;
+double travel_time(const VectorXd& goal, double dt, double most = 600.0) const;  // RateLimiter::travel_time
 void set_limits(RateLimits limits);  // the same joint count; the state stays
 
 shared_kinematics::GuardedStream guarded(JointStream{...}, guard, StreamObstacles{check, approach_rate});

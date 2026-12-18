@@ -1,11 +1,12 @@
 // Times Tracker::step on the FR3 of tests/fr3_fixture.hpp, with seven joints and with six, in the box of the fixture
-// with the desk below the arm base.
+// with the desk below the arm base. Times RateLimiter::step and step_into at 1 kHz on the FR3 joint range.
 
 #include <algorithm>
 #include <chrono>
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -20,15 +21,19 @@ using Eigen::VectorXd;
 using shared_kinematics::Guard;
 using shared_kinematics::JointTarget;
 using shared_kinematics::PoseTarget;
+using shared_kinematics::RangeBrake;
+using shared_kinematics::RateLimiter;
+using shared_kinematics::RateLimits;
+using shared_kinematics::RateStep;
 using shared_kinematics::Tracker;
 using shared_kinematics::TrackParams;
 
 constexpr double kDt = 0.01;
 
-void report(const std::string& what, std::vector<double> us) {
+void report(const std::string& what, std::vector<double> us, int digits = 1) {
   std::sort(us.begin(), us.end());
   const auto at = [&](double p) { return us[static_cast<std::size_t>(p * (us.size() - 1))]; };
-  std::cout << std::left << std::setw(56) << what << std::right << std::fixed << std::setprecision(1) << " median "
+  std::cout << std::left << std::setw(56) << what << std::right << std::fixed << std::setprecision(digits) << " median "
             << std::setw(8) << at(0.5) << " us, p99 " << std::setw(8) << at(0.99) << " us, max " << std::setw(8)
             << us.back() << " us (" << us.size() << " ticks)\n";
 }
@@ -91,10 +96,48 @@ void time_tracker(const std::string& arm, const shared_kinematics::ArmModel& mod
          }));
 }
 
+// A reference of a torque loop: steps of 1 ms with a range brake and no acceleration cap, toward goals that change
+// each 0.5 s between the two sides of the joint range, past the goal band.
+void time_rate_limiter() {
+  const shared_kinematics::ArmModel model = fr3::model();
+  RateLimits limits;
+  limits.caps.max_speed = VectorXd::Constant(7, 1.0);
+  limits.caps.max_accel = VectorXd::Constant(7, std::numeric_limits<double>::infinity());
+  limits.caps.max_dt = 0.01;
+  limits.caps.brake = RangeBrake{VectorXd::Constant(7, 2.0), VectorXd::Constant(7, 0.2)};
+  limits.lower = model.chain.lower_limits();
+  limits.upper = model.chain.upper_limits();
+  const RateLimiter limiter(limits);
+  const VectorXd rest = VectorXd::Zero(7);
+  const std::vector<VectorXd> goals = {limits.lower, limits.upper};
+  const auto run = [&](const std::function<void(const VectorXd&, const VectorXd&, VectorXd&)>& tick) {
+    VectorXd q = fr3::low();
+    std::vector<double> us;
+    for (int i = 0; i < 20000; ++i) {
+      const auto t0 = std::chrono::steady_clock::now();
+      tick(q, goals[(i / 500) % 2], q);
+      us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
+    }
+    return us;
+  };
+  report("7 joints, RateLimiter::step at 1 kHz", run([&](const VectorXd& q, const VectorXd& goal, VectorXd& next) {
+           next = limiter.step(q, rest, goal, 0.001).q;
+         }),
+         3);
+  RateStep step(7);
+  report("7 joints, RateLimiter::step_into at 1 kHz",
+         run([&](const VectorXd& q, const VectorXd& goal, VectorXd& next) {
+           limiter.step_into(q, rest, goal, 0.001, step);
+           next = step.q;
+         }),
+         3);
+}
+
 }  // namespace
 
 int main() {
   time_tracker("6 joints", fr3::six_joint_model(), fr3::six_of(fr3::low()));
   time_tracker("7 joints", fr3::model(), fr3::low());
+  time_rate_limiter();
   return 0;
 }

@@ -43,6 +43,9 @@ jobs:
             tests/test_rate_limiter.cpp -o test_rate_limiter
           ./test_rate_limiter
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            tests/test_rate_limiter_heap.cpp -o test_rate_limiter_heap
+          ./test_rate_limiter_heap
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
             tests/test_joint_stream.cpp -o test_joint_stream
           ./test_joint_stream
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
