@@ -65,9 +65,10 @@ A driver maps an absent or disabled rig-config entry to `box=None` at start-up. 
 `dq` toward `goal`. `dq` is the `dq` of the last step, or 0 when the arm stood still since then, for example after a
 stall. The limiter keeps no state. Each joint has a speed cap `max_speed` and an acceleration cap `max_accel`.
 
-- **Goal:** each joint of the goal goes inside the joint range `[lower, upper]`. A joint past its range keeps its
-  place on that side, so it can move back in, and cannot move further out. `joint_limit` names each joint that this
-  changes.
+- **Goal:** each joint of the goal goes inside the goal range `[goal_lower, goal_upper]`: the joint range
+  `[lower, upper]` with no brake, and less the goal band with a brake (see "Joint range"). A joint past the goal range
+  keeps its place on that side, so it can move back in, and cannot move further out. `joint_limit` names each joint
+  that this changes.
 - **Line:** the wanted speed is along the straight joint line to that goal. It is as high as the speed caps allow,
   and low enough that each joint can stop on the goal at its acceleration cap. One scale on the change of all joint
   speeds then keeps each acceleration cap. So from rest, every step stays on the line, and the joints stop on the
@@ -77,9 +78,22 @@ stall. The limiter keeps no state. Each joint has a speed cap `max_speed` and an
   pass the goal. Near the goal, each step covers most of the rest, and the joints rest on the goal, bit for bit, a
   few steps later. `RateLimiter.stop_speed(distance, dt, accel)` gives this speed. It is 0 for a distance that is not
   above 0, and `inf` for an infinite distance.
-- **Joint range:** each joint brakes so that it can stop inside its range. This brake comes after the acceleration
-  cap. It passes the cap only when the input speed is too high to stop in the range, for example after a goal change
-  near a limit. `joint_limit` names each joint that the brake slows.
+- **Joint range:** each joint brakes toward each side of its range. With no `brake`, the brake is the stop at
+  `max_accel`, so the joint can stop inside its range. A `RangeBrake` gives each joint a brake `accel` and an
+  `offset`: toward a side `d` away, the joint moves at most `v`, with `(v + offset)^2 = 2 accel (d - v dt)`. `v` is 0
+  in the rest band `d <= offset^2 / (2 accel)`. A brake at `max_accel` with offset 0 steps as no brake, bit for bit.
+  - **Line:** a brake with an offset above 0 or an `accel` below `max_accel` can bind before the stop at
+    `max_accel`. Then the wanted speed of the line also keeps that brake for each joint that moves toward a side. So
+    the step stays on its line, and a joint near its limit slows the whole move. `joint_limit` names each joint whose
+    brake sets the speed of the line.
+  - **Backstop:** after the acceleration cap, each joint brakes alone. This brake passes the acceleration cap only
+    when the input speed is too high, for example after a goal change near a limit. It skips a joint only when the
+    acceleration cap did not cut the step and the brake of that joint set the speed of the line: then a rounding
+    excess of one unit does not take the step off its line. `joint_limit` names each joint that this brake slows.
+  - **Goal band:** with a brake, the goal range is `[lower + band, upper - band]`, with
+    `band = offset^2 / (2 accel) + offset max_dt`. At the edge of the goal range the brake speed is above 0, so a step
+    lands on a goal there in a finite count of steps and rests on it, bit for bit. A joint in the band does not move
+    toward its side. A band that leaves no goal range is refused.
 - **Late tick:** a step counts `min(dt, max_dt)` s, with `max_dt` the control period. A late tick does not catch up.
 - **No time:** a step of `dt` 0 is a hold. `step` gives `q` at the speeds `dq` with `dt` 0, and `step_bounds` gives
   0 for each joint.
@@ -96,7 +110,7 @@ lies inside them. A turn inside them keeps the caps of that joint, so a check th
 `ObstacleCheck.clear_step` does, can take them as its step range.
 
 Two C++ calls serve a check of the goal move. `RateLimiter::goal_within_range(q, goal)` gives the goal inside the
-joint range, as `step` aims at it. `RateLimiter::within_stop(move, dq, dt)` gives the part of a move, along its line,
+goal range, as `step` aims at it. `RateLimiter::within_stop(move, dq, dt)` gives the part of a move, along its line,
 that the joints can travel from the speeds `dq` before they stop: one step up to the speed cap, then a brake at the
 acceleration cap. A guard clip of that part checks the goal move as far as the next ticks can reach.
 
@@ -162,7 +176,7 @@ again on a step that the guard cut, with its range pinned to that step: the chec
 toward rest. A shorter step keeps the guard cut and the line too.
 
 `goal` is the goal that the stream steps toward: with `GuardUse::kEnforce`, the clip of a cut goal. `goal_cut` says
-that the guard or the joint range moves the goal, so the stream does not rest on it. `obstacle_cut` says that the
+that the guard or the goal range moves the goal, so the stream does not rest on it. `obstacle_cut` says that the
 obstacle check moved the step, and `step_cut` that the guard cut it. `step_clip` is the guard clip of the step, and
 `step_scale` the lower `speed_scale` of the step, at the joints sent or at the joints read: their sides and bodies
 name what cuts or slows the step. With `GuardUse::kReport`, the tick
@@ -171,7 +185,7 @@ it aims. The caps and the range brake still hold.
 
 A stream with no guard (`guard` is `None`, `std::nullopt` in C++) runs only the stream and the obstacle stage, for an
 arm that has no box. `goal_clip` and `step_clip` then keep the whole move, `step_scale` is 1 and `step_cut` is false.
-`goal_cut` still says that the joint range moves the goal. Such a tick refuses `others`, because only a guard checks
+`goal_cut` still says that the goal range moves the goal. Such a tick refuses `others`, because only a guard checks
 the other arms. The guard argument has no default, so a stream runs with no guard only where the caller says so.
 
 ### ReachSolver
@@ -212,8 +226,8 @@ does not change the posture of the arm. Nothing calls it yet.
 
 - **Target:** a `PoseTarget` (a tool pose in the arm base frame) or a `JointTarget`. For a pose, the reach solver
   finds the goal from the joints sent last, with `TrackParams.reach` (8 steps, `rotation_weight` 0.1, `window` 0.5).
-  For joints, the goal is the target inside the joint range, and at most `window` from the joints sent, on the line to
-  the target. A joint target past the joint range is a miss, as a pose out of reach is.
+  For joints, the goal is the target inside the goal range of the limiter, and at most `window` from the joints sent,
+  on the line to the target. A joint target past the goal range is a miss, as a pose out of reach is.
 - **Miss:** `miss_m` and `miss_rad` are the distance and the angle of the tool at the goal from the target, before the
   guard. `reach` holds when `sqrt(miss_m^2 + (rotation_weight * miss_rad)^2)` is above `reach_tolerance`.
 - **On a miss:** `on_miss` sets what the goal does while the target is out of reach. With `OnMiss::kHold` (the
@@ -222,7 +236,7 @@ does not change the posture of the arm. Nothing calls it yet.
   probe solve misses it too. The probe has no window, no damping and no push from a floor, so a far target, or a
   target that only the push of a side misses, is in reach. It starts from the joints sent and from where it stopped
   in the last tick, and keeps the nearer result, so it finds a far target in reach in a few ticks. A joint target is
-  out of reach when it is past the joint range. The miss of a held tick is that of the held goal.
+  out of reach when it is past the goal range. The miss of a held tick is that of the held goal.
 - **Slide:** each check of the guard (a side, a self pair, another body) less than `slide_band` above its floor at the
   joints sent or read adds a row `gradient . move >= -(distance above the floor)`. The move to the goal is the move
   nearest to the wanted move that keeps these rows. So an arm at a side slides along it, and does not stop at the
@@ -432,6 +446,8 @@ shared_kinematics::RateLimiter limiter(RateLimits{RateCaps{max_speed, max_accel,
 RateStep step(const VectorXd& q, const VectorXd& dq, const VectorXd& goal, double dt) const;
 StepBounds step_bounds(const VectorXd& q, const VectorXd& dq, double dt) const;  // least, most
 VectorXd goal_within_range(const VectorXd& q, const VectorXd& goal) const;
+const VectorXd& goal_lower() const;  // the goal range: [lower + band, upper - band], band 0 with no brake
+const VectorXd& goal_upper() const;
 VectorXd within_stop(const VectorXd& move, const VectorXd& dq, double dt) const;
 static double stop_speed(double distance, double dt, double accel, double offset = 0.0);  // rad/s
 

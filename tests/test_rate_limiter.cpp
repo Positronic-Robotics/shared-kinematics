@@ -797,6 +797,185 @@ void the_step_bounds_brake_at_the_stop_speed_of_the_range_brake() {
         "the range brake of joint 3 is not its stop speed with the offset");
 }
 
+// FR3-like caps: no acceleration cap, and a range brake at 6 rad/s^2 with an offset of 0.3 rad/s.
+RateLimits braked_line() { return with_brake(no_accel(), 6.0, 0.3); }
+
+// The goal band of a brake at 6 rad/s^2 with an offset of 0.3 rad/s and a max_dt of 0.01 s: 0.0105 rad. Its rest band
+// is 0.0075 rad.
+constexpr double kBand = 0.3 * 0.3 / 12.0 + 0.3 * 0.01;
+
+// The most distance, rad, of the joints `out` from the line from q to aim.
+double off_line(const VectorXd& q, const VectorXd& aim, const VectorXd& out) {
+  const VectorXd line = aim - q;
+  const VectorXd step = out - q;
+  if (line.squaredNorm() == 0) return step.cwiseAbs().maxCoeff();
+  return (step - (step.dot(line) / line.squaredNorm()) * line).cwiseAbs().maxCoeff();
+}
+
+void the_goal_range_is_the_joint_range_less_the_goal_band() {
+  const RateLimits yam = yam_like();
+  for (const RateLimits& limits : {yam, with_brake(yam, 6.0, 0.0), with_brake(no_accel(), kInf, 0.0)}) {
+    const RateLimiter limiter(limits);
+    check(limiter.goal_lower() == yam.lower && limiter.goal_upper() == yam.upper,
+          "with no brake, or a brake with offset 0, the goal range is not the joint range");
+  }
+  const RateLimiter braked(with_brake(yam, 6.0, 0.3));
+  const VectorXd band = VectorXd::Constant(6, kBand);
+  check((braked.goal_lower() - (yam.lower + band)).cwiseAbs().maxCoeff() <= 1e-15 &&
+            (braked.goal_upper() - (yam.upper - band)).cwiseAbs().maxCoeff() <= 1e-15,
+        "the goal range is not the joint range less offset^2 / (2 accel) + offset max_dt");
+  const RateLimiter open(with_brake(mixed(), 2.0, 0.1));
+  check(open.goal_lower()(0) == -kInf && open.goal_upper()(3) == kInf, "a side with no limit gets a limit");
+  VectorXd q = VectorXd::Constant(6, 0.5);
+  q(4) = yam.upper(4) - 0.5 * kBand;  // in the band
+  const VectorXd goal = (VectorXd(6) << 9.0, -9.0, 0.6, 1.6, 9.0, 0.5).finished();
+  const VectorXd inside = braked.goal_within_range(q, goal);
+  check(inside(0) == braked.goal_upper()(0) && inside(1) == braked.goal_lower()(1) && inside(2) == 0.6,
+        "goal_within_range does not clamp the goal into the goal range");
+  check(inside(3) == braked.goal_upper()(3) && inside(4) == q(4), "a goal in the band does not go to its edge");
+  RateLimits narrow = with_brake(yam, 6.0, 0.3);
+  narrow.lower(3) = narrow.upper(3) - 0.022;
+  RateLimiter{narrow};
+  narrow.lower(3) = narrow.upper(3) - 0.02;
+  std::string message;
+  try {
+    RateLimiter{narrow};
+  } catch (const std::invalid_argument& e) {
+    message = e.what();
+  }
+  check(message == "RateLimits of joint 3 have a brake band that leaves no goal range",
+        "a joint range narrower than two goal bands is taken");
+}
+
+// Runs from rest toward goals near the sides: each step keeps the brake, a step that the acceleration cap does not
+// cut stays on its line, and each run rests on the goal inside the goal range.
+void with_a_brake_each_step_keeps_it_and_a_step_with_no_acceleration_cut_stays_on_its_line() {
+  std::mt19937_64 rng(41);
+  std::uniform_real_distribution<double> unit(0.0, 1.0);
+  int line_braked = 0;
+  for (const RateLimits& limits : {braked_line(), with_brake(yam_like(), 6.0, 0.3)}) {
+    const RateLimiter limiter(limits);
+    const double h = limits.caps.max_dt;
+    for (int i = 0; i < 100; ++i) {
+      VectorXd q(6), goal(6);
+      for (int j = 0; j < 6; ++j) {
+        const double span = limits.upper(j) - limits.lower(j);
+        q(j) = limits.lower(j) + span * (0.2 + 0.6 * unit(rng));
+        // Within 0.03 rad of a side: some goals in the band, some past the side.
+        const double side = 0.03 - 0.04 * unit(rng);
+        goal(j) = unit(rng) < 0.5 ? limits.lower(j) + side : limits.upper(j) - side;
+      }
+      const VectorXd aim = limiter.goal_within_range(q, goal);
+      VectorXd at = q, dq = VectorXd::Zero(6);
+      for (int k = 0; k < 3000 && !(k > 0 && dq.isZero()); ++k) {
+        const RateStep s = limiter.step(at, dq, goal, h);
+        const auto [down, up] = range_brake(limiter, at, h);
+        const std::string where = "run " + std::to_string(i) + " step " + std::to_string(k);
+        check(((s.dq - up).array() <= 1e-12 + 1e-14 / h).all() && ((down - s.dq).array() <= 1e-12 + 1e-14 / h).all(),
+              where + " passes the brake");
+        if (!s.accel_bound) check(off_line(at, aim, s.q) <= 1e-12, where + " leaves its line");
+        // Toward the aim no goal moves, so a joint that the step names is a joint that brakes.
+        line_braked += !s.accel_bound && !limiter.step(at, dq, aim, h).joint_limit.empty();
+        at = s.q;
+        dq = s.dq;
+      }
+      check(dq.isZero() && at == aim, "run " + std::to_string(i) + " does not rest on its goal");
+    }
+  }
+  check(line_braked > 1000, "the brake slows the line in only " + std::to_string(line_braked) + " steps");
+}
+
+// The goal of a joint in the goal band is at most as deep as the joint, so the joint does not move toward its side.
+void a_joint_in_the_goal_band_keeps_its_place_and_rests() {
+  for (const RateLimits& limits : {braked_line(), with_brake(yam_like(), 6.0, 0.3)}) {
+    const RateLimiter limiter(limits);
+    // In the band outside the rest band, in the rest band, and past the range.
+    for (const double depth : {0.9 * kBand, 0.2 * kBand, -0.01}) {
+      VectorXd q = VectorXd::Constant(6, 0.5);
+      q(3) = limits.upper(3) - depth;
+      VectorXd goal = q;
+      goal(3) = limits.upper(3) + 0.1;
+      const RateStep s = limiter.step(q, VectorXd::Zero(6), goal, 0.01);
+      const std::string at = " at depth " + std::to_string(depth);
+      check(s.q == q && s.dq.isZero() && s.joint_limit == std::vector<int>{3}, "a joint in the band moves" + at);
+      goal(3) = q(3) - 0.1;
+      check(limiter.step(q, VectorXd::Zero(6), goal, 0.01).q(3) < q(3), "a joint in the band does not move out" + at);
+    }
+  }
+}
+
+// Joint 3 is 0.05 rad from its upper limit, and its brake allows 0.44 rad/s: the whole line slows to that speed.
+void joint_limit_names_a_joint_whose_brake_slows_the_line() {
+  const RateLimiter limiter(braked_line());
+  VectorXd q = VectorXd::Constant(6, 0.5);
+  q(3) = 1.6 - 0.05;
+  VectorXd goal = q;
+  goal(0) += 0.05;
+  goal(3) += 0.03;
+  const RateStep s = limiter.step(q, VectorXd::Zero(6), goal, 0.01);
+  check(s.joint_limit == std::vector<int>{3} && !s.accel_bound, "joint 3 is not the joint that slows the line");
+  check(std::abs(s.dq(3) - RateLimiter::stop_speed(0.05, 0.01, 6.0, 0.3)) <= 1e-12,
+        "joint 3 does not move at its brake speed");
+  check(std::abs(s.dq(0) * 0.03 - s.dq(3) * 0.05) <= 1e-15, "the step leaves its line");
+  const RateStep free = RateLimiter(no_accel()).step(q, VectorXd::Zero(6), goal, 0.01);
+  check(free.joint_limit.empty() && free.dq(0) > 2 * s.dq(0), "with no brake the line is not faster");
+}
+
+// The brake of joint 1 sets the rate of the line, and its line speed d (up / d) can pass up by one ulp. With no
+// acceleration cut the step keeps that speed, so it stays on its line, and the backstop does not cut it to up. A step
+// of 2^-7 s and q = 0 keep each product exact.
+void a_joint_whose_brake_sets_the_line_keeps_its_line_speed() {
+  RateLimits limits = braked_line();
+  limits.caps.max_dt = 1.0 / 128;
+  limits.lower(1) = -1.0;
+  limits.upper(1) = 0.05;
+  const RateLimiter limiter(limits);
+  const double h = limits.caps.max_dt;
+  const VectorXd q = VectorXd::Zero(6);
+  const double up = limiter.step_bounds(q, q, h).most(1) / h;
+  int over = 0;
+  for (int k = 0; k < 1000; ++k) {
+    VectorXd goal = q;
+    goal(1) = 0.01 + k * 1e-6;
+    const double line_speed = goal(1) * (up / goal(1));
+    if (line_speed == up) continue;
+    ++over;
+    const RateStep s = limiter.step(q, q, goal, h);
+    check(s.dq(1) == line_speed && s.joint_limit == std::vector<int>{1},
+          "the backstop cuts the line speed of joint 1 at a goal of " + std::to_string(goal(1)));
+  }
+  check(over > 10, "the line speed passes the brake in only " + std::to_string(over) + " cases");
+}
+
+// A joint near its upper limit moves toward it faster than its brake, and the goal reverses it or keeps its way. The
+// acceleration cap cuts the change of speed, so the backstop brakes the joint past the acceleration cap.
+void after_an_acceleration_cut_the_backstop_brakes_a_joint_too_fast() {
+  RateLimits mixed_caps = with_brake(mixed(), 2.0, 0.1);
+  mixed_caps.caps.max_accel(0) = kInf;
+  mixed_caps.caps.max_accel(4) = kInf;
+  for (const RateLimits& limits : {with_brake(yam_like(), 6.0, 0.3), mixed_caps}) {
+    const RateLimiter limiter(limits);
+    const double h = limits.caps.max_dt;
+    VectorXd q = VectorXd::Constant(6, 0.1);
+    q(1) = limits.upper(1) - 0.05;
+    VectorXd dq = VectorXd::Zero(6);
+    dq(1) = 1.4;
+    const auto [down, up] = range_brake(limiter, q, h);
+    check(dq(1) > 2 * up(1), "joint 1 is not too fast for its brake");
+    for (const double way : {-0.5, 0.02}) {
+      VectorXd goal = q;
+      goal(0) += 0.3;
+      goal(1) += way;
+      const RateStep s = limiter.step(q, dq, goal, h);
+      const std::string at = " with a move of " + std::to_string(way);
+      check(s.accel_bound, "the acceleration cap does not cut the step" + at);
+      check(std::abs(s.dq(1) - up(1)) <= 1e-12 + 1e-14 / h && s.joint_limit == std::vector<int>{1},
+            "the backstop does not brake joint 1 to its brake speed" + at);
+      check(((s.dq - up).array() <= 1e-12).all() && ((down - s.dq).array() <= 1e-12).all(), "a joint passes" + at);
+    }
+  }
+}
+
 void the_core_gives_the_recorded_result_of_each_case() {
   const auto cases = rate_cases::read_cases(SK_RATE_CASES);
   check(cases.size() >= 80, "the case file holds " + std::to_string(cases.size()) + " cases");
@@ -872,6 +1051,15 @@ int main() {
        a_joint_past_its_range_with_a_brake_moves_back_in_only},
       {"the_step_bounds_brake_at_the_stop_speed_of_the_range_brake",
        the_step_bounds_brake_at_the_stop_speed_of_the_range_brake},
+      {"the_goal_range_is_the_joint_range_less_the_goal_band", the_goal_range_is_the_joint_range_less_the_goal_band},
+      {"with_a_brake_each_step_keeps_it_and_a_step_with_no_acceleration_cut_stays_on_its_line",
+       with_a_brake_each_step_keeps_it_and_a_step_with_no_acceleration_cut_stays_on_its_line},
+      {"a_joint_in_the_goal_band_keeps_its_place_and_rests", a_joint_in_the_goal_band_keeps_its_place_and_rests},
+      {"joint_limit_names_a_joint_whose_brake_slows_the_line", joint_limit_names_a_joint_whose_brake_slows_the_line},
+      {"a_joint_whose_brake_sets_the_line_keeps_its_line_speed",
+       a_joint_whose_brake_sets_the_line_keeps_its_line_speed},
+      {"after_an_acceleration_cut_the_backstop_brakes_a_joint_too_fast",
+       after_an_acceleration_cut_the_backstop_brakes_a_joint_too_fast},
       {"the_core_gives_the_recorded_result_of_each_case", the_core_gives_the_recorded_result_of_each_case},
   };
   int failed = 0;

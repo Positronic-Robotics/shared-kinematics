@@ -62,7 +62,7 @@ struct TrackParams {
 // A reason that keeps the joints sent from the target.
 enum class Hold {
   kReach,       // the goal misses the target by more than reach_tolerance
-  kJointLimit,  // a joint of the target is past the joint range, or the limiter brakes a joint at it
+  kJointLimit,  // a joint of the target is past the goal range, or the limiter brakes a joint at it
   kSide,        // a side bends, stops or slows the step: TrackStep::sides names it
   kSelf,        // a self pair bends or stops the step
   kOther,       // another body bends, stops or slows the step: TrackStep::others names it
