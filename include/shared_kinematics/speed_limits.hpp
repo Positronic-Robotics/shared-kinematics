@@ -83,7 +83,7 @@ inline RateLimits within_share(RateLimits base, const JointSpeedLimits& limits, 
     brake.offset(j) = share * (limits.brake.offset(j) + limits.tolerance);
   }
   base.caps.brake = std::move(brake);
-  base.caps.check(n, "RateLimits within share");  // refuses a max_accel under the brake accel
+  base.caps.check(n, "RateLimits within share");  // the brake accel must be at most max_accel
   return base;
 }
 

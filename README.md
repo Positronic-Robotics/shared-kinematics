@@ -612,7 +612,8 @@ g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/inclu
 ```
 
 `tests/fr3_speed_limits.hpp` holds the FR3 curve of the arm table for the C++ tests. After a change of the table, run
-`python tests/gen_fr3_speed_limits.py`; a Python test fails while the header differs.
+`.venv/bin/python tests/gen_fr3_speed_limits.py` (it reads the table with the installed module); a Python test fails
+while the header differs.
 
 ### Parity
 

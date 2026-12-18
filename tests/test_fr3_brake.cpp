@@ -52,7 +52,7 @@ void franka_curve(const VectorXd& q, VectorXd& down, VectorXd& up) {
   }
 }
 
-VectorXd urdf(const std::array<double, 7>& values) { return Eigen::Map<const VectorXd>(values.data(), 7); }
+VectorXd vector_of(const std::array<double, 7>& values) { return Eigen::Map<const VectorXd>(values.data(), 7); }
 
 // The FR3 reference limits within 0.8 of the table: the URDF range, the table cap, and `max_accel` (+inf: no cap).
 RateLimits fr3_reference(const VectorXd& max_accel) {
@@ -60,8 +60,8 @@ RateLimits fr3_reference(const VectorXd& max_accel) {
   base.caps.max_speed = fr3_speed_limits().max_speed;
   base.caps.max_accel = max_accel;
   base.caps.max_dt = 0.01;
-  base.lower = urdf(fr3::kLower);
-  base.upper = urdf(fr3::kUpper);
+  base.lower = vector_of(fr3::kLower);
+  base.upper = vector_of(fr3::kUpper);
   return shared_kinematics::within_share(base, fr3_speed_limits(), kShare);
 }
 

@@ -1,6 +1,5 @@
 import importlib.util
 import itertools
-import json
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -254,7 +253,7 @@ def header_tool():
 
 def test_the_fr3_speed_limit_header_is_the_output_of_its_generator():
     tool = header_tool()
-    assert tool.HEADER.read_text() == tool.header(json.loads(tool.TABLE.read_text())['joint_speed'])
+    assert tool.HEADER.read_text() == tool.header(tool.fr3_joint_speed())
 
 
 def test_the_fr3_urdf_range_lies_inside_the_curve_range_of_the_speed_table(fr3):

@@ -43,7 +43,7 @@ void check_refused(const std::function<void()>& call, const std::string& what) {
   throw Failure{what + " is not refused"};
 }
 
-VectorXd urdf(const std::array<double, 7>& values) { return Eigen::Map<const VectorXd>(values.data(), 7); }
+VectorXd vector_of(const std::array<double, 7>& values) { return Eigen::Map<const VectorXd>(values.data(), 7); }
 
 // The FR3 reference limits of the torque loop with no brake: the URDF range, the table cap, no acceleration cap.
 RateLimits fr3_base() {
@@ -51,8 +51,8 @@ RateLimits fr3_base() {
   base.caps.max_speed = fr3_speed_limits().max_speed;
   base.caps.max_accel = VectorXd::Constant(7, kInf);
   base.caps.max_dt = 0.01;
-  base.lower = urdf(fr3::kLower);
-  base.upper = urdf(fr3::kUpper);
+  base.lower = vector_of(fr3::kLower);
+  base.upper = vector_of(fr3::kUpper);
   return base;
 }
 
