@@ -460,6 +460,36 @@ void range_part_is_the_part_of_a_move_inside_the_clip_range() {
   check(guard.range_part(past, further) == 1.0, "a move back inside the limit is cut");
 }
 
+// clip and range_part take one joint range from q_from: range_from on the margin-inset range of the guard.
+void clip_and_range_part_take_range_from_on_the_inset_range() {
+  shared_kinematics::ArmModel bare = fr3::model();
+  bare.self.pairs.clear();
+  const double margin = 0.05;
+  const Guard guard(bare, {}, joint_margin(margin));
+  const VectorXd lower = bare.chain.lower_limits(), upper = bare.chain.upper_limits();
+  check(guard.joint_lower() == (lower.array() + margin).matrix() &&
+            guard.joint_upper() == (upper.array() - margin).matrix(),
+        "the inset range is not the margin inside the limits");
+  std::mt19937_64 rng(7);
+  std::uniform_real_distribution<double> unit(-0.1, 1.1);
+  for (int i = 0; i < 200; ++i) {
+    VectorXd from(7), to(7);
+    for (int j = 0; j < 7; ++j) {
+      from(j) = lower(j) + (upper(j) - lower(j)) * unit(rng);
+      to(j) = lower(j) + (upper(j) - lower(j)) * unit(rng);
+    }
+    VectorXd lowest(7), highest(7);
+    shared_kinematics::range_from(from, guard.joint_lower(), guard.joint_upper(), lowest, highest);
+    const VectorXd inside = to.cwiseMax(lowest).cwiseMin(highest);
+    check(guard.clip(from, to).q == inside, "clip does not clamp the target into range_from");
+    const double part = guard.range_part(from, to);
+    const VectorXd end = from + part * (to - from);
+    check(((end - highest).array() <= 1e-12).all() && ((lowest - end).array() <= 1e-12).all(),
+          "range_part leaves range_from");
+    check((part == 1.0) == (inside == to), "range_part cuts a move inside range_from, or keeps one past it");
+  }
+}
+
 // check_values gives the values of distances in its order, with a box and another body: arm B 1.4 m away, facing A.
 void check_values_are_the_values_of_distances_in_their_order() {
   Eigen::Isometry3d b_pose = Eigen::Isometry3d::Identity();
@@ -1163,6 +1193,7 @@ int main() {
       {"a_target_inside_the_joint_limit_margin_is_not_changed", a_target_inside_the_joint_limit_margin_is_not_changed},
       {"a_joint_past_its_limit_can_move_back_in_only", a_joint_past_its_limit_can_move_back_in_only},
       {"range_part_is_the_part_of_a_move_inside_the_clip_range", range_part_is_the_part_of_a_move_inside_the_clip_range},
+      {"clip_and_range_part_take_range_from_on_the_inset_range", clip_and_range_part_take_range_from_on_the_inset_range},
       {"a_move_that_crosses_the_other_arms_committed_move_stops_before_it",
        a_move_that_crosses_the_other_arms_committed_move_stops_before_it},
       {"speed_scale_is_one_far_from_all_sides", speed_scale_is_one_far_from_all_sides},

@@ -17,6 +17,7 @@
 #include "checks.hpp"
 #include "geometry.hpp"
 #include "model.hpp"
+#include "rate_limiter.hpp"
 
 namespace shared_kinematics {
 
@@ -149,6 +150,8 @@ class Guard {
     for (int j = 0; j < chain.joint_count(); ++j)
       if (!(chain.lower_limits()(j) + margin <= chain.upper_limits()(j) - margin))
         throw std::invalid_argument("GuardParams.joint_limit_margin leaves no range for joint " + std::to_string(j));
+    joint_lower_ = (chain.lower_limits().array() + margin).matrix();
+    joint_upper_ = (chain.upper_limits().array() - margin).matrix();
     const Eigen::Isometry3d& base_in_rig = model_.base_pose;
     for (Plane& plane : planes_) {
       const double norm = require::direction(plane.n, "the normal n of side " + plane.name);
@@ -187,6 +190,9 @@ class Guard {
   const ArmModel& model() const { return model_; }
   const std::vector<Plane>& planes() const { return planes_; }
   const GuardParams& params() const { return params_; }
+  // The joint range of clip: joint_limit_margin inside the limits of the chain.
+  const Eigen::VectorXd& joint_lower() const { return joint_lower_; }
+  const Eigen::VectorXd& joint_upper() const { return joint_upper_; }
 
   // For each joint, the most that a self-pair clearance changes per radian of that joint.
   const Eigen::VectorXd& self_rate_bounds() const { return self_rate_; }
@@ -444,11 +450,11 @@ class Guard {
   }
 
  private:
-  // The joint range of a move from q_from: joint_limit_margin inside the limits, or q_from where it is past that.
+  // The joint range of a move from q_from: range_from on [joint_lower, joint_upper].
   void joint_range_from(const Eigen::VectorXd& q_from, Eigen::VectorXd& lowest, Eigen::VectorXd& highest) const {
-    const Eigen::VectorXd margin = Eigen::VectorXd::Constant(q_from.size(), params_.joint_limit_margin);
-    lowest = (model_.chain.lower_limits() + margin).cwiseMin(q_from);
-    highest = (model_.chain.upper_limits() - margin).cwiseMax(q_from);
+    lowest.resize(q_from.size());
+    highest.resize(q_from.size());
+    range_from(q_from, joint_lower_, joint_upper_, lowest, highest);
   }
 
   enum Kind { kSelf, kPlane, kOther };
@@ -845,6 +851,7 @@ class Guard {
   ArmModel model_;
   std::vector<Plane> planes_;
   GuardParams params_;
+  Eigen::VectorXd joint_lower_, joint_upper_;
   std::vector<std::pair<Eigen::Vector3d, double>> base_planes_;
   std::vector<int> plane_bodies_;
   std::vector<Eigen::VectorXd> body_reach_;

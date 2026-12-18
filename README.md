@@ -109,8 +109,8 @@ the speed between `dq` and the speed cap, within the acceleration cap, then the 
 lies inside them. A turn inside them keeps the caps of that joint, so a check that changes a step, as
 `ObstacleCheck.clear_step` does, can take them as its step range.
 
-Two C++ calls serve a check of the goal move. `RateLimiter::goal_within_range(q, goal)` gives the goal inside the
-goal range, as `step` aims at it. `RateLimiter::within_stop(move, dq, dt)` gives the part of a move, along its line,
+Two calls serve a check of the goal move. `RateLimiter.goal_within_range(q, goal)` gives the goal inside the goal
+range, as `step` aims at it. In C++, `RateLimiter::within_stop(move, dq, dt)` gives the part of a move, along its line,
 that the joints can travel from the speeds `dq` before they stop: one step up to the speed cap, then a brake at the
 acceleration cap. A guard clip of that part checks the goal move as far as the next ticks can reach.
 
@@ -226,8 +226,9 @@ does not change the posture of the arm. Nothing calls it yet.
 
 - **Target:** a `PoseTarget` (a tool pose in the arm base frame) or a `JointTarget`. For a pose, the reach solver
   finds the goal from the joints sent last, with `TrackParams.reach` (8 steps, `rotation_weight` 0.1, `window` 0.5).
-  For joints, the goal is the target inside the goal range of the limiter, and at most `window` from the joints sent,
-  on the line to the target. A joint target past the goal range is a miss, as a pose out of reach is.
+  For joints, the goal is the target inside the joint range of the limiter, and at most `window` from the joints
+  sent, on the line to the target. A joint target past the joint range is a miss, as a pose out of reach is. A
+  joint target in the goal band is no miss: the limiter stops the arm at the edge of the goal range.
 - **Miss:** `miss_m` and `miss_rad` are the distance and the angle of the tool at the goal from the target, before the
   guard. `reach` holds when `sqrt(miss_m^2 + (rotation_weight * miss_rad)^2)` is above `reach_tolerance`.
 - **On a miss:** `on_miss` sets what the goal does while the target is out of reach. With `OnMiss::kHold` (the
@@ -236,7 +237,7 @@ does not change the posture of the arm. Nothing calls it yet.
   probe solve misses it too. The probe has no window, no damping and no push from a floor, so a far target, or a
   target that only the push of a side misses, is in reach. It starts from the joints sent and from where it stopped
   in the last tick, and keeps the nearer result, so it finds a far target in reach in a few ticks. A joint target is
-  out of reach when it is past the goal range. The miss of a held tick is that of the held goal.
+  out of reach when it is past the joint range. The miss of a held tick is that of the held goal.
 - **Slide:** each check of the guard (a side, a self pair, another body) less than `slide_band` above its floor at the
   joints sent or read adds a row `gradient . move >= -(distance above the floor)`. The move to the goal is the move
   nearest to the wanted move that keeps these rows. So an arm at a side slides along it, and does not stop at the
@@ -372,7 +373,7 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `GuardParams` | `path_tolerance=0.001`, `least_samples=16`, `bisections=8`, `approach_gain=2.0`, `touch_speed=0.05`, `other_clearance=0.05`, `swept_spacing=0.01`, `max_swept_samples=64`, `gripper_clearance=0.01`, `joint_limit_margin=0.0` (rad) |
 | `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005`, `pad_margin: float = 0.0`, `touch_speed: float = 0.05` (m/s), `press_cap: float = 10.0` (N) |
 | `Side` | `name: str`, `kind: 'surface' \| 'virtual'`, `n: (x, y, z)`, `d: float` |
-| `RateLimiter` | `(limits: RateLimits)`; `step(q, dq, goal, dt: float) -> RateStep`; `step_bounds(q, dq, dt: float) -> StepBounds`; static `stop_speed(distance, dt, accel, offset=0.0) -> float` (each argument a number or an array; arrays give an array; `dt` 0 gives `sqrt(2 accel distance) - offset`, the most speed of any `dt`) |
+| `RateLimiter` | `(limits: RateLimits)`; `step(q, dq, goal, dt: float) -> RateStep`; `step_bounds(q, dq, dt: float) -> StepBounds`; `goal_within_range(q, goal) -> ndarray`; static `stop_speed(distance, dt, accel, offset=0.0) -> float` (each argument a number or an array; arrays give an array; `dt` 0 gives `sqrt(2 accel distance) - offset`, the most speed of any `dt`) |
 | `RateLimits` | `max_speed`, `max_accel`, `lower`, `upper`: one entry per joint (rad/s, rad/s², rad); `inf` in `max_accel` is no acceleration cap; `max_dt: float`: the control period (s); `brake: RangeBrake \| None = None` (none: the brake at `max_accel` with offset 0) |
 | `RangeBrake` | `(accel, offset)`: one entry per joint. Toward a side `d` rad away, a joint moves at most `v`, with `(v + offset)^2 = 2 accel (d - v dt)`, and 0 when `d <= offset^2 / (2 accel)`. `accel` (rad/s²) is above 0 and at most `max_accel`; `inf` needs `offset` 0. `offset` (rad/s) is 0 or more |
 | `RateStep` | `q`, `dq`, `accel_bound: bool` (the acceleration cap cut the change of speed), `joint_limit: list[int]`, `dt: float` (the time that the step counts) |
@@ -425,6 +426,8 @@ std::vector<double> check_values(const VectorXd& q, const std::vector<OtherBody>
 OtherBody swept_capsules(const VectorXd& q_from, const VectorXd& q_to) const;
 OtherBody capsules_at(const VectorXd& q) const;
 double self_pair_limit(int pair) const;
+const VectorXd& joint_lower() const;  // the joint range of clip: joint_limit_margin inside the chain limits
+const VectorXd& joint_upper() const;
 
 // distances, check_values and speed_scale in a Guard::Scratch and into outputs that the caller keeps. After the first
 // call with a guard, a call with that guard takes no heap memory. A Scratch that moves to a guard with another joint
@@ -445,11 +448,15 @@ ScaleBound speed_scale(const JointsRef& q, const JointsRef& dq_step, double dt, 
 shared_kinematics::RateLimiter limiter(RateLimits{RateCaps{max_speed, max_accel, max_dt, brake}, lower, upper});
 RateStep step(const VectorXd& q, const VectorXd& dq, const VectorXd& goal, double dt) const;
 StepBounds step_bounds(const VectorXd& q, const VectorXd& dq, double dt) const;  // least, most
-VectorXd goal_within_range(const VectorXd& q, const VectorXd& goal) const;
+VectorXd goal_within_range(const VectorXd& q, const VectorXd& goal) const;  // the goal in range_from(q, goal range)
 const VectorXd& goal_lower() const;  // the goal range: [lower + band, upper - band], band 0 with no brake
 const VectorXd& goal_upper() const;
 VectorXd within_stop(const VectorXd& move, const VectorXd& dq, double dt) const;
 static double stop_speed(double distance, double dt, double accel, double offset = 0.0);  // rad/s
+// The joint range from q, [min(lower, q), max(upper, q)], into caller storage of the length of q: the one rule of
+// goal_within_range and of the joint range of Guard::clip and Guard::range_part.
+void range_from(const JointsRef& q, const JointsRef& lower, const JointsRef& upper, Ref<VectorXd> lowest,
+                Ref<VectorXd> highest);
 
 shared_kinematics::JointStream stream(RateLimits{...}, rest_after);  // reset(q, now), step(goal, now), commit(q_sent)
 StepBounds step_bounds(double now) const;  // least, most

@@ -395,6 +395,46 @@ void goal_within_range_moves_a_goal_past_the_range_onto_it() {
   check(limiter.goal_within_range(q, goal) == want, "a goal past the range, or past a joint past it, is not moved");
 }
 
+// range_from widens the range to each joint past it, and refuses vectors of another length.
+void range_from_keeps_a_joint_past_the_range_in_its_place() {
+  const RateLimits yam = yam_like();
+  const VectorXd q = (VectorXd(6) << 0.0, -0.5, 3.7, 0.0, 1.6, -2.2).finished();
+  VectorXd lowest(6), highest(6);
+  shared_kinematics::range_from(q, yam.lower, yam.upper, lowest, highest);
+  check(lowest == (VectorXd(6) << -2.6, -0.5, 0.0, -1.6, -1.6, -2.2).finished() &&
+            highest == (VectorXd(6) << 3.1, 3.6, 3.7, 1.6, 1.6, 2.1).finished(),
+        "the range from q is not [min(lower, q), max(upper, q)]");
+  VectorXd short_out(5);
+  bool refused = false;
+  try {
+    shared_kinematics::range_from(q, yam.lower, yam.upper, lowest, short_out);
+  } catch (const std::invalid_argument&) {
+    refused = true;
+  }
+  check(refused, "an output of another length is taken");
+}
+
+// goal_within_range clamps the goal into range_from(q, goal_lower, goal_upper), with a brake and with none.
+void goal_within_range_clamps_into_the_range_from_q() {
+  std::mt19937_64 rng(5);
+  std::uniform_real_distribution<double> unit(-0.1, 1.1);
+  for (const RateLimits& limits : {yam_like(), with_brake(yam_like(), 6.0, 0.3)}) {
+    const RateLimiter limiter(limits);
+    for (int i = 0; i < 200; ++i) {
+      VectorXd q(6), goal(6);
+      for (int j = 0; j < 6; ++j) {
+        const double span = limits.upper(j) - limits.lower(j);
+        q(j) = limits.lower(j) + span * unit(rng);
+        goal(j) = limits.lower(j) + span * unit(rng);
+      }
+      VectorXd lowest(6), highest(6);
+      shared_kinematics::range_from(q, limiter.goal_lower(), limiter.goal_upper(), lowest, highest);
+      check(limiter.goal_within_range(q, goal) == goal.cwiseMax(lowest).cwiseMin(highest),
+            "goal_within_range is not the clamp into range_from");
+    }
+  }
+}
+
 // From rest a joint reaches 0.12 rad/s in one tick of 0.01 s and then brakes: it travels 0.0018 rad.
 void within_stop_keeps_the_part_of_a_move_that_the_joints_can_stop_in() {
   const RateLimiter limiter(yam_like());
@@ -1018,6 +1058,8 @@ int main() {
       {"a_far_goal_on_one_joint_turns_it_to_its_bound", a_far_goal_on_one_joint_turns_it_to_its_bound},
       {"the_step_bounds_keep_the_caps_and_the_range_brake", the_step_bounds_keep_the_caps_and_the_range_brake},
       {"goal_within_range_moves_a_goal_past_the_range_onto_it", goal_within_range_moves_a_goal_past_the_range_onto_it},
+      {"range_from_keeps_a_joint_past_the_range_in_its_place", range_from_keeps_a_joint_past_the_range_in_its_place},
+      {"goal_within_range_clamps_into_the_range_from_q", goal_within_range_clamps_into_the_range_from_q},
       {"within_stop_keeps_the_part_of_a_move_that_the_joints_can_stop_in",
        within_stop_keeps_the_part_of_a_move_that_the_joints_can_stop_in},
       {"with_no_acceleration_cap_a_step_takes_the_line_at_the_speed_cap_and_lands_on_a_goal_in_reach",
