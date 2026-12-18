@@ -156,7 +156,7 @@ class Tracker {
     const double longest = move.cwiseAbs().maxCoeff();
     const double window = params_.reach.window;
     Eigen::VectorXd goal = longest > window ? Eigen::VectorXd(q0 + (window / longest) * move) : inside;
-    // A joint target is out of reach when it is past the joint range.
+    // A joint target is out of reach when it is past the goal range.
     const bool hold = params_.on_miss == OnMiss::kHold && inside != target.q;
     if (hold) goal = goal_.value_or(q0);
     set_miss(solver_.tool_pose(target.q), goal, out);

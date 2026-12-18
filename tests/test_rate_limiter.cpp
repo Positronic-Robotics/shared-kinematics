@@ -804,14 +804,6 @@ RateLimits braked_line() { return with_brake(no_accel(), 6.0, 0.3); }
 // is 0.0075 rad.
 constexpr double kBand = 0.3 * 0.3 / 12.0 + 0.3 * 0.01;
 
-// The most distance, rad, of the joints `out` from the line from q to aim.
-double off_line(const VectorXd& q, const VectorXd& aim, const VectorXd& out) {
-  const VectorXd line = aim - q;
-  const VectorXd step = out - q;
-  if (line.squaredNorm() == 0) return step.cwiseAbs().maxCoeff();
-  return (step - (step.dot(line) / line.squaredNorm()) * line).cwiseAbs().maxCoeff();
-}
-
 void the_goal_range_is_the_joint_range_less_the_goal_band() {
   const RateLimits yam = yam_like();
   for (const RateLimits& limits : {yam, with_brake(yam, 6.0, 0.0), with_brake(no_accel(), kInf, 0.0)}) {
@@ -845,6 +837,14 @@ void the_goal_range_is_the_joint_range_less_the_goal_band() {
   }
   check(message == "RateLimits of joint 3 have a brake band that leaves no goal range",
         "a joint range narrower than two goal bands is taken");
+}
+
+// The most distance, rad, of the joints `out` from the line from q to aim.
+double off_line(const VectorXd& q, const VectorXd& aim, const VectorXd& out) {
+  const VectorXd line = aim - q;
+  const VectorXd step = out - q;
+  if (line.squaredNorm() == 0) return step.cwiseAbs().maxCoeff();
+  return (step - (step.dot(line) / line.squaredNorm()) * line).cwiseAbs().maxCoeff();
 }
 
 // Runs from rest toward goals near the sides: each step keeps the brake, a step that the acceleration cap does not
