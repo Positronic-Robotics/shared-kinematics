@@ -239,22 +239,35 @@ inline Eigen::Vector3d nearest_on_simplex(Simplex& s) {
     return nearest;
   }
 
+  // Check flatness across the tetrahedron as a whole: if any face is degenerate/flat, inspect all 4 faces
+  // so a thin tetrahedron never evaluates only a non-closest subset of faces.
+  struct FaceData {
+    Eigen::Vector3d v[3];
+    Eigen::Vector3d normal;
+    double corner_side;
+  };
+  FaceData faces[4];
+  bool is_flat = false;
+  for (int k = 0; k < 4; ++k) {
+    int idx = 0;
+    for (int i = 0; i < 4; ++i) {
+      if (i != k) faces[k].v[idx++] = s.pts[i];
+    }
+    faces[k].normal = (faces[k].v[1] - faces[k].v[0]).cross(faces[k].v[2] - faces[k].v[0]);
+    const Eigen::Vector3d to_corner = s.pts[k] - faces[k].v[0];
+    faces[k].corner_side = faces[k].normal.dot(to_corner);
+    if (std::abs(faces[k].corner_side) <= kFlatSimplexRel * faces[k].normal.norm() * to_corner.norm()) {
+      is_flat = true;
+    }
+  }
+
   bool found_face = false;
   Eigen::Vector3d best_point = Eigen::Vector3d::Zero();
   double best_dist_sq = 0.0;
   Simplex best_simplex = s;
   for (int k = 0; k < 4; ++k) {
-    Eigen::Vector3d face[3];
-    int idx = 0;
-    for (int i = 0; i < 4; ++i) {
-      if (i != k) face[idx++] = s.pts[i];
-    }
-    const Eigen::Vector3d normal = (face[1] - face[0]).cross(face[2] - face[0]);
-    const Eigen::Vector3d to_corner = s.pts[k] - face[0];
-    const double corner_side = normal.dot(to_corner);
-    if (normal.dot(-face[0]) * corner_side < 0.0 ||
-        std::abs(corner_side) <= kFlatSimplexRel * normal.norm() * to_corner.norm()) {
-      auto [point, reduced] = nearest_on_triangle(face[0], face[1], face[2]);
+    if (is_flat || faces[k].normal.dot(-faces[k].v[0]) * faces[k].corner_side < 0.0) {
+      auto [point, reduced] = nearest_on_triangle(faces[k].v[0], faces[k].v[1], faces[k].v[2]);
       const double dist_sq = point.squaredNorm();
       if (!found_face || dist_sq < best_dist_sq) {
         found_face = true;

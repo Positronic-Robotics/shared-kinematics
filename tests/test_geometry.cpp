@@ -215,6 +215,50 @@ void test_hull_distance() {
   check(sk::hull_distance(p1, p2) == 0.0, "identical points have distance 0");
   p2 << 4.0, 6.0, 3.0;
   check(std::abs(sk::hull_distance(p1, p2) - 5.0) < 1e-12, "two points have Euclidean distance");
+
+  // Direct tests of degenerate 3- and 4-simplices in detail::nearest_on_triangle / nearest_on_simplex.
+  {
+    const Vector3d a(1.0, 1.0, 0.0);
+    const Vector3d b(1.0 + 2.220446049250313e-16, 1.0 - 2.220446049250313e-16, 0.0);
+    const Vector3d c(2.0, 2.0, 0.0);
+    const auto [pt_tri, tri_s] = sk::detail::nearest_on_triangle(a, b, c);
+    check(pt_tri.allFinite() && std::abs(pt_tri.norm() - std::sqrt(2.0)) < 1e-12 && tri_s.size >= 1,
+          "nearest_on_triangle handles 1-ULP near-duplicate corners without NaN");
+
+    // Collinear triangle straddling the nearest point (0, 1, 0) on edge [a, b].
+    const auto [pt_col, col_s] = sk::detail::nearest_on_triangle({-1.0, 1.0, 0.0}, {1.0, 1.0, 0.0}, {0.5, 1.0, 0.0});
+    check(pt_col.allFinite() && std::abs(pt_col.norm() - 1.0) < 1e-12 && col_s.size == 2,
+          "nearest_on_triangle projects collinear triangle onto closest edge");
+
+    // All-4-collinear zero-normal 4-simplex at y = 2 must return distance 2 (not 0).
+    sk::detail::Simplex s_col;
+    s_col.pts = {{{-1.0, 2.0, 0.0}, {1.0, 2.0, 0.0}, {2.0, 2.0, 0.0}, {3.0, 2.0, 0.0}}};
+    s_col.size = 4;
+    const Vector3d v_col = sk::detail::nearest_on_simplex(s_col);
+    check(std::abs(v_col.norm() - 2.0) < 1e-12 && s_col.size <= 2,
+          "4-collinear zero-normal simplex returns true edge distance 2.0");
+
+    // Coplanar 4-simplex containing the origin in the z = 0 plane returns ~0.
+    sk::detail::Simplex s_coplanar;
+    s_coplanar.pts = {{{-1.0, -1.0, 0.0}, {1.0, -1.0, 0.0}, {1.0, 1.0, 0.0}, {-1.0, 1.0, 0.0}}};
+    s_coplanar.size = 4;
+    const Vector3d v_cop = sk::detail::nearest_on_simplex(s_coplanar);
+    check(v_cop.norm() < 1e-12, "coplanar 4-simplex containing origin returns 0");
+
+    // Coplanar 4-simplex separated at z = 0.5 returns 0.5 (origin projects onto the square's diagonal -> 2-point simplex).
+    sk::detail::Simplex s_sep;
+    s_sep.pts = {{{-1.0, -1.0, 0.5}, {1.0, -1.0, 0.5}, {1.0, 1.0, 0.5}, {-1.0, 1.0, 0.5}}};
+    s_sep.size = 4;
+    const Vector3d v_sep = sk::detail::nearest_on_simplex(s_sep);
+    check(std::abs(v_sep.norm() - 0.5) < 1e-12 && s_sep.size <= 3, "coplanar separated 4-simplex returns 0.5");
+
+    // Thin origin-containing tetrahedron near flatness threshold inspects all faces and returns ~0.
+    sk::detail::Simplex s_thin;
+    s_thin.pts = {{{-1.0, -1.0, -1e-13}, {1.0, -1.0, -1e-13}, {0.0, 1.0, -1e-13}, {0.0, 0.0, 1e-13}}};
+    s_thin.size = 4;
+    const Vector3d v_thin = sk::detail::nearest_on_simplex(s_thin);
+    check(v_thin.norm() <= 1e-12, "thin origin-containing tetrahedron returns <= 1e-12");
+  }
 }
 
 void test_input_validation() {
