@@ -265,6 +265,19 @@ def test_with_a_brake_a_goal_in_the_band_ends_at_its_edge_and_the_line_slows():
     assert at[3] == limits.upper[3] - band and at[0] == 1.0
 
 
+def test_goal_within_range_clamps_into_the_goal_range_and_a_joint_in_the_band_keeps_its_place():
+    limiter = sk.RateLimiter(with_brake(yam_like(), 6.0, 0.3))
+    band = 0.3 * 0.3 / (2.0 * 6.0) + 0.3 * 0.01
+    lower, upper = limiter.limits.lower, limiter.limits.upper
+    q = np.full(6, 0.5)
+    q[4] = upper[4] - 0.5 * band
+    goal = np.array([9.0, -9.0, 0.6, 1.6, 9.0, 0.5])
+    want = [upper[0] - band, lower[1] + band, 0.6, upper[3] - band, q[4], 0.5]
+    np.testing.assert_array_equal(limiter.goal_within_range(q, goal), want)
+    with pytest.raises(ValueError, match='goal'):
+        limiter.goal_within_range(q, np.zeros(7))
+
+
 @pytest.mark.parametrize(
     ('distance', 'dt', 'accel', 'offset', 'name'),
     [

@@ -149,14 +149,18 @@ class Tracker {
     TrackStep out;
     const Eigen::VectorXd q0 = start(q_read, dt, out);
     probe_q_.reset();
-    const Eigen::VectorXd inside = stream_.stream().limiter().goal_within_range(q0, target.q);
+    // The limiter keeps the goal out of its goal band, so here only a target past the joint range is cut.
+    const RateLimits& limits = stream_.stream().limiter().limits();
+    Eigen::VectorXd lowest(q0.size()), highest(q0.size());
+    range_from(q0, limits.lower, limits.upper, lowest, highest);
+    const Eigen::VectorXd inside = target.q.cwiseMax(lowest).cwiseMin(highest);
     if (inside != target.q) add(out.held, Hold::kJointLimit);
     // A goal past the window moves toward the target along the same line, as a pose goal stays in the window.
     const Eigen::VectorXd move = inside - q0;
     const double longest = move.cwiseAbs().maxCoeff();
     const double window = params_.reach.window;
     Eigen::VectorXd goal = longest > window ? Eigen::VectorXd(q0 + (window / longest) * move) : inside;
-    // A joint target is out of reach when it is past the goal range.
+    // A joint target is out of reach when it is past the joint range.
     const bool hold = params_.on_miss == OnMiss::kHold && inside != target.q;
     if (hold) goal = goal_.value_or(q0);
     set_miss(solver_.tool_pose(target.q), goal, out);
@@ -181,8 +185,7 @@ class Tracker {
   static RateLimits limits_of(const Guard& guard, const TrackParams& p) {
     const Chain& chain = guard.model().chain;
     p.caps.check(chain.joint_count(), "TrackParams");
-    const Eigen::VectorXd margin = Eigen::VectorXd::Constant(chain.joint_count(), guard.params().joint_limit_margin);
-    return {p.caps, chain.lower_limits() + margin, chain.upper_limits() - margin};
+    return {p.caps, guard.joint_lower(), guard.joint_upper()};
   }
 
   template <typename T>

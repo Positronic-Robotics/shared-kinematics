@@ -280,6 +280,7 @@ PYBIND11_MODULE(_core, m) {
       .def_property_readonly("joint_count", &sk::RateLimiter::joint_count)
       .def("step", &sk::RateLimiter::step, py::arg("q"), py::arg("dq"), py::arg("goal"), py::arg("dt"))
       .def("step_bounds", &sk::RateLimiter::step_bounds, py::arg("q"), py::arg("dq"), py::arg("dt"))
+      .def("goal_within_range", &sk::RateLimiter::goal_within_range, py::arg("q"), py::arg("goal"))
       .def_static("stop_speed", py::vectorize(&sk::RateLimiter::stop_speed), py::arg("distance"), py::arg("dt"),
                   py::arg("accel"), py::arg("offset") = 0.0);
 

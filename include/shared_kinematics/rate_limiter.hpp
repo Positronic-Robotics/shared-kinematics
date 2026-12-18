@@ -11,6 +11,7 @@
 
 #include <Eigen/Core>
 
+#include "chain.hpp"
 #include "checks.hpp"
 
 namespace shared_kinematics {
@@ -21,6 +22,17 @@ struct RangeBrake {
   Eigen::VectorXd accel;   // rad/s^2, above 0, at most max_accel; +inf stops at the side with no taper, needs offset 0
   Eigen::VectorXd offset;  // rad/s, finite, 0 or more
 };
+
+// The joint range from the joints q into caller storage of the joint count: [min(lower, q), max(upper, q)]. A joint
+// past the range keeps its place on that side, so it can move back in, and cannot move further out.
+inline void range_from(const JointsRef& q, const JointsRef& lower, const JointsRef& upper,
+                       Eigen::Ref<Eigen::VectorXd> lowest, Eigen::Ref<Eigen::VectorXd> highest) {
+  const Eigen::Index n = q.size();
+  if (lower.size() != n || upper.size() != n || lowest.size() != n || highest.size() != n)
+    throw std::invalid_argument("range_from takes vectors of the length of q");
+  lowest = lower.cwiseMin(q);
+  highest = upper.cwiseMax(q);
+}
 
 // The caps of a step, one entry per joint.
 struct RateCaps {
@@ -177,11 +189,13 @@ class RateLimiter {
     return out;
   }
 
-  // The goal inside the goal range, from the joints `q`. A joint past the goal range keeps its place on that side.
+  // The goal inside range_from(q, goal_lower, goal_upper).
   Eigen::VectorXd goal_within_range(const Eigen::VectorXd& q, const Eigen::VectorXd& goal) const {
     check_joints(q, "q");
     check_joints(goal, "goal");
-    return goal.cwiseMax(goal_lower_.cwiseMin(q)).cwiseMin(goal_upper_.cwiseMax(q));
+    Eigen::VectorXd lowest(q.size()), highest(q.size());
+    range_from(q, goal_lower_, goal_upper_, lowest, highest);
+    return goal.cwiseMax(lowest).cwiseMin(highest);
   }
 
   // The part of `move` along its line that the joints, at the speeds dq, can travel before they stop: one step of

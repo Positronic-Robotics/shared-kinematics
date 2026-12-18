@@ -32,6 +32,7 @@ using shared_kinematics::OtherBody;
 using shared_kinematics::Plane;
 using shared_kinematics::PoseTarget;
 using shared_kinematics::RangeBrake;
+using shared_kinematics::RateLimiter;
 using shared_kinematics::RateLimits;
 using shared_kinematics::StreamTick;
 using shared_kinematics::Tracker;
@@ -209,11 +210,30 @@ void a_joint_target_steps_as_a_guarded_stream() {
   params.slide_band = 0.0;
   const TrackerRun free = a_joint_target_steps_as_a_guarded_stream_with(params);
   check(free.stops_above_the_desk, "the tracker does not stop above the desk");
-  // A range brake in the caps of the tracker goes to its limiter: a brake at 0.002 rad/s^2 slows the run below the
-  // speed of the guard. With offset 0 the goal range is the joint range.
-  params.caps.brake = RangeBrake{VectorXd::Constant(7, 0.002), VectorXd::Zero(7)};
+  // A range brake in the caps of the tracker goes to its limiter: rest bands of 1.33 rad slow the run, and the target
+  // lies in a goal band.
+  params.caps.brake = RangeBrake{VectorXd::Constant(7, kAccel / 2), VectorXd::Constant(7, 4.0)};
   check(a_joint_target_steps_as_a_guarded_stream_with(params).sent != free.sent,
         "the range brake does not change the run of the tracker");
+}
+
+// With a brake, a joint target in the goal band steps as the limiter: the arm rests on the edge of the goal range and
+// the target is no miss. A joint target past the joint range is still a miss, and the arm holds.
+void with_a_brake_a_joint_target_in_the_band_rests_on_its_edge_and_one_past_the_range_holds() {
+  TrackParams params = yam_like(6);
+  params.caps.brake = RangeBrake{VectorXd::Constant(6, kAccel / 2), VectorXd::Constant(6, 0.3)};
+  Tracker k = tracker(fr3::six_joint_model(), {}, params);
+  const RateLimiter limiter(RateLimits{params.caps, k.guard().joint_lower(), k.guard().joint_upper()});
+  const VectorXd held = fr3::six_of(fr3::low());
+  VectorXd in_band = held, past = held;
+  in_band(0) = (limiter.goal_lower()(0) + limiter.limits().lower(0)) / 2;
+  past(0) = limiter.limits().lower(0) - 0.1;
+  const auto steps = run(k, held, {{joints(in_band), 300}, {joints(past), 100}});
+  const TrackStep& at_edge = steps[299];
+  check(at_edge.q(0) == limiter.goal_lower()(0) && at_edge.dq.isZero(), "the arm does not rest on the goal edge");
+  check(!holds(at_edge, Hold::kReach) && holds(at_edge, Hold::kJointLimit), "a target in the band is a miss");
+  check(holds(steps.back(), Hold::kReach) && holds(steps.back(), Hold::kJointLimit) && steps.back().q == at_edge.q,
+        "a target past the joint range does not hold");
 }
 
 // An arm that does not follow: the joints sent stay within the standoff of the joints read, and stop there.
@@ -603,6 +623,8 @@ int main() {
       {"on_follow_a_joint_target_past_the_range_ramps_and_is_a_miss",
        on_follow_a_joint_target_past_the_range_ramps_and_is_a_miss},
       {"a_joint_target_steps_as_a_guarded_stream", a_joint_target_steps_as_a_guarded_stream},
+      {"with_a_brake_a_joint_target_in_the_band_rests_on_its_edge_and_one_past_the_range_holds",
+       with_a_brake_a_joint_target_in_the_band_rests_on_its_edge_and_one_past_the_range_holds},
       {"a_held_arm_keeps_the_joints_sent_within_the_standoff", a_held_arm_keeps_the_joints_sent_within_the_standoff},
       {"an_arm_moved_away_starts_at_rest_within_the_standoff", an_arm_moved_away_starts_at_rest_within_the_standoff},
       {"a_reset_starts_at_rest_and_a_first_step_starts_from_the_joints_read",
