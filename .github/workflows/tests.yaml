@@ -112,9 +112,12 @@ jobs:
 
       - name: Run the geometry tests
         run: |
-          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Wmissing-braces -I include -I tests -isystem /usr/include/eigen3 \
             tests/test_geometry.cpp -o test_geometry
           ./test_geometry
+          g++ -std=c++17 -O2 -march=x86-64-v3 -ffp-contract=fast -Wall -Wextra -Werror -Wmissing-braces -I include \
+            -I tests -isystem /usr/include/eigen3 tests/test_geometry.cpp -o test_geometry_fma
+          ./test_geometry_fma
 
       # The wheels build with -ffp-contract=off, so that a CPU with fused multiply-add gives the same bits as one with none.
       # The g++ of the runner targets x86-64-v3 by default, so the build with no fused multiply-add names -march=x86-64.

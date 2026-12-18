@@ -1,5 +1,10 @@
+#include <cstdint>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include <pybind11/eigen.h>
 #include <pybind11/numpy.h>
@@ -336,14 +341,13 @@ PYBIND11_MODULE(_core, m) {
       .def("set_limits", &sk::JointStream::set_limits, py::arg("limits"))
       .def("travel_time", &sk::JointStream::travel_time, py::arg("goal"), py::arg("dt"), py::arg("most") = 600.0);
 
-  using PointRows = Eigen::Matrix<double, Eigen::Dynamic, 3, Eigen::RowMajor>;
   py::class_<sk::LinkPoints>(m, "LinkPoints")
-      .def(py::init([](int link, const PointRows& points, const Eigen::VectorXd& cover, double clearance) {
+      .def(py::init([](int link, const sk::PointRows& points, const Eigen::VectorXd& cover, double clearance) {
              return sk::LinkPoints{link, points.transpose(), cover, clearance};
            }),
            py::arg("link"), py::arg("points"), py::arg("cover"), py::arg("clearance"))
       .def_readonly("link", &sk::LinkPoints::link)
-      .def_property_readonly("points", [](const sk::LinkPoints& l) { return PointRows(l.points.transpose()); })
+      .def_property_readonly("points", [](const sk::LinkPoints& l) { return sk::PointRows(l.points.transpose()); })
       .def_readonly("cover", &sk::LinkPoints::cover)
       .def_readonly("clearance", &sk::LinkPoints::clearance);
 
@@ -637,6 +641,8 @@ PYBIND11_MODULE(_core, m) {
       .def("step", step(sk::JointTarget{}), py::arg("target"), py::arg("q_read"), py::arg("dt"),
            py::arg("others") = Others{}, py::call_guard<py::gil_scoped_release>());
 
+  // These geometry functions release the GIL while reading zero-copy Eigen::Map views of caller-owned NumPy arrays;
+  // callers must not mutate those arrays concurrently from another thread.
   using Array = py::array_t<double, py::array::c_style | py::array::forcecast>;
   m.def(
       "capsules_touching",
