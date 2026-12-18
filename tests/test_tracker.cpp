@@ -31,6 +31,7 @@ using shared_kinematics::OnMiss;
 using shared_kinematics::OtherBody;
 using shared_kinematics::Plane;
 using shared_kinematics::PoseTarget;
+using shared_kinematics::RangeBrake;
 using shared_kinematics::RateLimits;
 using shared_kinematics::StreamTick;
 using shared_kinematics::Tracker;
@@ -168,11 +169,14 @@ void on_follow_a_joint_target_past_the_range_ramps_and_is_a_miss() {
   check(steps.back().q == back, "the return does not rest on the joint target");
 }
 
+struct TrackerRun {
+  std::vector<VectorXd> sent;  // the joints sent on each tick
+  bool stops_above_the_desk = false;
+};
+
 // With no slide, a joint target inside the window steps as a GuardedStream with the caps and the guard of the tracker,
 // late ticks too.
-void a_joint_target_steps_as_a_guarded_stream() {
-  TrackParams params = yam_like(7);
-  params.slide_band = 0.0;
+TrackerRun a_joint_target_steps_as_a_guarded_stream_with(const TrackParams& params) {
   Tracker k = tracker(fr3::model(), fr3::box(), params);
   const shared_kinematics::Chain& chain = k.guard().model().chain;
   const VectorXd margin = VectorXd::Constant(7, k.guard().params().joint_limit_margin);
@@ -184,6 +188,7 @@ void a_joint_target_steps_as_a_guarded_stream() {
   k.reset(fr3::low());
   g.stream().reset(fr3::low(), 0.0);
   double now = 0.0;
+  TrackerRun run;
   for (int i = 1; i <= 200; ++i) {
     const double dt = i % 7 == 3 ? 2.3 * kDt : kDt;
     now += dt;
@@ -192,9 +197,22 @@ void a_joint_target_steps_as_a_guarded_stream() {
     const StreamTick t = g.tick(target, read, now);
     check(s.q == t.step.q && s.dq == t.step.dq && s.goal == t.goal,
           "tick " + std::to_string(i) + " is not the tick of the guarded stream");
+    run.sent.push_back(s.q);
   }
-  check((*k.sent() - target).norm() > 0.05 && holds(k.step(JointTarget{target}, *k.sent(), kDt), Hold::kSide),
-        "the tracker does not stop above the desk");
+  run.stops_above_the_desk =
+      (*k.sent() - target).norm() > 0.05 && holds(k.step(JointTarget{target}, *k.sent(), kDt), Hold::kSide);
+  return run;
+}
+
+void a_joint_target_steps_as_a_guarded_stream() {
+  TrackParams params = yam_like(7);
+  params.slide_band = 0.0;
+  const TrackerRun free = a_joint_target_steps_as_a_guarded_stream_with(params);
+  check(free.stops_above_the_desk, "the tracker does not stop above the desk");
+  // A range brake in the caps of the tracker goes to its limiter: rest bands of 1.33 rad slow the run.
+  params.caps.brake = RangeBrake{VectorXd::Constant(7, kAccel / 2), VectorXd::Constant(7, 4.0)};
+  check(a_joint_target_steps_as_a_guarded_stream_with(params).sent != free.sent,
+        "the range brake does not change the run of the tracker");
 }
 
 // An arm that does not follow: the joints sent stay within the standoff of the joints read, and stop there.
@@ -543,6 +561,10 @@ void each_input_with_no_meaning_is_refused() {
   params.caps.max_accel(2) = 0.0;
   check(message([&] { tracker(model, {}, params); }).rfind("TrackParams.max_accel", 0) == 0,
         "the check of the caps does not name TrackParams");
+  params = yam_like(6);
+  params.caps.brake = RangeBrake{VectorXd::Constant(6, 2 * kAccel), VectorXd::Zero(6)};
+  check(message([&] { tracker(model, {}, params); }) == "TrackParams.brake.accel of joint 0 is above max_accel",
+        "a brake accel above max_accel is taken");
   const std::vector<Plane> named_as_other = {
       fr3::side("other:wall", shared_kinematics::SideKind::kVirtual, {0, -1, 0}, {0, 0.6, 0}, 0.0)};
   check(refused([&] { tracker(model, named_as_other); }), "a side named as another body is taken");

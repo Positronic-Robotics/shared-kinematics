@@ -43,15 +43,25 @@ def yam_like(**change) -> sk.RateLimits:
     return sk.RateLimits(**(limits | change))
 
 
+def with_brake(limits: sk.RateLimits, accel, offset) -> sk.RateLimits:
+    """`limits` with a range brake of `accel` and `offset` on each joint."""
+    n = len(limits.max_speed)
+    brake = sk.RangeBrake(accel=np.broadcast_to(accel, n), offset=np.broadcast_to(offset, n))
+    caps = {'max_speed': limits.max_speed, 'max_accel': limits.max_accel, 'max_dt': limits.max_dt}
+    return sk.RateLimits(**caps, lower=limits.lower, upper=limits.upper, brake=brake)
+
+
 def test_the_binding_gives_the_bits_of_the_cpp_core_on_each_recorded_case():
-    """The module builds with no fused multiply-add, so each step has the bits of tests/rate_cases.txt."""
+    """The module builds with no fused multiply-add, so each step has the bits of tests/rate_cases.txt. The brake at
+    max_accel with offset 0 is the brake with none set."""
     cases = [read_case(line) for line in CASES.read_text().splitlines()]
     assert len(cases) >= 80
     for c in cases:
-        out = sk.RateLimiter(c.limits).step(c.q, c.dq, c.goal, c.dt)
-        np.testing.assert_array_equal(out.q, c.out_q, err_msg=c.label)
-        np.testing.assert_array_equal(out.dq, c.out_dq, err_msg=c.label)
-        assert (out.accel_bound, out.joint_limit) == (c.accel_bound, c.joint_limit), c.label
+        for limits in (c.limits, with_brake(c.limits, c.limits.max_accel, 0.0)):
+            out = sk.RateLimiter(limits).step(c.q, c.dq, c.goal, c.dt)
+            np.testing.assert_array_equal(out.q, c.out_q, err_msg=c.label)
+            np.testing.assert_array_equal(out.dq, c.out_dq, err_msg=c.label)
+            assert (out.accel_bound, out.joint_limit) == (c.accel_bound, c.joint_limit), c.label
 
 
 def test_a_far_goal_from_rest_ramps_and_lands_on_the_goal():
@@ -185,13 +195,69 @@ def test_the_step_bounds_brake_at_the_stop_speed():
     assert most[3] == sk.RateLimiter.stop_speed(1.6 - q[3], 0.01, 12.0) * 0.01
 
 
+def test_the_stop_speed_with_an_offset_is_the_closed_form_of_its_law():
+    rng = np.random.default_rng(13)
+    distance, dt = rng.uniform(-0.2, 2.0, 1000), rng.uniform(0.0, 0.1, 1000)
+    accel, offset = rng.uniform(0.5, 30.0, 1000), rng.uniform(0.0, 0.5, 1000)
+    v = sk.RateLimiter.stop_speed(distance, dt, accel, offset)
+    b = accel * dt + offset
+    root = np.sqrt(np.maximum(0.0, b**2 + 2 * accel * distance - offset**2))
+    np.testing.assert_allclose(v, np.maximum(0.0, root - b), rtol=0, atol=1e-14 * (root + b).max())
+    assert np.all(v[distance <= offset**2 / (2 * accel)] == 0.0)
+    assert 0 < np.count_nonzero(v) < v.size
+    assert sk.RateLimiter.stop_speed(0.3, 0.01, 12.0, offset=0.0) == sk.RateLimiter.stop_speed(0.3, 0.01, 12.0)
+
+
+def test_a_tick_of_no_time_is_a_hold():
+    limiter = sk.RateLimiter(with_brake(yam_like(), 6.0, 0.3))
+    q, dq = np.array([0.0, 1.0, 3.7, 0.0, -0.4, 1.0]), np.array([0.5, -1.0, 2.0, 0.0, 4.0, -0.1])
+    out = limiter.step(q, dq, q + 0.5, 0.0)
+    assert np.array_equal(out.q, q) and np.array_equal(out.dq, dq) and out.dt == 0.0
+    assert not out.accel_bound and out.joint_limit == []
+    bounds = limiter.step_bounds(q, dq, 0.0)
+    assert not bounds.least.any() and not bounds.most.any()
+    distance = np.array([0.5, 2.0])
+    np.testing.assert_allclose(
+        sk.RateLimiter.stop_speed(distance, 0.0, 6.0, 0.3), np.sqrt(12.0 * distance) - 0.3, rtol=1e-14
+    )
+
+
+def test_each_step_and_its_bounds_keep_the_range_brake():
+    rng = np.random.default_rng(17)
+    limits = with_brake(yam_like(), 6.0, 0.3)
+    limiter = sk.RateLimiter(limits)
+    braked = 0
+    for _ in range(500):
+        # Some joints start past their range or in the rest band, and some faster than the brake.
+        q, dq = rng.uniform(-3.5, 3.5, 6), rng.uniform(-4.0, 4.0, 6)
+        dt = 0.01 * rng.uniform(0.2, 3.0)
+        h = min(dt, 0.01)
+        out = limiter.step(q, dq, q + rng.uniform(-4.0, 4.0, 6), dt)
+        bounds = limiter.step_bounds(q, dq, dt)
+        up = sk.RateLimiter.stop_speed(limits.upper - q, h, 6.0, 0.3)
+        down = -sk.RateLimiter.stop_speed(q - limits.lower, h, 6.0, 0.3)
+        assert np.all(np.isfinite(out.q)) and np.all(np.isfinite(out.dq))
+        assert np.all(out.dq <= up + 1e-12 + 1e-14 / h) and np.all(out.dq >= down - 1e-12 - 1e-14 / h)
+        assert np.all(bounds.most <= up * h) and np.all(bounds.least >= down * h)
+        braked += bool(out.joint_limit)
+    assert braked > 100
+
+
 @pytest.mark.parametrize(
-    ('distance', 'dt', 'accel', 'name'),
-    [(np.nan, 0.01, 12.0, 'distance'), (0.2, 0.0, 12.0, 'dt'), (0.2, np.inf, 12.0, 'dt'), (0.2, 0.01, 0.0, 'accel')],
+    ('distance', 'dt', 'accel', 'offset', 'name'),
+    [
+        (np.nan, 0.01, 12.0, 0.0, 'distance'),
+        (0.2, -0.01, 12.0, 0.0, 'dt'),
+        (0.2, np.inf, 12.0, 0.0, 'dt'),
+        (0.2, 0.01, 0.0, 0.0, 'accel'),
+        (0.2, 0.01, 12.0, -0.1, 'offset'),
+        (0.2, 0.01, 12.0, np.nan, 'offset'),
+        (0.2, 0.01, np.inf, 0.1, 'offset'),
+    ],
 )
-def test_a_stop_speed_with_no_meaning_is_refused(distance, dt, accel, name):
+def test_a_stop_speed_with_no_meaning_is_refused(distance, dt, accel, offset, name):
     with pytest.raises(ValueError, match=name):
-        sk.RateLimiter.stop_speed(distance, dt, accel)
+        sk.RateLimiter.stop_speed(distance, dt, accel, offset)
 
 
 @pytest.mark.parametrize(
@@ -210,14 +276,36 @@ def test_limits_with_no_meaning_are_refused(change):
         sk.RateLimiter(yam_like(**change))
 
 
+@pytest.mark.parametrize(
+    ('accel', 'offset', 'message'),
+    [
+        (np.full(6, 12.5), 0.0, 'brake.accel of joint 0 is above max_accel'),
+        (np.full(6, np.inf), 0.0, 'brake.accel of joint 0 is above max_accel'),
+        (np.zeros(6), 0.0, 'brake.accel of joint 0 is not above 0'),
+        (np.full(6, 6.0), -0.1, 'brake.offset of joint 0 is not finite and 0 or more'),
+        (np.full(5, 6.0), 0.0, 'brake.accel does not have 6 joints'),
+    ],
+)
+def test_a_range_brake_with_no_meaning_is_refused(accel, offset, message):
+    with pytest.raises(ValueError, match=message):
+        sk.RateLimiter(yam_like(brake=sk.RangeBrake(accel=accel, offset=np.full(6, offset))))
+
+
+def test_an_offset_with_an_infinite_brake_accel_is_refused():
+    limits = with_brake(yam_like(max_accel=np.full(6, np.inf)), np.inf, 0.0)
+    sk.RateLimiter(limits)
+    with pytest.raises(ValueError, match='brake.offset of joint 0 is not 0 with an infinite brake.accel'):
+        sk.RateLimiter(with_brake(limits, np.inf, 0.1))
+
+
 def test_a_step_with_no_meaning_is_refused():
     limiter = sk.RateLimiter(yam_like())
     q = np.zeros(6)
     with pytest.raises(ValueError, match='dt'):
-        limiter.step(q, q, q, 0.0)
+        limiter.step(q, q, q, -0.01)
     with pytest.raises(ValueError, match='goal'):
         limiter.step(q, q, np.zeros(7), 0.01)
     with pytest.raises(ValueError, match='dq'):
         limiter.step(q, np.full(6, np.nan), q, 0.01)
     with pytest.raises(ValueError, match='dt'):
-        limiter.step_bounds(q, q, 0.0)
+        limiter.step_bounds(q, q, -0.01)

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -14,12 +15,20 @@
 
 namespace shared_kinematics {
 
+// The range brake: toward a side, a joint moves at most max(0, v), (v + offset)^2 = 2 accel (d - v dt), with d the
+// rest to that side. One entry per joint.
+struct RangeBrake {
+  Eigen::VectorXd accel;   // rad/s^2, above 0, at most max_accel; +inf stops at the side with no taper, needs offset 0
+  Eigen::VectorXd offset;  // rad/s, finite, 0 or more
+};
+
 // The caps of a step, one entry per joint.
 struct RateCaps {
   Eigen::VectorXd max_speed;  // rad/s
   Eigen::VectorXd max_accel;  // rad/s^2; +inf is no acceleration cap
   // The most time that one step counts, s: the control period, so a late tick does not catch up. 0 is refused.
   double max_dt = 0.0;
+  std::optional<RangeBrake> brake = std::nullopt;  // none: the brake at max_accel with offset 0
 
   // Refuses caps that do not have `joints` entries or that have no meaning. `owner` names the struct in a message.
   void check(Eigen::Index joints, const std::string& owner) const {
@@ -32,6 +41,23 @@ struct RateCaps {
       require::cap(max_accel(j), owner + ".max_accel" + joint);
     }
     require::positive(max_dt, owner + ".max_dt");
+    if (brake) check_brake(joints, owner);
+  }
+
+ private:
+  void check_brake(Eigen::Index joints, const std::string& owner) const {
+    for (const auto& [values, name] : {std::pair{&brake->accel, "accel"}, std::pair{&brake->offset, "offset"}})
+      if (values->size() != joints)
+        throw std::invalid_argument(owner + ".brake." + name + " does not have " + std::to_string(joints) + " joints");
+    for (Eigen::Index j = 0; j < joints; ++j) {
+      const std::string joint = " of joint " + std::to_string(j);
+      require::cap(brake->accel(j), owner + ".brake.accel" + joint);
+      require::nonnegative(brake->offset(j), owner + ".brake.offset" + joint);
+      if (brake->accel(j) > max_accel(j))
+        throw std::invalid_argument(owner + ".brake.accel" + joint + " is above max_accel");
+      if (std::isinf(brake->accel(j)) && brake->offset(j) != 0)
+        throw std::invalid_argument(owner + ".brake.offset" + joint + " is not 0 with an infinite brake.accel");
+    }
   }
 };
 
@@ -72,13 +98,19 @@ class RateLimiter {
   int joint_count() const { return static_cast<int>(limits_.caps.max_speed.size()); }
 
   // One step of dt s from the joints `q` at the speeds `dq` (0 at rest) toward `goal`. The README states the rules.
+  // A step of dt 0 is a hold: q at the speeds dq.
   RateStep step(const Eigen::VectorXd& q, const Eigen::VectorXd& dq, const Eigen::VectorXd& goal, double dt) const {
     check_joints(q, "q");
     check_joints(dq, "dq");
     check_joints(goal, "goal");
-    require::positive(dt, "dt");
-    const double h = std::min(dt, limits_.caps.max_dt);
+    require::nonnegative(dt, "dt");
     RateStep out;
+    if (dt == 0) {
+      out.q = q;
+      out.dq = dq;
+      return out;
+    }
+    const double h = std::min(dt, limits_.caps.max_dt);
     out.dt = h;
     const Eigen::VectorXd aim = inside_range(q, goal, out.joint_limit);
     const double rate = line_rate(q, aim, h);
@@ -104,23 +136,23 @@ class RateLimiter {
   }
 
   // The bounds of step(q, dq, goal, dt).q - q over all goals, per joint. A turn inside them keeps the caps and the
-  // range brake of that joint.
+  // range brake of that joint. Both are 0 for dt 0.
   StepBounds step_bounds(const Eigen::VectorXd& q, const Eigen::VectorXd& dq, double dt) const {
     check_joints(q, "q");
     check_joints(dq, "dq");
-    require::positive(dt, "dt");
+    require::nonnegative(dt, "dt");
+    StepBounds out{Eigen::VectorXd::Zero(joint_count()), Eigen::VectorXd::Zero(joint_count())};
+    if (dt == 0) return out;
     const double h = std::min(dt, limits_.caps.max_dt);
-    StepBounds out{Eigen::VectorXd(joint_count()), Eigen::VectorXd(joint_count())};
     for (int j = 0; j < joint_count(); ++j) {
       // The speed of a step lies between dq and a wanted speed inside the speed cap, within the acceleration cap.
       const double change = limits_.caps.max_accel(j) * h;
       const double cap = limits_.caps.max_speed(j);
       const double low = std::max(dq(j) - change, std::min(dq(j), -cap));
       const double high = std::min(dq(j) + change, std::max(dq(j), cap));
-      const double up = stop_speed(limits_.upper(j) - q(j), h, limits_.caps.max_accel(j));
-      const double down = -stop_speed(q(j) - limits_.lower(j), h, limits_.caps.max_accel(j));
-      out.least(j) = std::clamp(low, down, up) * h;
-      out.most(j) = std::clamp(high, down, up) * h;
+      const RangeSpeeds range = range_speeds(j, q(j), h);
+      out.least(j) = std::clamp(low, range.down, range.up) * h;
+      out.most(j) = std::clamp(high, range.down, range.up) * h;
     }
     return out;
   }
@@ -148,24 +180,43 @@ class RateLimiter {
     return part < 1.0 ? Eigen::VectorXd(part * move) : move;
   }
 
-  // The highest speed, rad/s, of a step of `dt` s after which a joint can still stop within the rest of `distance`,
-  // rad, at the acceleration cap `accel`, rad/s^2 (+inf is no cap). 0 for a distance that is not above 0, and +inf for
-  // an infinite distance: no limit on that side.
-  static double stop_speed(double distance, double dt, double accel) {
+  // The highest speed v, rad/s, of a step of `dt` s toward a side `distance` rad away: the root of (v + offset)^2 =
+  // 2 accel (distance - v dt). `accel` is in rad/s^2 (+inf is no cap and needs offset 0), `offset` in rad/s. With
+  // offset 0, the joint can still stop within the rest after the step. v is 0 in the rest band, distance <= offset^2 /
+  // (2 accel), which includes a distance below 0. v is +inf for an infinite distance: no limit on that side. dt 0
+  // gives sqrt(2 accel distance) - offset, which bounds v for every dt.
+  static double stop_speed(double distance, double dt, double accel, double offset = 0.0) {
     require::not_nan(distance, "distance");
-    require::positive(dt, "dt");
+    require::nonnegative(dt, "dt");
     require::cap(accel, "accel");
+    require::nonnegative(offset, "offset");
+    if (std::isinf(accel) && offset != 0) throw std::invalid_argument("offset is not 0 with an infinite accel");
     if (distance == std::numeric_limits<double>::infinity()) return distance;
-    return distance > 0 ? distance * stop_rate(distance, dt, accel) : 0.0;
+    const double rest = distance - offset * offset / (2.0 * accel);
+    return rest > 0 ? rest * stop_rate(rest, dt, accel, offset) : 0.0;
   }
 
  private:
-  // stop_speed / distance, for a distance above 0: the v of v^2 + 2 a h v = 2 a distance, per rad. This root form
-  // does not subtract two near-equal numbers when distance is small.
-  static double stop_rate(double distance, double h, double a) {
-    if (std::isinf(a)) return 1.0 / h;  // the joint stops at once, so it may reach the end of distance in this step
-    const double brake = a * h;
-    return 2.0 * a / (std::sqrt(brake * brake + 2.0 * a * distance) + brake);
+  // The most speed toward lower (0 or less) and toward upper (0 or more), rad/s, of a joint at q.
+  struct RangeSpeeds {
+    double down;
+    double up;
+  };
+
+  // stop_speed / rest, for a rest above 0: the v of v^2 + 2 b v = 2 a rest, b = a h + offset, per rad. This root form
+  // does not subtract two near-equal numbers when rest is small.
+  static double stop_rate(double rest, double h, double a, double offset = 0.0) {
+    if (std::isinf(a)) return 1.0 / h;  // the joint stops at once, so it may reach the end of rest in this step
+    const double brake = a * h + offset;
+    return 2.0 * a / (std::sqrt(brake * brake + 2.0 * a * rest) + brake);
+  }
+
+  // The range brake of joint j at q for a step of h s.
+  RangeSpeeds range_speeds(int j, double q, double h) const {
+    const RateCaps& caps = limits_.caps;
+    const double accel = caps.brake ? caps.brake->accel(j) : caps.max_accel(j);
+    const double offset = caps.brake ? caps.brake->offset(j) : 0.0;
+    return {-stop_speed(q - limits_.lower(j), h, accel, offset), stop_speed(limits_.upper(j) - q, h, accel, offset)};
   }
 
   // goal_within_range, and each joint whose goal it moves.
@@ -201,15 +252,14 @@ class RateLimiter {
     return bound ? Eigen::VectorXd(dq + scale * change) : wanted;
   }
 
-  // Cuts the speed of each joint that cannot stop inside the joint range, and returns those joints. This brake may
-  // pass the acceleration cap only after a goal change that leaves a joint too fast near its limit.
+  // Cuts the speed of each joint that passes its range brake, and returns those joints. This brake may pass the
+  // acceleration cap only when a joint comes too fast near its limit, for example after a goal change.
   std::vector<int> brake_at_range(const Eigen::VectorXd& q, double h, Eigen::VectorXd& speeds) const {
     std::vector<int> braked;
     for (int j = 0; j < joint_count(); ++j) {
-      const double up = stop_speed(limits_.upper(j) - q(j), h, limits_.caps.max_accel(j));
-      const double down = -stop_speed(q(j) - limits_.lower(j), h, limits_.caps.max_accel(j));
-      if (speeds(j) <= up && speeds(j) >= down) continue;
-      speeds(j) = std::clamp(speeds(j), down, up);
+      const RangeSpeeds range = range_speeds(j, q(j), h);
+      if (speeds(j) <= range.up && speeds(j) >= range.down) continue;
+      speeds(j) = std::clamp(speeds(j), range.down, range.up);
       braked.push_back(j);
     }
     return braked;

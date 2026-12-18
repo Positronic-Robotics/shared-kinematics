@@ -118,6 +118,12 @@ def _models(fr3):
             {'max_speed': ONES, 'max_accel': ONES, 'lower': -ONES, 'upper': ONES, 'max_dt': 0.01},
             sk.RateLimiter,
         ),
+        'RangeBrake': (
+            {'accel': ONES, 'offset': ONES},
+            lambda b: sk.RateLimiter(
+                sk.RateLimits(max_speed=ONES, max_accel=ONES, lower=-ONES, upper=ONES, max_dt=0.01, brake=b)
+            ),
+        ),
         'RateLimiter': ({'limits': limits}, lambda r: r),
         'JointStream': ({'limits': limits, 'rest_after': 0.04}, lambda s: s),
         'GuardedStream': ({'stream': sk.JointStream(arm_limits, 0.04), 'guard': sk.Guard(fr3)}, lambda g: g),

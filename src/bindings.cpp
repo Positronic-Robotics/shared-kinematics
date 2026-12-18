@@ -27,7 +27,9 @@ template <class Owner>
 void def_caps(py::class_<Owner>& owner) {
   owner.def_property_readonly("max_speed", [](const Owner& o) -> const Eigen::VectorXd& { return o.caps.max_speed; })
       .def_property_readonly("max_accel", [](const Owner& o) -> const Eigen::VectorXd& { return o.caps.max_accel; })
-      .def_property_readonly("max_dt", [](const Owner& o) { return o.caps.max_dt; });
+      .def_property_readonly("max_dt", [](const Owner& o) { return o.caps.max_dt; })
+      .def_property_readonly("brake",
+                             [](const Owner& o) -> const std::optional<sk::RangeBrake>& { return o.caps.brake; });
 }
 
 // Tracker::step releases the GIL, so the lock keeps two threads from stepping one tracker at once.
@@ -240,15 +242,23 @@ PYBIND11_MODULE(_core, m) {
       .def("capsules_at", &sk::Guard::capsules_at, py::arg("q"))
       .def("swept_capsules", &sk::Guard::swept_capsules, py::arg("q_from"), py::arg("q_to"));
 
+  py::class_<sk::RangeBrake>(m, "RangeBrake")
+      .def(py::init([](Eigen::VectorXd accel, Eigen::VectorXd offset) {
+             return sk::RangeBrake{std::move(accel), std::move(offset)};
+           }),
+           py::kw_only(), py::arg("accel"), py::arg("offset"))
+      .def_readonly("accel", &sk::RangeBrake::accel)
+      .def_readonly("offset", &sk::RangeBrake::offset);
+
   py::class_<sk::RateLimits> rate_limits(m, "RateLimits");
   rate_limits
       .def(py::init([](Eigen::VectorXd max_speed, Eigen::VectorXd max_accel, Eigen::VectorXd lower,
-                       Eigen::VectorXd upper, double max_dt) {
-             return sk::RateLimits{
-                 sk::RateCaps{std::move(max_speed), std::move(max_accel), max_dt}, std::move(lower), std::move(upper)};
+                       Eigen::VectorXd upper, double max_dt, std::optional<sk::RangeBrake> brake) {
+             return sk::RateLimits{sk::RateCaps{std::move(max_speed), std::move(max_accel), max_dt, std::move(brake)},
+                                   std::move(lower), std::move(upper)};
            }),
            py::kw_only(), py::arg("max_speed"), py::arg("max_accel"), py::arg("lower"), py::arg("upper"),
-           py::arg("max_dt"))
+           py::arg("max_dt"), py::arg("brake") = py::none())
       .def_readonly("lower", &sk::RateLimits::lower)
       .def_readonly("upper", &sk::RateLimits::upper);
   def_caps(rate_limits);
@@ -271,7 +281,7 @@ PYBIND11_MODULE(_core, m) {
       .def("step", &sk::RateLimiter::step, py::arg("q"), py::arg("dq"), py::arg("goal"), py::arg("dt"))
       .def("step_bounds", &sk::RateLimiter::step_bounds, py::arg("q"), py::arg("dq"), py::arg("dt"))
       .def_static("stop_speed", py::vectorize(&sk::RateLimiter::stop_speed), py::arg("distance"), py::arg("dt"),
-                  py::arg("accel"));
+                  py::arg("accel"), py::arg("offset") = 0.0);
 
   // sent and speeds are copies: the stream changes them on each step.
   py::class_<sk::JointStream>(m, "JointStream")
@@ -524,14 +534,15 @@ PYBIND11_MODULE(_core, m) {
   py::class_<sk::TrackParams> track_params(m, "TrackParams");
   track_params
       .def(py::init([](Eigen::VectorXd max_speed, Eigen::VectorXd max_accel, double max_dt, double standoff,
-                       double slide_band, double reach_tolerance, sk::ReachParams reach, sk::OnMiss on_miss) {
-             sk::RateCaps caps{std::move(max_speed), std::move(max_accel), max_dt};
+                       double slide_band, double reach_tolerance, sk::ReachParams reach, sk::OnMiss on_miss,
+                       std::optional<sk::RangeBrake> brake) {
+             sk::RateCaps caps{std::move(max_speed), std::move(max_accel), max_dt, std::move(brake)};
              return sk::TrackParams{std::move(caps), standoff, slide_band, reach_tolerance, std::move(reach), on_miss};
            }),
            py::kw_only(), py::arg("max_speed"), py::arg("max_accel"), py::arg("max_dt"),
            py::arg("standoff") = track.standoff, py::arg("slide_band") = track.slide_band,
            py::arg("reach_tolerance") = track.reach_tolerance, py::arg("reach") = track.reach,
-           py::arg("on_miss") = track.on_miss)
+           py::arg("on_miss") = track.on_miss, py::arg("brake") = py::none())
       .def_readonly("standoff", &sk::TrackParams::standoff)
       .def_readonly("slide_band", &sk::TrackParams::slide_band)
       .def_readonly("reach_tolerance", &sk::TrackParams::reach_tolerance)
