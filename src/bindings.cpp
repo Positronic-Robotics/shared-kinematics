@@ -44,6 +44,15 @@ struct LockedObstacleCheck {
   std::mutex lock;
 };
 
+template <int Cols>
+Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Cols, Eigen::RowMajor>> map_rows(
+    const py::array_t<double, py::array::c_style | py::array::forcecast>& arr, std::string_view name) {
+  if (arr.ndim() != 2 || arr.shape(1) != Cols) {
+    throw std::invalid_argument(std::string(name) + " must have shape (N, " + std::to_string(Cols) + ")");
+  }
+  return {arr.data(), arr.shape(0), Cols};
+}
+
 }  // namespace
 
 PYBIND11_MODULE(_core, m) {
@@ -627,4 +636,52 @@ PYBIND11_MODULE(_core, m) {
            py::arg("others") = Others{}, py::call_guard<py::gil_scoped_release>())
       .def("step", step(sk::JointTarget{}), py::arg("target"), py::arg("q_read"), py::arg("dt"),
            py::arg("others") = Others{}, py::call_guard<py::gil_scoped_release>());
+
+  using Array = py::array_t<double, py::array::c_style | py::array::forcecast>;
+  m.def(
+      "capsules_touching",
+      [](const Array& first, const Array& second) {
+        const auto a = map_rows<7>(first, "first");
+        const auto b = map_rows<7>(second, "second");
+        std::vector<std::uint8_t> hits;
+        {
+          const py::gil_scoped_release release;
+          hits = sk::capsules_touching(a, b);
+        }
+        py::array_t<bool> out(static_cast<py::ssize_t>(hits.size()));
+        bool* dst = out.mutable_data();
+        for (std::size_t i = 0; i < hits.size(); ++i) dst[i] = hits[i] != 0;
+        return out;
+      },
+      py::arg("first"), py::arg("second"));
+
+  m.def(
+      "capsules_overlap",
+      [](const Array& first, const Array& second) {
+        const auto a = map_rows<7>(first, "first");
+        const auto b = map_rows<7>(second, "second");
+        const py::gil_scoped_release release;
+        return sk::capsules_overlap(a, b);
+      },
+      py::arg("first"), py::arg("second"));
+
+  m.def(
+      "capsules_lie_inside",
+      [](const Array& inner, const Array& outer) {
+        const auto a = map_rows<7>(inner, "inner");
+        const auto b = map_rows<7>(outer, "outer");
+        const py::gil_scoped_release release;
+        return sk::capsules_lie_inside(a, b);
+      },
+      py::arg("inner"), py::arg("outer"));
+
+  m.def(
+      "hull_distance",
+      [](const Array& first, const Array& second) {
+        const auto a = map_rows<3>(first, "first");
+        const auto b = map_rows<3>(second, "second");
+        const py::gil_scoped_release release;
+        return sk::hull_distance(a, b);
+      },
+      py::arg("first"), py::arg("second"));
 }

@@ -110,6 +110,12 @@ jobs:
             tests/test_obstacle_check.cpp -o test_obstacle_check
           ./test_obstacle_check
 
+      - name: Run the geometry tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            tests/test_geometry.cpp -o test_geometry
+          ./test_geometry
+
       # The wheels build with -ffp-contract=off, so that a CPU with fused multiply-add gives the same bits as one with none.
       # The g++ of the runner targets x86-64-v3 by default, so the build with no fused multiply-add names -march=x86-64.
       - name: Check the bits of the obstacle check with fused multiply-add and no contraction
