@@ -243,6 +243,11 @@ LINEAR_4310_TRAVEL = 0.0475
 # The finger narrows toward its tip: one capsule per height band keeps it close at a tilt. The cuts are z in the
 # flange axes, m.
 LINEAR_4310_FINGER_CUTS = (-0.115, -0.085)
+# The housing is a column on a plate that is wider than the column, with its top face at z -0.045. One capsule holds
+# the column, and one each strip of the plate, cut at x; in the flange axes, m. The strips meet edge to edge, so the
+# fit cuts the mesh, not its points: each capsule then holds all of the surface up to its cuts.
+LINEAR_4310_PLATE_TOP = -0.0445
+LINEAR_4310_PLATE_CUTS = (-0.0162, 0.0, 0.0162)
 
 # The YAM grow: on a link of two capsules, the surface between the samples at the cut stays inside
 YAM_GROW = 0.001
@@ -262,6 +267,26 @@ def slabs(points: np.ndarray, axis: int, cuts: tuple[float, ...]) -> list[np.nda
     return [points[(points[:, axis] >= lo) & (points[:, axis] <= hi)] for lo, hi in itertools.pairwise(edges)]
 
 
+def mesh_slabs(mesh: trimesh.Trimesh, axis: int, cuts: tuple[float, ...]) -> list[trimesh.Trimesh]:
+    """The parts of `mesh` between each two cuts across `axis` (m, ascending). A cut splits each face that crosses it,
+    so the vertices of a part hold all of its surface in their hull."""
+    normal = np.eye(3)[axis]
+
+    def keep(part: trimesh.Trimesh, side: np.ndarray, at: float) -> trimesh.Trimesh:
+        vertices, faces = trimesh.intersections.slice_faces_plane(part.vertices, part.faces, side, normal * at)[:2]
+        return trimesh.Trimesh(vertices, faces, process=False)
+
+    parts = []
+    for lo, hi in itertools.pairwise((-np.inf, *cuts, np.inf)):
+        part = mesh
+        if lo > -np.inf:
+            part = keep(part, normal, lo)
+        if hi < np.inf:
+            part = keep(part, -normal, hi)
+        parts.append(part)
+    return parts
+
+
 def linear_4310_finger(side: str, opening: float) -> np.ndarray:
     """The mesh points of one linear_4310 finger in the flange frame, `opening` m from closed."""
     (joint_xyz, joint_rpy), (xyz, rpy) = LINEAR_4310_FINGERS[side]
@@ -270,8 +295,10 @@ def linear_4310_finger(side: str, opening: float) -> np.ndarray:
 
 
 def linear_4310_capsules() -> list[dict]:
-    housing = moved(trimesh.load(MESHES / 'linear_4310' / 'gripper.stl'), transform(*LINEAR_4310_HOUSING))
-    out = rows('body', None, fit(housing), 'rigid', True)
+    housing = trimesh.load(MESHES / 'linear_4310' / 'gripper.stl').apply_transform(transform(*LINEAR_4310_HOUSING))
+    plate, column = mesh_slabs(housing, 2, (LINEAR_4310_PLATE_TOP,))
+    parts = [mesh_points(part) for part in (column, *mesh_slabs(plate, 0, LINEAR_4310_PLATE_CUTS))]
+    out = rows('body', None, [covering(fit_one(part), part) for part in parts], 'rigid', True, numbered=False)
     for side in LINEAR_4310_FINGERS:
         openings = np.linspace(0.0, LINEAR_4310_TRAVEL, GRIP_STEPS)
         points = np.vstack([linear_4310_finger(side, o) for o in openings])

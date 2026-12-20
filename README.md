@@ -561,11 +561,11 @@ The C++ side has no URDF parser. Python reads the URDF and builds the chain (`ch
   `link0` is fixed to the mount and stays out of the plane checks. `link1` turns with joint 1, so the box bounds it.
 - **Gripper table** (`grippers/<gripper>.json`): capsules in the flange axes that hold the gripper over its whole grip
   range. `robotiq_2f85`: one rigid capsule for the housing (to 110 mm from the flange), and on each side one pad
-  capsule for the finger linkage and one for the finger, which bend against a desk. `linear_4310` (the YAM gripper): one
-  rigid capsule for the housing, and on each finger three pad capsules over the whole slide, one per height band, as the
-  finger narrows toward its tip. `wxai_v0_follower` (the Trossen
-  WidowX AI gripper): one rigid capsule for the housing with both carriages, one for the RealSense D405 mount, one for
-  the D405 (the collision box of the URDF), and one pad capsule per finger over the whole slide. The gripper capsules join the plane
+  capsule for the finger linkage and one for the finger, which bend against a desk. `linear_4310` (the YAM gripper): five
+  rigid capsules for the housing (one for its column, and one for each of four strips of the plate under it), and on
+  each finger three pad capsules over the whole slide, one per height band, as the finger narrows toward its tip.
+  `wxai_v0_follower` (the Trossen WidowX AI gripper): one rigid capsule for the housing with both carriages, one for
+  the RealSense D405 mount, one for the D405 (the collision box of the URDF), and one pad capsule per finger over the whole slide. The gripper capsules join the plane
   checks. With `gripper_self_pairs=True`, they also join the self pairs as the group `gripper`, as an attachment
   does: against the groups in `gripper_pairs` of the arm table, or else each link two or more joints from the flange. These pairs keep `GuardParams.gripper_clearance`
   (0.01 m); an attachment pair keeps the clearance of the attachment, and the other self pairs keep the clearance of
