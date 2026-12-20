@@ -295,3 +295,44 @@ def test_a_camera_in_the_link5_mesh_stops_a_move_at_a_self_clearance_of_20_mm():
     result = guard.clip(HOME, CAMERA_IN_LINK5)
     assert result.self_bound
     assert not np.array_equal(result.q, CAMERA_IN_LINK5)
+
+
+YAM_URDF = (Path(__file__).resolve().parents[3] / 'data' / 'yam.urdf').read_text()
+
+
+def test_the_core_puts_a_part_with_a_hull_at_its_lowest_hull_corner_and_moves_that_corner_in_the_gradient():
+    model = sk.load_arm(YAM_URDF, sk.arm_table('yam'), sk.gripper_table('linear_4310'))
+    hulls = {b.capsule.name: b for b in model.bodies if len(b.hull)}
+    assert set(hulls) == {'body', 'left_finger', 'right_finger'}
+    guard = sk.guard(model, desk_and_walls(z=-0.2))
+    sides = {p.name: p for p in guard.planes}
+    rng = np.random.default_rng(3)
+    for q in rng.uniform(-1.0, 1.0, (50, 6)) + np.array([0.0, 1.5, 1.5, 0.0, 0.0, 0.0]):
+        frames = model.chain.frames(q)
+        for row in guard.distances(q).planes:
+            if row.body not in hulls:
+                continue
+            body, side = hulls[row.body], sides[row.side]
+            pose = model.base_pose @ frames[body.capsule.link]
+            corners = np.asarray(body.hull) @ pose[:3, :3].T + pose[:3, 3]
+            values = corners @ side.n + side.d
+            assert row.distance == pytest.approx(values.min(), abs=1e-12)
+            lowest = body.hull[np.argmin(values)]
+            step = 1e-6 * np.eye(6)
+            moved = [
+                (model.base_pose @ model.chain.frames(q + s)[body.capsule.link])[:3] @ np.append(lowest, 1.0)
+                for s in (*step, *-step)
+            ]
+            numeric = (np.array(moved[:6]) - np.array(moved[6:])) @ side.n / 2e-6
+            np.testing.assert_allclose(row.gradient, numeric, atol=1e-6)
+
+
+def test_a_body_with_a_hull_corner_outside_its_capsule_is_refused():
+    model = sk.load_arm(YAM_URDF, sk.arm_table('yam'), sk.gripper_table('linear_4310'))
+    bodies = list(model.bodies)
+    finger = next(i for i, b in enumerate(bodies) if b.capsule.name == 'left_finger')
+    capsule = bodies[finger].capsule
+    far = np.array(capsule.b) + np.array([0.0, 0.0, -capsule.radius - 0.001])
+    bodies[finger] = sk.Body(capsule, sk.Role.PAD, True, np.vstack([bodies[finger].hull, far]))
+    with pytest.raises(ValueError, match='hull'):
+        sk.Guard(sk.ArmModel(model.chain, bodies, model.self_collision, model.base_pose))
