@@ -10,7 +10,7 @@ The core is a header-only C++17 library on Eigen (`include/shared_kinematics`). 
 
 A driver holds one `Guard` per arm. The guard knows the arm model, the box of the rig, and its limits.
 
-- `clip(q_from, q_to, others)` runs once per new target, at policy rate, after the driver's IK. It first keeps each
+- `clip(q_from, q_to, others, opening)` runs once per new target, at policy rate, after the driver's IK. It first keeps each
   joint of `q_to` `joint_limit_margin` (default 0) inside its joint limits, and names each joint that it moves in
   `joint_limit`. When a joint of `q_from` is already past that point, its target goes no further out than `q_from`:
   the joint can move back in, and cannot move further out. Then clip walks the straight
@@ -18,9 +18,9 @@ A driver holds one `Guard` per arm. The guard knows the arm model, the box of th
   side of the box, the self-collision clearance, or the clearance to another body. When a side or another body stops
   the move, one slide removes from the rest of the move its part along the binding checks, and walks again. The
   slid target keeps the same joint range. The result is the committed target.
-- `speed_scale(q, dq_step, dt, others)` runs once per tick of the fast loop. It gives one factor in [0, 1] on the
+- `speed_scale(q, dq_step, dt, others, opening)` runs once per tick of the fast loop. It gives one factor in [0, 1] on the
   whole joint step, so the step keeps its direction and stays on the straight joint line that clip checked.
-- `distances(q, others)` gives each plane distance, each self-pair clearance and each clearance to another body, with
+- `distances(q, others, opening)` gives each plane distance, each self-pair clearance and each clearance to another body, with
   its gradient in the joints. Use it for a summary and for the IK push terms. A plan check that reads no gradient
   uses `check_values` (C++ only), which gives the same values in the same order.
 
@@ -36,6 +36,11 @@ A driver holds one `Guard` per arm. The guard knows the arm model, the box of th
 - A part meets a side at its capsule. A part with a hull meets a side at the lowest corner of the hull, so its plane
   distance is that of its mesh: `min(n . v) + d` over the corners `v`. The hull is the convex hull of the mesh
   vertices, inside the capsule. The self pairs and the other bodies take the capsule.
+- A hull with `hull_offsets` moves with the gripper opening, from 0 (closed) to 1 (open): each row gives the offset of
+  every corner at one opening, and the offset is linear between two rows. Each call takes an `Opening`: one opening,
+  or the openings at the start and at the end of a gripper move. A part meets a side at its lowest corner over these
+  openings: at the offset of each end and of each row between them. With no opening, a call takes every opening, from
+  0 to 1.
 - The floor of each check is its limit, or its value at `q_from` less 1e-9 m (for rounding) when that is less. So a
   part that is already past its floor can move back in, and cannot move further out.
 - Between two checked points of the walk, a check falls at most `path_tolerance` (1 mm) below its floor. The sample
@@ -45,8 +50,8 @@ A driver holds one `Guard` per arm. The guard knows the arm model, the box of th
 ### speed_scale
 
 Near a floor, each part moves toward it at most `approach_gain` times its distance to the floor (`k`, 2.0/s): each
-end of its capsule, or each corner of its hull. A pad
-that may go below the desk meets the desk top at most at `touch_speed` (`v_touch`, 0.05 m/s); the limit falls
+end of its capsule, or each corner of its hull. Over a range of openings, a corner takes its fastest approach and its
+least distance over the hull offsets of the range. A pad that may go below the desk meets the desk top at most at `touch_speed` (`v_touch`, 0.05 m/s); the limit falls
 linearly to 0 at the pad floor. Above the desk top the limit is `v_touch + k * height`. Near another body the limit
 is `k` times the distance to the floor that `clip` uses: `other_clearance`, or the least clearance to that body when
 that is less. So a part inside the clearance can move back out, and cannot move further in.
@@ -360,9 +365,10 @@ box = sk.Box(
 )
 guard = sk.guard(model, box)  # box=None: not configured
 
-result = guard.clip(q_from, q_to, others=[])  # -> ClipResult
-scale = guard.speed_scale(q, dq_step, dt, others=[])  # -> ScaleResult
-rows = guard.distances(q, others=[])  # -> Distances
+# opening: a float in [0, 1] (0 closed), or sk.Opening(start, end) for a gripper move; none: every opening
+result = guard.clip(q_from, q_to, others=[], opening=sk.Opening(measured, commanded))  # -> ClipResult
+scale = guard.speed_scale(q, dq_step, dt, others=[], opening=sk.Opening(measured, commanded))  # -> ScaleResult
+rows = guard.distances(q, others=[], opening=measured)  # -> Distances
 deepest = sk.deepest_per_side(rows)  # -> dict[side, PlaneDistance]
 
 # Two arms: each driver publishes its committed move; the other driver clips against it.
@@ -567,8 +573,9 @@ The C++ side has no URDF parser. Python reads the URDF and builds the chain (`ch
   range. `robotiq_2f85`: one rigid capsule for the housing (to 110 mm from the flange), and on each side one pad
   capsule for the finger linkage and one for the finger, which bend against a desk. `linear_4310` (the YAM gripper): one
   rigid capsule for the housing and one pad capsule per finger over the whole slide. Each part also has a `hull`
-  (`tools/fit_capsules.py` finds it from the same meshes): the housing mesh, and each finger mesh at the closed and at
-  the open end of its slide. The guard does not know the opening, so the finger hull holds the whole slide. `wxai_v0_follower` (the Trossen
+  (`tools/fit_capsules.py` finds it from the same meshes): the housing mesh, and each finger mesh closed. The
+  `hull_offsets` of a finger move it along its slide: 0 closed, and 47.5 mm at opening 1. The 2F-85 and the
+  `wxai_v0_follower` tables have no hull. `wxai_v0_follower` (the Trossen
   WidowX AI gripper): one rigid capsule for the housing with both carriages, one for the RealSense D405 mount, one for
   the D405 (the collision box of the URDF), and one pad capsule per finger over the whole slide. The gripper capsules join the plane
   checks. With `gripper_self_pairs=True`, they also join the self pairs as the group `gripper`, as an attachment
@@ -608,6 +615,9 @@ C++ tests and the timing run:
 ```bash
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_guard.cpp -o test_guard
 ./test_guard
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_hull_offsets.cpp \
+  -o test_hull_offsets
+./test_hull_offsets
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_reach.cpp -o test_reach
 ./test_reach
 g++ -std=c++17 -O2 -DNDEBUG -I include -I tests -isystem /usr/include/eigen3 tests/bench_guard.cpp -o bench_guard

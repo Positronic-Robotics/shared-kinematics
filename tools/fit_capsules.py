@@ -6,8 +6,8 @@ Run once when a mesh changes, then review and commit the tables:
     uv run --group dev python tools/fit_capsules.py
 
 Each link or part gets one capsule, or two when two hold it in much less volume; each capsule holds every mesh vertex
-and a dense sample of the mesh surface. A hull holds the convex hull corners of the mesh vertices over the whole grip
-range, rounded to 1 um.
+and a dense sample of the mesh surface. A hull holds the convex hull corners of the mesh vertices, rounded to 1 um. A
+finger hull holds the finger closed, and its offsets move it with the opening.
 """
 
 import json
@@ -182,9 +182,16 @@ def robotiq_2f85_parts(grip: float) -> dict[str, np.ndarray]:
 
 
 def rows(
-    name: str, link: str | None, fits: list[Fit], role: str, in_planes: bool, hull: list[list[float]] | None = None
+    name: str,
+    link: str | None,
+    fits: list[Fit],
+    role: str,
+    in_planes: bool,
+    hull: list[list[float]] | None = None,
+    hull_offsets: list[dict] | None = None,
 ) -> list[dict]:
-    """Table rows for `fits`, each with `hull`. A gripper row names no link: it is fixed to the flange of the arm."""
+    """Table rows for `fits`, each with `hull` and `hull_offsets`. A gripper row names no link: it is fixed to the
+    flange of the arm."""
     return [
         {
             'name': name if len(fits) == 1 else f'{name}_{i}',
@@ -195,6 +202,7 @@ def rows(
             'role': role,
             'in_planes': in_planes,
             **({'hull': hull} if hull is not None else {}),
+            **({'hull_offsets': hull_offsets} if hull_offsets is not None else {}),
         }
         for i, f in enumerate(fits)
     ]
@@ -273,9 +281,18 @@ def hull_corners(meshes: list[tuple[trimesh.Trimesh, np.ndarray]]) -> list[list[
     return (np.round(points[ConvexHull(points).vertices], 6) + 0.0).tolist()  # + 0.0 writes -0.0 as 0.0
 
 
+def linear_4310_slide(side: str) -> list[dict]:
+    """The hull offsets of one linear_4310 finger: closed at opening 0, and the whole slide at opening 1. The finger
+    does not turn, so the line between the two is its slide."""
+    closed, opened = linear_4310_finger_pose(side, 0.0), linear_4310_finger_pose(side, LINEAR_4310_TRAVEL)
+    assert np.allclose(closed[:3, :3], opened[:3, :3], atol=1e-12)
+    slide = np.round(opened[:3, 3] - closed[:3, 3], 6) + 0.0  # + 0.0 writes -0.0 as 0.0
+    return [{'opening': 0.0, 'offset': [0.0, 0.0, 0.0]}, {'opening': 1.0, 'offset': slide.tolist()}]
+
+
 def linear_4310_capsules() -> list[dict]:
-    """The housing, rigid, and each finger over the whole slide, as a pad. Each part also takes its hull: the guard does
-    not know the opening, so a finger hull holds the finger at each end of the slide."""
+    """The housing, rigid, and each finger over the whole slide, as a pad. Each part also takes its hull; a finger hull
+    holds the finger closed, and its offsets move it along the slide."""
     housing_mesh = trimesh.load(MESHES / 'linear_4310' / 'gripper.stl')
     housing_pose = transform(*LINEAR_4310_HOUSING)
     housing = moved(housing_mesh, housing_pose)
@@ -284,8 +301,10 @@ def linear_4310_capsules() -> list[dict]:
         openings = np.linspace(0.0, LINEAR_4310_TRAVEL, GRIP_STEPS)
         points = np.vstack([linear_4310_finger(side, o) for o in openings])
         tip = trimesh.load(MESHES / 'linear_4310' / f'tip_{side}.stl')
-        hull = hull_corners([(tip, linear_4310_finger_pose(side, o)) for o in (0.0, LINEAR_4310_TRAVEL)])
-        out += rows(f'{side}_finger', None, [covering(fit_one(points), points)], 'pad', True, hull)
+        hull = hull_corners([(tip, linear_4310_finger_pose(side, 0.0))])
+        out += rows(
+            f'{side}_finger', None, [covering(fit_one(points), points)], 'pad', True, hull, linear_4310_slide(side)
+        )
     return out
 
 
@@ -351,17 +370,18 @@ def wxai_v0_follower_capsules() -> list[dict]:
 
 
 def table_text(table: dict) -> str:
-    """`table` as JSON with an indent of 2, and each hull corner on one line."""
-    hulls, capsules = [], []
+    """`table` as JSON with an indent of 2, and each hull corner and each hull offset on one line."""
+    lists, capsules = [], []
     for capsule in table['capsules']:
-        if 'hull' in capsule:
-            hulls.append(capsule['hull'])
-            capsule = {**capsule, 'hull': f'@hull {len(hulls) - 1}'}
+        for key in ('hull', 'hull_offsets'):
+            if key in capsule:
+                lists.append(capsule[key])
+                capsule = {**capsule, key: f'@list {len(lists) - 1}'}
         capsules.append(capsule)
     text = json.dumps({**table, 'capsules': capsules}, indent=2)
-    for i, hull in enumerate(hulls):
-        corners = ',\n'.join(' ' * 8 + json.dumps(corner) for corner in hull)
-        text = text.replace(f'"@hull {i}"', f'[\n{corners}\n      ]')
+    for i, items in enumerate(lists):
+        lines = ',\n'.join(' ' * 8 + json.dumps(item) for item in items)
+        text = text.replace(f'"@list {i}"', f'[\n{lines}\n      ]')
     return text + '\n'
 
 

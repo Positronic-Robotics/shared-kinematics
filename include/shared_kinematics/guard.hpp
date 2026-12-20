@@ -66,6 +66,18 @@ struct WorldCapsule {
 // The capsules of one other body, or the capsules that one committed move of it sweeps.
 using OtherBody = std::vector<WorldCapsule>;
 
+// The gripper opening over a call, from 0 (closed) to 1 (open): a part with hull offsets meets a side at its lowest
+// corner over the openings between `start` and `end`. A gripper move gives the opening at each end of it. The default
+// holds every opening.
+struct Opening {
+  double start = 0.0;
+  double end = 1.0;
+
+  Opening() = default;
+  Opening(double at) : start(at), end(at) {}  // one opening
+  Opening(double start_, double end_) : start(start_), end(end_) {}
+};
+
 struct ClipResult {
   Eigen::VectorXd q;                     // the committed target
   double fraction = 1.0;                 // the part of the straight move that the first walk keeps
@@ -179,7 +191,11 @@ class Guard {
       model_.chain.reach_bounds(c.link, reach, model_.chain.moving_joints(c.link), body_reach_[i]);
       body_rate_ = body_rate_.cwiseMax(body_reach_[i]);
       // A side meets a hull at a corner, which can be farther from the link origin than the capsule ends.
-      const double corner_reach = body.hull.rows() > 0 ? body.hull.rowwise().norm().maxCoeff() : 0.0;
+      double corner_reach = 0.0;
+      for_each_hull_offset(body, [&](const Eigen::Vector3d& offset) {
+        for (Eigen::Index k = 0; k < body.hull.rows(); ++k)
+          corner_reach = std::max(corner_reach, (body.hull.row(k).transpose() + offset).norm());
+      });
       model_.chain.reach_bounds(c.link, std::max(reach, corner_reach), model_.chain.moving_joints(c.link),
                                 plane_reach_[i]);
       if (body.in_planes) plane_rate_ = plane_rate_.cwiseMax(plane_reach_[i]);
@@ -221,7 +237,7 @@ class Guard {
   // less kFloorRounding when that is less. When a side or another body stops the move, one slide drops the rest of
   // the move along the binding checks and walks again.
   ClipResult clip(const Eigen::VectorXd& q_from, const Eigen::VectorXd& q_to,
-                  const std::vector<OtherBody>& others = {}) const {
+                  const std::vector<OtherBody>& others = {}, const Opening& opening = {}) const {
     model_.chain.check_joints(q_from);
     model_.chain.check_joints(q_to);
     ClipResult result;
@@ -231,7 +247,7 @@ class Guard {
     for (int j = 0; j < target.size(); ++j)
       if (target(j) != q_to(j)) result.joint_limit.push_back(j);
     Context ctx;
-    context(ctx, others);
+    context(ctx, others, opening);
     result.q = target;
     if (check_count(ctx) == 0) return result;
     const std::vector<double> floors = floors_at(ctx, q_from);
@@ -284,9 +300,9 @@ class Guard {
   // touch_speed, and slows linearly to 0 at its floor. The floor of an other-body check is the floor that clip
   // uses: other_clearance, or the least clearance of the part to that body when that is less.
   ScaleResult speed_scale(const Eigen::VectorXd& q, const Eigen::VectorXd& dq_step, double dt,
-                          const std::vector<OtherBody>& others = {}) const {
+                          const std::vector<OtherBody>& others = {}, const Opening& opening = {}) const {
     Scratch scratch;
-    const ScaleBound bound = speed_scale(q, dq_step, dt, scratch, others);
+    const ScaleBound bound = speed_scale(q, dq_step, dt, scratch, others, opening);
     ScaleResult result{bound.s, std::nullopt};
     if (bound.slowest) result.slowest = name_of(*bound.slowest);
     return result;
@@ -300,14 +316,14 @@ class Guard {
 
   // speed_scale in the storage of `scratch`.
   ScaleBound speed_scale(const JointsRef& q, const JointsRef& dq_step, double dt, Scratch& scratch,
-                         const std::vector<OtherBody>& others = {}) const {
+                         const std::vector<OtherBody>& others = {}, const Opening& opening = {}) const {
     model_.chain.check_joints(q);
     model_.chain.check_joints(dq_step);
     require::positive(dt, "dt");
     ScaleBound result;
     if (planes_.empty() && others.empty()) return result;
     Context& ctx = sized(scratch);
-    context(ctx, others);
+    context(ctx, others, opening);
     pose(ctx, q, false);
     auto& motion = scratch.motion_;
     model_.chain.link_motions(ctx.f, dq_step, motion);
@@ -378,19 +394,20 @@ class Guard {
 
   // Each plane distance of each bounded part, each self-pair clearance, and each clearance to another body, with
   // its gradient in the joints.
-  Distances distances(const Eigen::VectorXd& q, const std::vector<OtherBody>& others = {}) const {
+  Distances distances(const Eigen::VectorXd& q, const std::vector<OtherBody>& others = {},
+                      const Opening& opening = {}) const {
     Scratch scratch;
     Distances out;
-    distances(q, scratch, out, others);
+    distances(q, scratch, out, others, opening);
     return out;
   }
 
   // distances into `out`, in the storage of `scratch`.
-  void distances(const JointsRef& q, Scratch& scratch, Distances& out,
-                 const std::vector<OtherBody>& others = {}) const {
+  void distances(const JointsRef& q, Scratch& scratch, Distances& out, const std::vector<OtherBody>& others = {},
+                 const Opening& opening = {}) const {
     model_.chain.check_joints(q);
     Context& ctx = sized(scratch);
-    context(ctx, others);
+    context(ctx, others, opening);
     pose(ctx, q);
     const int pairs = static_cast<int>(model_.self.pairs.size());
     const int in_planes = static_cast<int>(planes_.size() * plane_bodies_.size());
@@ -421,19 +438,20 @@ class Guard {
 
   // The value of each check of distances() at q, in its order, with no gradient: each self-pair clearance, then each
   // plane distance of each bounded part, then each clearance to another body.
-  std::vector<double> check_values(const Eigen::VectorXd& q, const std::vector<OtherBody>& others = {}) const {
+  std::vector<double> check_values(const Eigen::VectorXd& q, const std::vector<OtherBody>& others = {},
+                                   const Opening& opening = {}) const {
     Scratch scratch;
     std::vector<double> out;
-    check_values(q, scratch, out, others);
+    check_values(q, scratch, out, others, opening);
     return out;
   }
 
   // check_values into `out`, in the storage of `scratch`.
   void check_values(const JointsRef& q, Scratch& scratch, std::vector<double>& out,
-                    const std::vector<OtherBody>& others = {}) const {
+                    const std::vector<OtherBody>& others = {}, const Opening& opening = {}) const {
     model_.chain.check_joints(q);
     Context& ctx = sized(scratch);
-    context(ctx, others);
+    context(ctx, others, opening);
     pose(ctx, q);
     out.clear();
     out.reserve(check_count(ctx));
@@ -488,6 +506,8 @@ class Guard {
     Frames f;
     std::vector<Segment> self_seg;
     std::vector<Segment> body_seg;
+    // For each body with a hull, the hull offsets at the opening of the call; see place_hulls.
+    std::vector<std::vector<Eigen::Vector3d>> hull_offsets;
     Eigen::VectorXd ga, gb;  // the gradients of the two sides of a self pair
   };
 
@@ -536,6 +556,10 @@ class Guard {
     ctx.f.reserve(links);
     ctx.self_seg.reserve(model_.self.capsules.size());
     ctx.body_seg.reserve(model_.bodies.size());
+    ctx.hull_offsets.resize(model_.bodies.size());
+    for (std::size_t i = 0; i < model_.bodies.size(); ++i)
+      if (model_.bodies[i].hull.rows() > 0)
+        ctx.hull_offsets[i].reserve(std::max<std::size_t>(1, model_.bodies[i].hull_offsets.size()));
     ctx.ga.resize(model_.chain.joint_count());
     ctx.gb.resize(model_.chain.joint_count());
     scratch.motion_.reserve(links);
@@ -559,8 +583,9 @@ class Guard {
     spare.reserve(count);  // room for every row, so that a later move to `spare` takes no heap memory
   }
 
-  // Fills ctx.others with `others` in the base frame.
-  void context(Context& ctx, const std::vector<OtherBody>& others) const {
+  // Fills ctx.others with `others` in the base frame, and ctx.hull_offsets for `opening`.
+  void context(Context& ctx, const std::vector<OtherBody>& others, const Opening& opening) const {
+    place_hulls(ctx, opening);
     const Eigen::Isometry3d rig_to_base = model_.base_pose.inverse();
     if (ctx.others.size() < others.size()) ctx.others.resize(others.size());
     ctx.other_count = others.size();
@@ -576,6 +601,40 @@ class Guard {
         capsules.push_back({a, b, w.radius, 0.5 * (a + b), 0.5 * (b - a).norm() + w.radius});
       }
     }
+  }
+
+  // For each body with a hull, the hull offset at each end of the opening range and at each row of hull_offsets inside
+  // it; 0 for a hull that does not move. A corner moves on a line between two rows, so it is lowest over the range at
+  // one of these. A body has at most as many as its rows.
+  void place_hulls(Context& ctx, const Opening& opening) const {
+    require::fraction(opening.start, "the start of the opening");
+    require::fraction(opening.end, "the end of the opening");
+    const double low = std::min(opening.start, opening.end), high = std::max(opening.start, opening.end);
+    ctx.hull_offsets.resize(model_.bodies.size());
+    for (std::size_t i = 0; i < model_.bodies.size(); ++i) {
+      const std::vector<HullOffset>& rows = model_.bodies[i].hull_offsets;
+      std::vector<Eigen::Vector3d>& out = ctx.hull_offsets[i];
+      out.clear();
+      if (model_.bodies[i].hull.rows() == 0) continue;
+      if (rows.empty()) {
+        out.push_back(Eigen::Vector3d::Zero());
+        continue;
+      }
+      out.push_back(offset_at(rows, low));
+      for (const HullOffset& row : rows)
+        if (row.opening > low && row.opening < high) out.push_back(row.offset);
+      if (high > low) out.push_back(offset_at(rows, high));
+    }
+  }
+
+  // The hull offset at `opening`, linear between the two rows around it. It is the offset of a row at its opening.
+  static Eigen::Vector3d offset_at(const std::vector<HullOffset>& rows, double opening) {
+    std::size_t i = 1;
+    while (i + 1 < rows.size() && rows[i].opening < opening) ++i;
+    const HullOffset& a = rows[i - 1];
+    const HullOffset& b = rows[i];
+    const double u = (opening - a.opening) / (b.opening - a.opening);
+    return (1.0 - u) * a.offset + u * b.offset;
   }
 
   int check_count(const Context& ctx) const {
@@ -651,6 +710,7 @@ class Guard {
   struct Corner {
     double value;  // n . x + d at the corner
     Eigen::Index row;
+    Eigen::Vector3d offset;  // the hull offset that puts the corner there
   };
 
   // The plane `plane` in the axes of the link of body `body` at the pose in ctx: n . (R x + t) + d = nl . x + dl.
@@ -660,21 +720,33 @@ class Guard {
     return {f.linear().transpose() * n, n.dot(f.translation()) + d};
   }
 
-  // The hull corner of body `body` nearest to plane `plane`, or past it farthest, at the pose in ctx.
+  // The hull corner of body `body` nearest to plane `plane`, or past it farthest, at the pose and the openings in ctx.
+  // An offset moves each corner alike, so the lowest corner sits at the lowest offset.
   Corner lowest_corner(const Context& ctx, std::size_t plane, int body) const {
     const auto [nl, dl] = plane_in_link(ctx, plane, body);
     const PointRows& hull = model_.bodies[body].hull;
-    Corner lowest{std::numeric_limits<double>::infinity(), 0};
+    Corner lowest{std::numeric_limits<double>::infinity(), 0, Eigen::Vector3d::Zero()};
     for (Eigen::Index k = 0; k < hull.rows(); ++k) {
-      const double value = hull(k, 0) * nl.x() + hull(k, 1) * nl.y() + hull(k, 2) * nl.z() + dl;
-      if (value < lowest.value) lowest = {value, k};
+      const double value = hull(k, 0) * nl.x() + hull(k, 1) * nl.y() + hull(k, 2) * nl.z();
+      if (value < lowest.value) {
+        lowest.value = value;
+        lowest.row = k;
+      }
     }
+    double shift = std::numeric_limits<double>::infinity();
+    for (const Eigen::Vector3d& offset : ctx.hull_offsets[body])
+      if (nl.dot(offset) < shift) {
+        shift = nl.dot(offset);
+        lowest.offset = offset;
+      }
+    lowest.value += shift + dl;
     return lowest;
   }
 
   // Calls bound(approach, to) for each hull corner of body `body` that may set the scale below `s`: its speed toward
-  // plane `plane` in m/s and its distance n . x + d, on the link motion `motion` of a step of dt s. The capsule, which
-  // holds the hull, and the fastest point of the link skip the corners when no corner can bind.
+  // plane `plane` in m/s and its distance n . x + d, on the link motion `motion` of a step of dt s, at the hull offsets
+  // in ctx. The capsule, which holds the hull, and the fastest point of the link skip the corners when no corner can
+  // bind.
   template <typename Bound>
   void limit_corners(const Context& ctx, const std::pair<Eigen::Vector3d, Eigen::Vector3d>& motion, std::size_t plane,
                      int body, const JointsRef& dq_step, double dt, double s, Bound bound) const {
@@ -691,10 +763,17 @@ class Guard {
     const Eigen::Isometry3d& f = ctx.f[b.capsule.link];
     const Eigen::Vector3d cl = f.linear().transpose() * across;
     const double el = across.dot(f.translation()) + n.dot(motion.second) / dt;
+    // An offset adds the same speed away from the side, cl . o, and distance, nl . o, to each corner. Over two or more
+    // offsets, a corner takes the least of each: its fastest approach and its least distance.
+    double away = std::numeric_limits<double>::infinity(), nearer = std::numeric_limits<double>::infinity();
+    for (const Eigen::Vector3d& offset : ctx.hull_offsets[body]) {
+      away = std::min(away, cl.dot(offset));
+      nearer = std::min(nearer, nl.dot(offset));
+    }
     const PointRows& hull = b.hull;
     for (Eigen::Index k = 0; k < hull.rows(); ++k) {
       const Eigen::Vector3d h = hull.row(k).transpose();
-      bound(-(cl.dot(h) + el), nl.dot(h) + dl);
+      bound(-(cl.dot(h) + el + away), nl.dot(h) + dl + nearer);
     }
   }
 
@@ -728,7 +807,8 @@ class Guard {
       const Eigen::Vector3d& n = base_planes_[at.index].first;
       if (body.hull.rows() > 0) {
         const Corner lowest = lowest_corner(ctx, at.index, at.body);
-        const Eigen::Vector3d corner = ctx.f[body.capsule.link] * Eigen::Vector3d(body.hull.row(lowest.row).transpose());
+        const Eigen::Vector3d corner =
+            ctx.f[body.capsule.link] * Eigen::Vector3d(body.hull.row(lowest.row).transpose() + lowest.offset);
         model_.chain.point_speed_along(ctx.f, body.capsule.link, corner, n, *gradient);
         return lowest.value;
       }

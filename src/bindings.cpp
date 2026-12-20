@@ -113,16 +113,24 @@ PYBIND11_MODULE(_core, m) {
 
   py::enum_<sk::Role>(m, "Role").value("PAD", sk::Role::kPad).value("RIGID", sk::Role::kRigid);
 
+  py::class_<sk::HullOffset>(m, "HullOffset")
+      .def(py::init([](double opening, const Eigen::Vector3d& offset) { return sk::HullOffset{opening, offset}; }),
+           py::arg("opening"), py::arg("offset"))
+      .def_readonly("opening", &sk::HullOffset::opening)
+      .def_readonly("offset", &sk::HullOffset::offset);
+
   py::class_<sk::Body>(m, "Body")
-      .def(py::init([](sk::Capsule capsule, sk::Role role, bool in_planes, const sk::PointRows& hull) {
-             return sk::Body{std::move(capsule), role, in_planes, hull};
+      .def(py::init([](sk::Capsule capsule, sk::Role role, bool in_planes, const sk::PointRows& hull,
+                       std::vector<sk::HullOffset> hull_offsets) {
+             return sk::Body{std::move(capsule), role, in_planes, hull, std::move(hull_offsets)};
            }),
            py::arg("capsule"), py::arg("role") = sk::Role::kRigid, py::arg("in_planes") = true,
-           py::arg("hull") = sk::PointRows())
+           py::arg("hull") = sk::PointRows(), py::arg("hull_offsets") = std::vector<sk::HullOffset>{})
       .def_readonly("capsule", &sk::Body::capsule)
       .def_readonly("role", &sk::Body::role)
       .def_readonly("in_planes", &sk::Body::in_planes)
-      .def_readonly("hull", &sk::Body::hull);
+      .def_readonly("hull", &sk::Body::hull)
+      .def_readonly("hull_offsets", &sk::Body::hull_offsets);
 
   py::enum_<sk::ParallelTest>(m, "ParallelTest")
       .value("ANGLE", sk::ParallelTest::kAngle)
@@ -201,6 +209,14 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("b", &sk::WorldCapsule::b)
       .def_readonly("radius", &sk::WorldCapsule::radius);
 
+  py::class_<sk::Opening>(m, "Opening")
+      .def(py::init<>())
+      .def(py::init<double>(), py::arg("at"))
+      .def(py::init<double, double>(), py::arg("start"), py::arg("end"))
+      .def_readonly("start", &sk::Opening::start)
+      .def_readonly("end", &sk::Opening::end);
+  py::implicitly_convertible<double, sk::Opening>();
+
   py::class_<sk::ClipResult>(m, "ClipResult")
       .def_readonly("q", &sk::ClipResult::q)
       .def_readonly("fraction", &sk::ClipResult::fraction)
@@ -251,14 +267,16 @@ PYBIND11_MODULE(_core, m) {
       .def_property_readonly("plane_rate_bounds", &sk::Guard::plane_rate_bounds)
       .def("self_pair_limit", &sk::Guard::self_pair_limit, py::arg("pair"))
       .def("clip", &sk::Guard::clip, py::arg("q_from"), py::arg("q_to"), py::arg("others") = Others{},
-           py::call_guard<py::gil_scoped_release>())
+           py::arg("opening") = sk::Opening{}, py::call_guard<py::gil_scoped_release>())
       .def("speed_scale",
-           py::overload_cast<const Eigen::VectorXd&, const Eigen::VectorXd&, double, const Others&>(
-               &sk::Guard::speed_scale, py::const_),
-           py::arg("q"), py::arg("dq_step"), py::arg("dt"),
-           py::arg("others") = Others{}, py::call_guard<py::gil_scoped_release>())
-      .def("distances", py::overload_cast<const Eigen::VectorXd&, const Others&>(&sk::Guard::distances, py::const_),
-           py::arg("q"), py::arg("others") = Others{})
+           py::overload_cast<const Eigen::VectorXd&, const Eigen::VectorXd&, double, const Others&,
+                             const sk::Opening&>(&sk::Guard::speed_scale, py::const_),
+           py::arg("q"), py::arg("dq_step"), py::arg("dt"), py::arg("others") = Others{},
+           py::arg("opening") = sk::Opening{}, py::call_guard<py::gil_scoped_release>())
+      .def("distances",
+           py::overload_cast<const Eigen::VectorXd&, const Others&, const sk::Opening&>(&sk::Guard::distances,
+                                                                                        py::const_),
+           py::arg("q"), py::arg("others") = Others{}, py::arg("opening") = sk::Opening{})
       .def("capsules_at", &sk::Guard::capsules_at, py::arg("q"))
       .def("swept_capsules", &sk::Guard::swept_capsules, py::arg("q_from"), py::arg("q_to"));
 

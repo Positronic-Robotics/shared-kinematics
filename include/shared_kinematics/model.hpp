@@ -28,6 +28,13 @@ struct Capsule {
 // A pad may go past a side by its allowance; a rigid part keeps a margin.
 enum class Role { kPad, kRigid };
 
+// Where a hull sits at one gripper opening: each corner moves by `offset`, m, in capsule.link axes. The opening goes
+// from 0 (closed) to 1 (open).
+struct HullOffset {
+  double opening = 0.0;
+  Eigen::Vector3d offset = Eigen::Vector3d::Zero();
+};
+
 // A part of the arm that the box and the other bodies bound.
 struct Body {
   Capsule capsule;
@@ -35,7 +42,16 @@ struct Body {
   bool in_planes = true;  // false for a part that sits on the arm mount and cannot leave its place
   // Convex hull corners in capsule.link axes, inside the capsule; a side meets the lowest one. Empty: the capsule.
   PointRows hull = {};
+  // The offset of the hull by rising opening, from 0 to 1, linear between two rows. Empty: the hull does not move.
+  std::vector<HullOffset> hull_offsets = {};
 };
+
+// Calls visit(offset) with the offset of each row of hull_offsets of `body`, or with 0 for a hull that does not move.
+template <typename Visit>
+void for_each_hull_offset(const Body& body, Visit visit) {
+  if (body.hull_offsets.empty()) visit(Eigen::Vector3d::Zero());
+  for (const HullOffset& row : body.hull_offsets) visit(row.offset);
+}
 
 // A pair of capsule groups that keep the self-collision clearance. The indices point into SelfCollision::capsules.
 struct SelfPair {
@@ -89,14 +105,33 @@ struct ArmModel {
   }
 
  private:
-  // Each hull corner is finite and inside the capsule, so the capsule distance to a side is a lower bound of the hull's.
+  // Each hull corner is finite and inside the capsule at each offset, so the capsule distance to a side is a lower
+  // bound of the hull's. The capsule is convex, so it also holds a corner between two offsets.
   static void check_hull(const Body& body) {
     const Capsule& c = body.capsule;
     require::finite(body.hull, "the hull of body " + c.name);
-    for (Eigen::Index k = 0; k < body.hull.rows(); ++k) {
-      const Eigen::Vector3d corner = body.hull.row(k).transpose();
-      if ((corner - closest_points_of_segments(corner, corner, c.a, c.b).second).norm() > c.radius)
-        throw std::invalid_argument("a hull corner of body " + c.name + " is outside its capsule");
+    check_hull_offsets(body);
+    for_each_hull_offset(body, [&](const Eigen::Vector3d& offset) {
+      for (Eigen::Index k = 0; k < body.hull.rows(); ++k) {
+        const Eigen::Vector3d corner = body.hull.row(k).transpose() + offset;
+        if ((corner - closest_points_of_segments(corner, corner, c.a, c.b).second).norm() > c.radius)
+          throw std::invalid_argument("a hull corner of body " + c.name + " is outside its capsule");
+      }
+    });
+  }
+
+  // The offsets of a hull are finite and their openings rise from 0 to 1.
+  static void check_hull_offsets(const Body& body) {
+    const std::vector<HullOffset>& rows = body.hull_offsets;
+    const std::string what = "the hull offsets of body " + body.capsule.name;
+    if (rows.empty()) return;
+    if (body.hull.rows() == 0) throw std::invalid_argument(what + " move no hull");
+    if (rows.size() < 2 || rows.front().opening != 0.0 || rows.back().opening != 1.0)
+      throw std::invalid_argument(what + " do not go from opening 0 to opening 1");
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      require::finite(rows[i].offset, what);
+      if (i > 0 && !(rows[i].opening > rows[i - 1].opening))
+        throw std::invalid_argument(what + " do not rise in opening");
     }
   }
 };

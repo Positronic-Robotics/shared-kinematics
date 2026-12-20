@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ._core import ArmModel, Body, Capsule, Chain, ParallelTest, Role, SelfCollision, SelfPair
+from ._core import ArmModel, Body, Capsule, Chain, HullOffset, ParallelTest, Role, SelfCollision, SelfPair
 from .tables import ArmTable, Attachment, GripperTable, MountedCapsule, Vec3
 from .urdf import chain_from_urdf
 
@@ -27,6 +27,7 @@ def _body(chain: Chain, link: str, capsule: MountedCapsule) -> Body:
         _ROLES[capsule.role],
         capsule.in_planes,
         np.zeros((0, 3)) if capsule.hull is None else np.array(capsule.hull),
+        [HullOffset(row.opening, np.array(row.offset)) for row in capsule.hull_offsets or ()],
     )
 
 
