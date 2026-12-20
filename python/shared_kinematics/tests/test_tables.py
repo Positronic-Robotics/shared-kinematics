@@ -38,6 +38,20 @@ def surface(mesh, seed: int) -> np.ndarray:
     return np.vstack([mesh.vertices, points])
 
 
+def tilted_down(most_tilt_deg: float) -> np.ndarray:
+    """Unit directions from straight down the flange axis (-z) to a tilt of `most_tilt_deg`, all around it."""
+    tilt, turn = np.meshgrid(
+        np.radians(np.linspace(0, most_tilt_deg, 10)), np.linspace(0, 2 * np.pi, 36, endpoint=False)
+    )
+    return np.stack([np.sin(tilt) * np.cos(turn), np.sin(tilt) * np.sin(turn), -np.cos(tilt)], axis=-1).reshape(-1, 3)
+
+
+def reach_past(points: np.ndarray, capsules, directions: np.ndarray) -> np.ndarray:
+    """How far `capsules` reach past `points` toward a plane that faces each of `directions`, m."""
+    reach = np.max([np.maximum(directions @ c.a, directions @ c.b) + c.radius for c in capsules], axis=0)
+    return reach - (points @ directions.T).max(axis=0)
+
+
 @pytest.mark.parametrize('link', [f'link{k}' for k in range(8)])
 def test_the_fr3_capsules_of_each_link_cover_its_collision_mesh(link):
     capsules = [c for c in sk.arm_table('fr3').capsules if c.link == link]
@@ -154,6 +168,17 @@ def test_the_linear_4310_capsules_cover_its_meshes_over_the_finger_slide(opening
         finger = [c for c in table.capsules if c.name == f'{side}_finger']
         assert [c.role for c in finger] == ['pad']
         assert outside(tool.linear_4310_finger(side, opening), finger).max() <= 0.0
+
+
+def test_the_linear_4310_fingers_reach_toward_a_plane_at_most_6_mm_past_their_meshes_up_to_a_45_degree_tilt():
+    """Else the desk side holds the pads of a tilted grasp above a flat object."""
+    tool = fit_tool()
+    table = sk.gripper_table('linear_4310')
+    down = tilted_down(45)
+    for side in ('left', 'right'):
+        finger = [c for c in table.capsules if c.name == f'{side}_finger']
+        points = np.vstack([tool.linear_4310_finger(side, o) for o in np.linspace(0.0, tool.LINEAR_4310_TRAVEL, 11)])
+        assert reach_past(points, finger, down).max() <= 0.006, side
 
 
 def test_only_the_fixed_base_of_the_yam_stays_out_of_the_box_checks():
