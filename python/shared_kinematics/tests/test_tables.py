@@ -227,8 +227,8 @@ def tilted_down(most_tilt_deg: float) -> np.ndarray:
     return np.stack([np.sin(tilt) * np.cos(turn), np.sin(tilt) * np.sin(turn), -np.cos(tilt)], axis=-1).reshape(-1, 3)
 
 
-def test_up_to_a_45_degree_tilt_a_side_meets_the_linear_4310_fingers_at_their_mesh_not_31_mm_before_it():
-    """The old finger capsules reached 31 mm past the mesh toward a side at a tilt of 45 degrees."""
+def test_up_to_a_45_degree_tilt_a_side_meets_the_linear_4310_fingers_at_their_mesh():
+    """A finger capsule reaches up to 31 mm past the finger mesh at these tilts, so a side must meet the hull."""
     model = yam_with_linear_4310()
     flange = model.base_pose @ model.chain.frames(YAM_START)[model.chain.find('link6')]
     toward = tilted_down(45) @ flange[:3, :3].T

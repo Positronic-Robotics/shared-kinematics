@@ -200,12 +200,6 @@ def rows(
     ]
 
 
-def hull_corners(meshes: list[tuple[trimesh.Trimesh, np.ndarray]]) -> list[list[float]]:
-    """The corners of the convex hull of the vertices of each mesh at its pose, rounded to 1 um."""
-    points = np.vstack([mesh.vertices @ pose[:3, :3].T + pose[:3, 3] for mesh, pose in meshes])
-    return (np.round(points[ConvexHull(points).vertices], 6) + 0.0).tolist()  # + 0.0 writes -0.0 as 0.0
-
-
 def fr3_capsules() -> list[dict]:
     out = []
     for k in range(8):
@@ -271,6 +265,12 @@ def linear_4310_finger_pose(side: str, opening: float) -> np.ndarray:
 def linear_4310_finger(side: str, opening: float) -> np.ndarray:
     """The mesh points of one linear_4310 finger in the flange frame, `opening` m from closed."""
     return moved(trimesh.load(MESHES / 'linear_4310' / f'tip_{side}.stl'), linear_4310_finger_pose(side, opening))
+
+
+def hull_corners(meshes: list[tuple[trimesh.Trimesh, np.ndarray]]) -> list[list[float]]:
+    """The corners of the convex hull of the vertices of each mesh at its pose, rounded to 1 um."""
+    points = np.vstack([mesh.vertices @ pose[:3, :3].T + pose[:3, 3] for mesh, pose in meshes])
+    return (np.round(points[ConvexHull(points).vertices], 6) + 0.0).tolist()  # + 0.0 writes -0.0 as 0.0
 
 
 def linear_4310_capsules() -> list[dict]:

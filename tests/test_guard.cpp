@@ -1028,32 +1028,34 @@ std::pair<double, Vector3d> lowest_corner(const Guard& guard, const VectorXd& q,
   return lowest;
 }
 
+// The distance of a gripper row at q is that of the lowest corner, and its gradient the derivative of that distance.
+void check_gripper_row(const Guard& guard, const VectorXd& q, const shared_kinematics::PlaneDistance& row) {
+  const Plane& side = *std::find_if(guard.planes().begin(), guard.planes().end(),
+                                    [&](const Plane& p) { return p.name == row.side; });
+  check(std::abs(row.distance - lowest_corner(guard, q, side).first) < 1e-12,
+        "the " + side.name + " distance is not that of the lowest corner");
+  for (int j = 0; j < 7; ++j) {
+    VectorXd e = VectorXd::Zero(7);
+    e(j) = 1e-6;
+    const double numeric = (lowest_corner(guard, q + e, side).first - lowest_corner(guard, q - e, side).first) / 2e-6;
+    check(std::abs(row.gradient(j) - numeric) < 1e-6,
+          "the gradient " + str(row.gradient(j)) + " of joint " + std::to_string(j) + " is not " + str(numeric));
+  }
+}
+
 // distances and check_values give the lowest corner, and the gradient of its distance; with the flange down, the corner
 // is 45 mm above the capsule.
 void the_plane_distance_of_a_part_with_a_hull_is_that_of_its_lowest_corner() {
   const Guard guard(model_with_gripper_hull(), fr3::box());
-  const int pairs = static_cast<int>(guard.model().self.pairs.size());
+  const std::size_t pairs = guard.model().self.pairs.size();
   std::mt19937 rng(11);
   for (int trial = 0; trial < 200; ++trial) {
     const VectorXd q = fr3::random_q(rng);
     const auto rows = guard.distances(q).planes;
     const std::vector<double> values = guard.check_values(q);
-    for (std::size_t k = 0; k < rows.size(); ++k) {
-      if (rows[k].body != "gripper") continue;
-      const Plane& side = *std::find_if(guard.planes().begin(), guard.planes().end(),
-                                        [&](const Plane& p) { return p.name == rows[k].side; });
-      check(std::abs(rows[k].distance - lowest_corner(guard, q, side).first) < 1e-12,
-            "the " + side.name + " distance is not that of the lowest corner");
-      check(values[pairs + k] == rows[k].distance, "check_values differs from distances");
-      for (int j = 0; j < 7; ++j) {
-        VectorXd e = VectorXd::Zero(7);
-        e(j) = 1e-6;
-        const double numeric =
-            (lowest_corner(guard, q + e, side).first - lowest_corner(guard, q - e, side).first) / 2e-6;
-        check(std::abs(rows[k].gradient(j) - numeric) < 1e-6, "the gradient " + str(rows[k].gradient(j)) + " of joint " +
-                                                                 std::to_string(j) + " is not " + str(numeric));
-      }
-    }
+    for (std::size_t k = 0; k < rows.size(); ++k) check(values[pairs + k] == rows[k].distance, "check_values differs");
+    for (const auto& row : rows)
+      if (row.body == "gripper") check_gripper_row(guard, q, row);
   }
   const Guard capsule(fr3::model(), fr3::box());
   const auto gripper_to_desk = [](const Guard& g) {
