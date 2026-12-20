@@ -240,12 +240,9 @@ LINEAR_4310_FINGERS = {
     ),
 }
 LINEAR_4310_TRAVEL = 0.0475
-# The finger narrows toward its tip: one capsule per height band keeps it close at a tilt. The cuts are z in the
-# flange axes, m.
+# One capsule per height band of a finger, as it narrows toward its tip: z cuts in the flange axes, m
 LINEAR_4310_FINGER_CUTS = (-0.115, -0.085)
-# The housing is a column on a plate that is wider than the column, with its top face at z -0.045. One capsule holds
-# the column, and one each strip of the plate, cut at x; in the flange axes, m. The strips meet edge to edge, so the
-# fit cuts the mesh, not its points: each capsule then holds all of the surface up to its cuts.
+# One capsule for the housing column, and one per strip of the wider plate under it (top face z -0.045), m
 LINEAR_4310_PLATE_TOP = -0.0445
 LINEAR_4310_PLATE_CUTS = (-0.0162, 0.0, 0.0162)
 
