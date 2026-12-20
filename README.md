@@ -33,6 +33,9 @@ A driver holds one `Guard` per arm. The guard knows the arm model, the box of th
   and may go below a `surface` desk by the finger-bend travel of the gripper less `pad_margin`; every rigid part keeps
   `margin`. A pad meets the desk at most at the `touch_speed` of the box. `press_cap` is the most force with which a
   pad below the desk may press. The guard does not read it.
+- A part meets a side at its capsule. A part with a hull meets a side at the lowest corner of the hull, so its plane
+  distance is that of its mesh: `min(n . v) + d` over the corners `v`. The hull is the convex hull of the mesh
+  vertices, inside the capsule. The self pairs and the other bodies take the capsule.
 - The floor of each check is its limit, or its value at `q_from` less 1e-9 m (for rounding) when that is less. So a
   part that is already past its floor can move back in, and cannot move further out.
 - Between two checked points of the walk, a check falls at most `path_tolerance` (1 mm) below its floor. The sample
@@ -41,7 +44,8 @@ A driver holds one `Guard` per arm. The guard knows the arm model, the box of th
 
 ### speed_scale
 
-Near a floor, each part moves toward it at most `approach_gain` times its distance to the floor (`k`, 2.0/s). A pad
+Near a floor, each part moves toward it at most `approach_gain` times its distance to the floor (`k`, 2.0/s): each
+end of its capsule, or each corner of its hull. A pad
 that may go below the desk meets the desk top at most at `touch_speed` (`v_touch`, 0.05 m/s); the limit falls
 linearly to 0 at the pad floor. Above the desk top the limit is `v_touch + k * height`. Near another body the limit
 is `k` times the distance to the floor that `clip` uses: `other_clearance`, or the least clearance to that body when
@@ -562,7 +566,9 @@ The C++ side has no URDF parser. Python reads the URDF and builds the chain (`ch
 - **Gripper table** (`grippers/<gripper>.json`): capsules in the flange axes that hold the gripper over its whole grip
   range. `robotiq_2f85`: one rigid capsule for the housing (to 110 mm from the flange), and on each side one pad
   capsule for the finger linkage and one for the finger, which bend against a desk. `linear_4310` (the YAM gripper): one
-  rigid capsule for the housing and one pad capsule per finger over the whole slide. `wxai_v0_follower` (the Trossen
+  rigid capsule for the housing and one pad capsule per finger over the whole slide. Each part also has a `hull`
+  (`tools/fit_capsules.py` finds it from the same meshes): the housing mesh, and each finger mesh at the closed and at
+  the open end of its slide. The guard does not know the opening, so the finger hull holds the whole slide. `wxai_v0_follower` (the Trossen
   WidowX AI gripper): one rigid capsule for the housing with both carriages, one for the RealSense D405 mount, one for
   the D405 (the collision box of the URDF), and one pad capsule per finger over the whole slide. The gripper capsules join the plane
   checks. With `gripper_self_pairs=True`, they also join the self pairs as the group `gripper`, as an attachment
@@ -685,7 +691,8 @@ the same input codec. `tests/fuzz/scale_oracle.hpp` checks the properties that t
   `other:<k>`.
 - S4: half the step gives min(1, 2 × factor). S5: a zero step gives 1.
 - S6: a part past a side that moves further out gets the factor 0.
-- D1-D4: each distance is finite, and equals the distance of the capsules that `capsules_at` gives: to each side, with
+- D1-D4: each distance is finite, and equals the distance of the capsules that `capsules_at` gives (the scenes have no
+  hull): to each side, with
   the floor `-allowance`, within each self pair, and to each other body.
 - C1: `capsules_at` gives one capsule per body, with its radius and its length.
 

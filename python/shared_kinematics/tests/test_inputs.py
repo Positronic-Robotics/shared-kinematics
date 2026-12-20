@@ -89,7 +89,10 @@ def _models(fr3):
             {'name': 'c', 'link': 1, 'a': np.zeros(3), 'b': np.array([0.0, 0, 0.1]), 'radius': 0.02},
             lambda c: sk.ArmModel(fr3.chain, [sk.Body(c)], self_collision),
         ),
-        'Body': ({'capsule': capsule}, lambda b: sk.ArmModel(fr3.chain, [b], self_collision)),
+        'Body': (
+            {'capsule': capsule, 'hull': np.array([[0.0, 0.0, 0.05], [0.01, 0.0, 0.0]])},
+            lambda b: sk.ArmModel(fr3.chain, [b], self_collision),
+        ),
         'Link': (
             {
                 'name': 'arm',

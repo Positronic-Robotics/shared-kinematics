@@ -26,6 +26,7 @@ def _body(chain: Chain, link: str, capsule: MountedCapsule) -> Body:
         Capsule(capsule.name, _link(chain, link), np.array(capsule.a), np.array(capsule.b), capsule.radius),
         _ROLES[capsule.role],
         capsule.in_planes,
+        np.zeros((0, 3)) if capsule.hull is None else np.array(capsule.hull),
     )
 
 

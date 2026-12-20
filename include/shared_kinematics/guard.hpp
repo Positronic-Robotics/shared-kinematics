@@ -169,14 +169,20 @@ class Guard {
     for (std::size_t i = 0; i < model_.bodies.size(); ++i)
       if (model_.bodies[i].in_planes) plane_bodies_.push_back(static_cast<int>(i));
     body_reach_.assign(model_.bodies.size(), Eigen::VectorXd::Zero(nj));
+    plane_reach_.assign(model_.bodies.size(), Eigen::VectorXd::Zero(nj));
     plane_rate_ = Eigen::VectorXd::Zero(nj);
     body_rate_ = Eigen::VectorXd::Zero(nj);
     for (std::size_t i = 0; i < model_.bodies.size(); ++i) {
-      const Capsule& c = model_.bodies[i].capsule;
-      model_.chain.reach_bounds(c.link, std::max(c.a.norm(), c.b.norm()), model_.chain.moving_joints(c.link),
-                                body_reach_[i]);
+      const Body& body = model_.bodies[i];
+      const Capsule& c = body.capsule;
+      const double reach = std::max(c.a.norm(), c.b.norm());
+      model_.chain.reach_bounds(c.link, reach, model_.chain.moving_joints(c.link), body_reach_[i]);
       body_rate_ = body_rate_.cwiseMax(body_reach_[i]);
-      if (model_.bodies[i].in_planes) plane_rate_ = plane_rate_.cwiseMax(body_reach_[i]);
+      // A side meets a hull at a corner, which can be farther from the link origin than the capsule ends.
+      const double corner_reach = body.hull.rows() > 0 ? body.hull.rowwise().norm().maxCoeff() : 0.0;
+      model_.chain.reach_bounds(c.link, std::max(reach, corner_reach), model_.chain.moving_joints(c.link),
+                                plane_reach_[i]);
+      if (body.in_planes) plane_rate_ = plane_rate_.cwiseMax(plane_reach_[i]);
     }
     self_rate_ = Eigen::VectorXd::Zero(nj);
     for (const SelfPair& pair : model_.self.pairs)
@@ -316,13 +322,20 @@ class Guard {
     };
     for (std::size_t p = 0; p < planes_.size(); ++p) {
       const auto& [n, d] = base_planes_[p];
+      const Slowest side{Slowest::Kind::kSide, static_cast<int>(p)};
       for (int i : plane_bodies_) {
         const Body& body = model_.bodies[i];
         const double allowance = allowance_of(planes_[p], body.role);
+        if (body.hull.rows() > 0) {
+          limit_corners(ctx, motion[body.capsule.link], p, i, dq_step, dt, result.s, [&](double approach, double to) {
+            limit(approach, allowed_speed(body.role, allowance, to + allowance), side);
+          });
+          continue;
+        }
         for (const Eigen::Vector3d* end : {&ctx.body_seg[i].first, &ctx.body_seg[i].second}) {
           const double to_floor = n.dot(*end) + d - body.capsule.radius + allowance;
           const double approach = -n.dot(velocity(body.capsule.link, *end));
-          limit(approach, allowed_speed(body.role, allowance, to_floor), {Slowest::Kind::kSide, static_cast<int>(p)});
+          limit(approach, allowed_speed(body.role, allowance, to_floor), side);
         }
       }
     }
@@ -619,16 +632,76 @@ class Guard {
     return out;
   }
 
-  // The distance of bounded body `body` to plane `plane` at the pose in ctx; past the side is negative.
-  double plane_value(const Context& ctx, std::size_t plane, int body) const {
+  // The distance of the capsule of bounded body `body` to plane `plane` at the pose in ctx; past the side is negative.
+  double capsule_value(const Context& ctx, std::size_t plane, int body) const {
     const auto& [n, d] = base_planes_[plane];
     const Segment& seg = ctx.body_seg[body];
     return std::min(n.dot(seg.first), n.dot(seg.second)) + d - model_.bodies[body].capsule.radius;
   }
 
+  // The distance of bounded body `body` to plane `plane` at the pose in ctx: that of its lowest hull corner, or of its
+  // capsule when it has no hull. A capsule value of `below` or more stands for the hull, which the capsule holds.
+  double plane_value(const Context& ctx, std::size_t plane, int body,
+                     double below = std::numeric_limits<double>::infinity()) const {
+    const double capsule = capsule_value(ctx, plane, body);
+    if (model_.bodies[body].hull.rows() == 0 || capsule >= below) return capsule;
+    return lowest_corner(ctx, plane, body).value;
+  }
+
+  struct Corner {
+    double value;  // n . x + d at the corner
+    Eigen::Index row;
+  };
+
+  // The plane `plane` in the axes of the link of body `body` at the pose in ctx: n . (R x + t) + d = nl . x + dl.
+  std::pair<Eigen::Vector3d, double> plane_in_link(const Context& ctx, std::size_t plane, int body) const {
+    const auto& [n, d] = base_planes_[plane];
+    const Eigen::Isometry3d& f = ctx.f[model_.bodies[body].capsule.link];
+    return {f.linear().transpose() * n, n.dot(f.translation()) + d};
+  }
+
+  // The hull corner of body `body` nearest to plane `plane`, or past it farthest, at the pose in ctx.
+  Corner lowest_corner(const Context& ctx, std::size_t plane, int body) const {
+    const auto [nl, dl] = plane_in_link(ctx, plane, body);
+    const PointRows& hull = model_.bodies[body].hull;
+    Corner lowest{std::numeric_limits<double>::infinity(), 0};
+    for (Eigen::Index k = 0; k < hull.rows(); ++k) {
+      const double value = hull(k, 0) * nl.x() + hull(k, 1) * nl.y() + hull(k, 2) * nl.z() + dl;
+      if (value < lowest.value) lowest = {value, k};
+    }
+    return lowest;
+  }
+
+  // Calls bound(approach, to) for each hull corner of body `body` that may set the scale below `s`: its speed toward
+  // plane `plane` in m/s and its distance n . x + d, on the link motion `motion` of a step of dt s. The capsule, which
+  // holds the hull, and the fastest point of the link skip the corners when no corner can bind.
+  template <typename Bound>
+  void limit_corners(const Context& ctx, const std::pair<Eigen::Vector3d, Eigen::Vector3d>& motion, std::size_t plane,
+                     int body, const JointsRef& dq_step, double dt, double s, Bound bound) const {
+    const Body& b = model_.bodies[body];
+    const double allowance = allowance_of(planes_[plane], b.role);
+    const double fastest = plane_reach_[body].dot(dq_step.cwiseAbs()) / dt;
+    // A ratio, as in speed_scale: s * fastest underflows to 0 at a subnormal s.
+    if (!(fastest > 0) || allowed_speed(b.role, allowance, capsule_value(ctx, plane, body) + allowance) / fastest >= s)
+      return;
+    const Eigen::Vector3d& n = base_planes_[plane].first;
+    const auto [nl, dl] = plane_in_link(ctx, plane, body);
+    // The speed of x = R h + t along n is (n x w) . x + n . v, so it is cl . h + el in link axes.
+    const Eigen::Vector3d across = n.cross(motion.first) / dt;
+    const Eigen::Isometry3d& f = ctx.f[b.capsule.link];
+    const Eigen::Vector3d cl = f.linear().transpose() * across;
+    const double el = across.dot(f.translation()) + n.dot(motion.second) / dt;
+    const PointRows& hull = b.hull;
+    for (Eigen::Index k = 0; k < hull.rows(); ++k) {
+      const Eigen::Vector3d h = hull.row(k).transpose();
+      bound(-(cl.dot(h) + el), nl.dot(h) + dl);
+    }
+  }
+
   // The value of check k at the pose in ctx, and its gradient into `gradient` when that is not null. With a finite
-  // `below` and no gradient, an other-body check may stop at the first capsule below `below`. An other-body check
-  // reads only the capsules in `near`.
+  // `below` and no gradient, an other-body check may stop at the first capsule below `below`, and a plane check of a
+  // body with a hull may give its capsule value when that is `below` or more. An other-body check reads only the
+  // capsules in `near`.
   double evaluate(Context& ctx, int k, Eigen::VectorXd* gradient,
                   double below = std::numeric_limits<double>::infinity(), const Near& near = {}) const {
     const Location at = locate(ctx, k);
@@ -651,13 +724,17 @@ class Guard {
     const Body& body = model_.bodies[at.body];
     const Segment& seg = ctx.body_seg[at.body];
     if (at.kind == kPlane) {
-      value = plane_value(ctx, at.index, at.body);
-      if (gradient) {
-        const Eigen::Vector3d& n = base_planes_[at.index].first;
-        const Eigen::Vector3d& end = n.dot(seg.first) <= n.dot(seg.second) ? seg.first : seg.second;
-        model_.chain.point_speed_along(ctx.f, body.capsule.link, end, n, *gradient);
+      if (!gradient) return plane_value(ctx, at.index, at.body, below);
+      const Eigen::Vector3d& n = base_planes_[at.index].first;
+      if (body.hull.rows() > 0) {
+        const Corner lowest = lowest_corner(ctx, at.index, at.body);
+        const Eigen::Vector3d corner = ctx.f[body.capsule.link] * Eigen::Vector3d(body.hull.row(lowest.row).transpose());
+        model_.chain.point_speed_along(ctx.f, body.capsule.link, corner, n, *gradient);
+        return lowest.value;
       }
-      return value;
+      const Eigen::Vector3d& end = n.dot(seg.first) <= n.dot(seg.second) ? seg.first : seg.second;
+      model_.chain.point_speed_along(ctx.f, body.capsule.link, end, n, *gradient);
+      return capsule_value(ctx, at.index, at.body);
     }
     const Eigen::Vector3d center = 0.5 * (seg.first + seg.second);
     const double bound = 0.5 * (seg.second - seg.first).norm() + body.capsule.radius;
@@ -855,6 +932,8 @@ class Guard {
   std::vector<std::pair<Eigen::Vector3d, double>> base_planes_;
   std::vector<int> plane_bodies_;
   std::vector<Eigen::VectorXd> body_reach_;
+  // For each body, the most that its distance to a side changes per radian of each joint.
+  std::vector<Eigen::VectorXd> plane_reach_;
   Eigen::VectorXd self_rate_, plane_rate_, body_rate_;
 
  public:

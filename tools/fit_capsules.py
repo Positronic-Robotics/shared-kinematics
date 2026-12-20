@@ -1,11 +1,13 @@
-"""Fit the bounded capsules of the arm and gripper tables to their collision meshes.
+"""Fit the bounded capsules of the arm and gripper tables to their collision meshes, and find the hull corners of the
+linear_4310 parts.
 
 Run once when a mesh changes, then review and commit the tables:
 
     uv run --group dev python tools/fit_capsules.py
 
 Each link or part gets one capsule, or two when two hold it in much less volume. A fitted capsule holds every mesh
-vertex and a dense sample of the mesh surface; the tests check it again.
+vertex and a dense sample of the mesh surface; the tests check it again. A hull holds the corners of the convex hull of
+the mesh vertices, rounded to 1 um, over the whole grip range.
 """
 
 import json
@@ -179,8 +181,10 @@ def robotiq_2f85_parts(grip: float) -> dict[str, np.ndarray]:
     return points
 
 
-def rows(name: str, link: str | None, fits: list[Fit], role: str, in_planes: bool) -> list[dict]:
-    """Table rows for `fits`. A gripper row names no link: it is fixed to the flange of the arm."""
+def rows(
+    name: str, link: str | None, fits: list[Fit], role: str, in_planes: bool, hull: list[list[float]] | None = None
+) -> list[dict]:
+    """Table rows for `fits`, each with `hull`. A gripper row names no link: it is fixed to the flange of the arm."""
     return [
         {
             'name': name if len(fits) == 1 else f'{name}_{i}',
@@ -190,9 +194,16 @@ def rows(name: str, link: str | None, fits: list[Fit], role: str, in_planes: boo
             'radius': f.radius,
             'role': role,
             'in_planes': in_planes,
+            **({'hull': hull} if hull is not None else {}),
         }
         for i, f in enumerate(fits)
     ]
+
+
+def hull_corners(meshes: list[tuple[trimesh.Trimesh, np.ndarray]]) -> list[list[float]]:
+    """The corners of the convex hull of the vertices of each mesh at its pose, rounded to 1 um."""
+    points = np.vstack([mesh.vertices @ pose[:3, :3].T + pose[:3, 3] for mesh, pose in meshes])
+    return (np.round(points[ConvexHull(points).vertices], 6) + 0.0).tolist()  # + 0.0 writes -0.0 as 0.0
 
 
 def fr3_capsules() -> list[dict]:
@@ -251,20 +262,30 @@ def yam_capsules() -> list[dict]:
     return out
 
 
+def linear_4310_finger_pose(side: str, opening: float) -> np.ndarray:
+    """The pose of the mesh of one linear_4310 finger in the flange frame, `opening` m from closed."""
+    (joint_xyz, joint_rpy), (xyz, rpy) = LINEAR_4310_FINGERS[side]
+    return transform(joint_xyz, joint_rpy) @ transform((0.0, 0.0, -opening), (0.0, 0.0, 0.0)) @ transform(xyz, rpy)
+
+
 def linear_4310_finger(side: str, opening: float) -> np.ndarray:
     """The mesh points of one linear_4310 finger in the flange frame, `opening` m from closed."""
-    (joint_xyz, joint_rpy), (xyz, rpy) = LINEAR_4310_FINGERS[side]
-    pose = transform(joint_xyz, joint_rpy) @ transform((0.0, 0.0, -opening), (0.0, 0.0, 0.0)) @ transform(xyz, rpy)
-    return moved(trimesh.load(MESHES / 'linear_4310' / f'tip_{side}.stl'), pose)
+    return moved(trimesh.load(MESHES / 'linear_4310' / f'tip_{side}.stl'), linear_4310_finger_pose(side, opening))
 
 
 def linear_4310_capsules() -> list[dict]:
-    housing = moved(trimesh.load(MESHES / 'linear_4310' / 'gripper.stl'), transform(*LINEAR_4310_HOUSING))
-    out = rows('body', None, fit(housing), 'rigid', True)
+    """The housing, rigid, and each finger over the whole slide, as a pad. Each part also takes its hull: the guard does
+    not know the opening, so a finger hull holds the finger at each end of the slide."""
+    housing_mesh = trimesh.load(MESHES / 'linear_4310' / 'gripper.stl')
+    housing_pose = transform(*LINEAR_4310_HOUSING)
+    housing = moved(housing_mesh, housing_pose)
+    out = rows('body', None, fit(housing), 'rigid', True, hull_corners([(housing_mesh, housing_pose)]))
     for side in LINEAR_4310_FINGERS:
         openings = np.linspace(0.0, LINEAR_4310_TRAVEL, GRIP_STEPS)
         points = np.vstack([linear_4310_finger(side, o) for o in openings])
-        out += rows(f'{side}_finger', None, [covering(fit_one(points), points)], 'pad', True)
+        tip = trimesh.load(MESHES / 'linear_4310' / f'tip_{side}.stl')
+        hull = hull_corners([(tip, linear_4310_finger_pose(side, o)) for o in (0.0, LINEAR_4310_TRAVEL)])
+        out += rows(f'{side}_finger', None, [covering(fit_one(points), points)], 'pad', True, hull)
     return out
 
 
@@ -329,10 +350,25 @@ def wxai_v0_follower_capsules() -> list[dict]:
     return out
 
 
+def table_text(table: dict) -> str:
+    """`table` as JSON with an indent of 2, and each hull corner on one line."""
+    hulls, capsules = [], []
+    for capsule in table['capsules']:
+        if 'hull' in capsule:
+            hulls.append(capsule['hull'])
+            capsule = {**capsule, 'hull': f'@hull {len(hulls) - 1}'}
+        capsules.append(capsule)
+    text = json.dumps({**table, 'capsules': capsules}, indent=2)
+    for i, hull in enumerate(hulls):
+        corners = ',\n'.join(' ' * 8 + json.dumps(corner) for corner in hull)
+        text = text.replace(f'"@hull {i}"', f'[\n{corners}\n      ]')
+    return text + '\n'
+
+
 def update(path: Path, capsules: list[dict]) -> None:
     table = json.loads(path.read_text())
     table['capsules'] = capsules
-    path.write_text(json.dumps(table, indent=2) + '\n')
+    path.write_text(table_text(table))
     print(f'{path.relative_to(ROOT)}: {len(capsules)} capsules')
     for c in capsules:
         print(f'  {c["name"]:>14} {c.get("link", "flange"):>6} r {c["radius"] * 1e3:5.1f} mm  a {c["a"]}  b {c["b"]}')
