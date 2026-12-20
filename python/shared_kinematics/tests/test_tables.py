@@ -181,6 +181,15 @@ def test_the_linear_4310_fingers_reach_toward_a_plane_at_most_6_mm_past_their_me
         assert reach_past(points, finger, down).max() <= 0.006, side
 
 
+def test_the_linear_4310_housing_reaches_toward_a_plane_at_most_11_mm_past_its_mesh_up_to_a_90_degree_tilt():
+    """Else the desk side holds a tilted grasp whose housing keeps its margin from the desk."""
+    tool = fit_tool()
+    body = [c for c in sk.gripper_table('linear_4310').capsules if c.role == 'rigid']
+    pose = tool.transform(*tool.LINEAR_4310_HOUSING)
+    housing = surface(trimesh.load(MESHES / 'linear_4310' / 'gripper.stl'), seed=3) @ pose[:3, :3].T + pose[:3, 3]
+    assert reach_past(housing, body, tilted_down(90)).max() <= 0.011
+
+
 def test_only_the_fixed_base_of_the_yam_stays_out_of_the_box_checks():
     assert {c.link for c in sk.arm_table('yam').capsules if not c.in_planes} == {'base'}
 
