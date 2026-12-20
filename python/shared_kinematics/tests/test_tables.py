@@ -166,7 +166,7 @@ def test_the_linear_4310_capsules_cover_its_meshes_over_the_finger_slide(opening
     assert outside(surface(housing, seed=3) @ pose[:3, :3].T + pose[:3, 3], body).max() <= 0.0
     for side in ('left', 'right'):
         finger = [c for c in table.capsules if c.name == f'{side}_finger']
-        assert [c.role for c in finger] == ['pad']
+        assert finger and {c.role for c in finger} == {'pad'}
         assert outside(tool.linear_4310_finger(side, opening), finger).max() <= 0.0
 
 

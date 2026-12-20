@@ -8,6 +8,7 @@ Each link or part gets one capsule, or two when two hold it in much less volume.
 vertex and a dense sample of the mesh surface; the tests check it again.
 """
 
+import itertools
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -179,11 +180,12 @@ def robotiq_2f85_parts(grip: float) -> dict[str, np.ndarray]:
     return points
 
 
-def rows(name: str, link: str | None, fits: list[Fit], role: str, in_planes: bool) -> list[dict]:
-    """Table rows for `fits`. A gripper row names no link: it is fixed to the flange of the arm."""
+def rows(name: str, link: str | None, fits: list[Fit], role: str, in_planes: bool, numbered: bool = True) -> list[dict]:
+    """Table rows for `fits`. A gripper row names no link: it is fixed to the flange of the arm. With `numbered`, the
+    rows of two or more fits are `<name>_<i>`; else each row is `name`."""
     return [
         {
-            'name': name if len(fits) == 1 else f'{name}_{i}',
+            'name': name if len(fits) == 1 or not numbered else f'{name}_{i}',
             **({'link': link} if link else {}),
             'a': [round(float(x), 4) for x in f.a],
             'b': [round(float(x), 4) for x in f.b],
@@ -238,6 +240,9 @@ LINEAR_4310_FINGERS = {
     ),
 }
 LINEAR_4310_TRAVEL = 0.0475
+# The finger narrows toward its tip: one capsule per height band keeps it close at a tilt. The cuts are z in the
+# flange axes, m.
+LINEAR_4310_FINGER_CUTS = (-0.115, -0.085)
 
 # The YAM grow: on a link of two capsules, the surface between the samples at the cut stays inside
 YAM_GROW = 0.001
@@ -249,6 +254,12 @@ def yam_capsules() -> list[dict]:
         points = moved(trimesh.load(MESHES / 'yam' / f'{link}.stl'), transform(xyz, rpy))
         out += rows(link, link, fit(points, YAM_GROW), 'rigid', in_planes=link != 'base')
     return out
+
+
+def slabs(points: np.ndarray, axis: int, cuts: tuple[float, ...]) -> list[np.ndarray]:
+    """`points` cut across `axis` at `cuts` (m, ascending). A point on a cut goes to both slabs."""
+    edges = (-np.inf, *cuts, np.inf)
+    return [points[(points[:, axis] >= lo) & (points[:, axis] <= hi)] for lo, hi in itertools.pairwise(edges)]
 
 
 def linear_4310_finger(side: str, opening: float) -> np.ndarray:
@@ -264,7 +275,8 @@ def linear_4310_capsules() -> list[dict]:
     for side in LINEAR_4310_FINGERS:
         openings = np.linspace(0.0, LINEAR_4310_TRAVEL, GRIP_STEPS)
         points = np.vstack([linear_4310_finger(side, o) for o in openings])
-        out += rows(f'{side}_finger', None, [covering(fit_one(points), points)], 'pad', True)
+        bands = [covering(fit_one(band), band) for band in slabs(points, 2, LINEAR_4310_FINGER_CUTS)]
+        out += rows(f'{side}_finger', None, bands, 'pad', True, numbered=False)
     return out
 
 
