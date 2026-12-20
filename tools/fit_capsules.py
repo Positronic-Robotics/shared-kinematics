@@ -5,9 +5,9 @@ Run once when a mesh changes, then review and commit the tables:
 
     uv run --group dev python tools/fit_capsules.py
 
-Each link or part gets one capsule, or two when two hold it in much less volume. A fitted capsule holds every mesh
-vertex and a dense sample of the mesh surface; the tests check it again. A hull holds the corners of the convex hull of
-the mesh vertices, rounded to 1 um, over the whole grip range.
+Each link or part gets one capsule, or two when two hold it in much less volume; each capsule holds every mesh vertex
+and a dense sample of the mesh surface. A hull holds the convex hull corners of the mesh vertices over the whole grip
+range, rounded to 1 um.
 """
 
 import json

@@ -33,8 +33,7 @@ struct Body {
   Capsule capsule;
   Role role = Role::kRigid;
   bool in_planes = true;  // false for a part that sits on the arm mount and cannot leave its place
-  // The corners of the convex hull of the part in the axes of capsule.link, inside the capsule. A side meets the part
-  // at its lowest corner. Empty: at its capsule. The other checks take the capsule.
+  // Convex hull corners in capsule.link axes, inside the capsule; a side meets the lowest one. Empty: the capsule.
   PointRows hull = {};
 };
 

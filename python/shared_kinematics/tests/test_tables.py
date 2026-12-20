@@ -240,7 +240,7 @@ def test_up_to_a_45_degree_tilt_a_side_meets_the_linear_4310_fingers_at_their_me
 
 
 def test_a_yam_move_into_the_desk_stops_the_lowest_fingertip_at_the_desk():
-    """With no pad allowance, the fingertips stop at the desk, not above it."""
+    """With no pad allowance, the lowest fingertip stops at the desk."""
     model = yam_with_linear_4310()
     box = sk.Box(sides=[sk.Side(name='desk', kind='surface', n=(0, 0, 1), d=0.0)], margin=0.0)
     guard = sk.guard(model, box)

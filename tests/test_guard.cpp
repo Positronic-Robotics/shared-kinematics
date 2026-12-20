@@ -1067,7 +1067,7 @@ void the_plane_distance_of_a_part_with_a_hull_is_that_of_its_lowest_corner() {
         "the hull is not 45 mm above the capsule with the flange down");
 }
 
-// A move down from low() stops with the lowest corner of the gripper at its floor, not with its capsule.
+// A move down from low() stops with the lowest hull corner of the gripper at its floor.
 void clip_stops_a_part_with_a_hull_at_its_lowest_corner() {
   const double margin = 0.005;
   const shared_kinematics::ArmModel only_gripper = model_with_gripper_hull(true);
