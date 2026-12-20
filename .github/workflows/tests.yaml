@@ -36,6 +36,9 @@ jobs:
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
             tests/test_guard.cpp -o test_guard
           ./test_guard
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            tests/test_hull_offsets.cpp -o test_hull_offsets
+          ./test_hull_offsets
 
       - name: Run the rate limiter and the stream tests
         run: |

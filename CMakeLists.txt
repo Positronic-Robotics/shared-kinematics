@@ -54,7 +54,7 @@ endif()
 
 if (SHARED_KINEMATICS_TESTS)
   enable_testing()
-  foreach (name test_guard bench_guard test_fuzz_cases test_fuzz_scale test_rate_limiter test_rate_limiter_heap
+  foreach (name test_guard test_hull_offsets bench_guard test_fuzz_cases test_fuzz_scale test_rate_limiter test_rate_limiter_heap
                 make_rate_cases test_joint_stream test_guarded_stream test_reach bench_reach test_tracker bench_tracker
                 test_obstacle_check test_speed_limits test_geometry test_rest)
     add_executable(${name} tests/${name}.cpp)
@@ -68,6 +68,7 @@ if (SHARED_KINEMATICS_TESTS)
   endforeach()
   target_compile_definitions(test_rate_limiter PRIVATE SK_RATE_CASES="${CMAKE_CURRENT_SOURCE_DIR}/tests/rate_cases.txt")
   add_test(NAME test_guard COMMAND test_guard)
+  add_test(NAME test_hull_offsets COMMAND test_hull_offsets)
   add_test(NAME test_rate_limiter COMMAND test_rate_limiter)
   add_test(NAME test_rate_limiter_heap COMMAND test_rate_limiter_heap)
   add_test(NAME test_joint_stream COMMAND test_joint_stream)

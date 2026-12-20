@@ -762,7 +762,7 @@ void each_numeric_input_refuses_a_value_with_no_meaning() {
   { [[maybe_unused]] const auto& [chain, bodies, self, base_pose] = ArmModel{}; }
   { [[maybe_unused]] const auto& [a, b, radius] = WorldCapsule{}; }
   { [[maybe_unused]] const auto& [name, a, b, parallel, gripper, clearance] = shared_kinematics::SelfPair{}; }
-  { [[maybe_unused]] const auto& [capsule, role, in_planes, hull] = shared_kinematics::Body{}; }
+  { [[maybe_unused]] const auto& [capsule, role, in_planes, hull, hull_offsets] = shared_kinematics::Body{}; }
 
   const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
   const std::vector<double> not_finite = {nan, inf, -inf};

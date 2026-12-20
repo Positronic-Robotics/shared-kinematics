@@ -64,6 +64,8 @@ ARM = sk.Chain([ROOT, sk.Link('arm', 0, np.eye(4), 0, np.array([0.0, 0.0, 1.0]))
 def _models(fr3):
     """Each bound input type: valid keyword arguments, and the call that checks an instance."""
     capsule = sk.Capsule('c', 1, np.zeros(3), np.array([0.0, 0.0, 0.1]), 0.02)
+    hull = np.array([[0.0, 0.0, 0.05], [0.01, 0.0, 0.0]])
+    opened = sk.HullOffset(1.0, np.array([0.0, 0.0, 0.01]))
     self_collision = sk.SelfCollision([], [], 0.05)
     track = sk.TrackParams(max_speed=CAPS, max_accel=CAPS, max_dt=0.01)
     limits = sk.RateLimits(max_speed=ONES, max_accel=ONES, lower=-ONES, upper=ONES, max_dt=0.01)
@@ -90,9 +92,14 @@ def _models(fr3):
             lambda c: sk.ArmModel(fr3.chain, [sk.Body(c)], self_collision),
         ),
         'Body': (
-            {'capsule': capsule, 'hull': np.array([[0.0, 0.0, 0.05], [0.01, 0.0, 0.0]])},
+            {'capsule': capsule, 'hull': hull, 'hull_offsets': [sk.HullOffset(0.0, np.zeros(3)), opened]},
             lambda b: sk.ArmModel(fr3.chain, [b], self_collision),
         ),
+        'HullOffset': (
+            {'opening': 0.0, 'offset': np.zeros(3)},
+            lambda h: sk.ArmModel(fr3.chain, [sk.Body(capsule, hull=hull, hull_offsets=[h, opened])], self_collision),
+        ),
+        'Opening': ({'start': 0.5, 'end': 0.5}, lambda o: sk.guard(fr3).distances(Q, opening=o)),
         'Link': (
             {
                 'name': 'arm',
@@ -224,6 +231,7 @@ def _is_float(annotation) -> bool:
 VALID = {
     'Side': {'name': 'front', 'kind': 'surface', 'n': (1.0, 0.0, 0.0), 'd': 0.5},
     'Box': {'sides': []},
+    'HullOffset': {'opening': 0.0, 'offset': (0.0, 0.0, 0.0)},
     'MountedCapsule': {'name': 'c', 'a': (0.0, 0.0, 0.0), 'b': (0.0, 0.0, 0.1), 'radius': 0.02},
     'LinkCapsule': {'name': 'c', 'link': 'l', 'a': (0.0, 0.0, 0.0), 'b': (0.0, 0.0, 0.1), 'radius': 0.02},
     'SelfCapsule': {'link': 'l', 'a': (0.0, 0.0, 0.0), 'b': (0.0, 0.0, 0.1), 'radius': 0.02},

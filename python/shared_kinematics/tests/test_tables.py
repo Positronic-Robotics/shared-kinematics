@@ -190,13 +190,16 @@ def yam_with_linear_4310() -> sk.ArmModel:
     return sk.load_arm(YAM_URDF, sk.arm_table('yam'), sk.gripper_table('linear_4310'), gripper_self_pairs=True)
 
 
-def past_the_mesh(guard: sk.Guard, q: np.ndarray, parts: dict[str, np.ndarray]) -> np.ndarray:
-    """For each side and each linear_4310 part, how far the plane distance of the guard is below that of the mesh, m."""
+def past_the_mesh(
+    guard: sk.Guard, q: np.ndarray, parts: dict[str, np.ndarray], opening: sk.Opening | float | None = None
+) -> np.ndarray:
+    """For each side and each linear_4310 part, how far the plane distance of the guard at `opening` (None: every
+    opening) is below that of the mesh, m."""
     model = guard.model
     flange = model.base_pose @ model.chain.frames(q)[model.chain.find('link6')]
     sides = {p.name: p for p in guard.planes}
     out = []
-    for row in guard.distances(q).planes:
+    for row in guard.distances(q, opening=sk.Opening() if opening is None else opening).planes:
         if row.body in parts:
             side = sides[row.side]
             points = parts[row.body] @ flange[:3, :3].T + flange[:3, 3]
@@ -217,6 +220,57 @@ def test_the_guard_puts_each_linear_4310_part_at_the_distance_of_its_mesh_from_e
     parts = linear_4310_over_the_slide()
     worst = max(np.abs(past_the_mesh(guard, q, parts)).max() for q in rng.uniform(lower, upper, (100, 6)))
     assert worst <= 2e-6
+
+
+def random_sides_guard(model: sk.ArmModel, seed: int) -> sk.Guard:
+    normals = np.random.default_rng(seed).normal(size=(24, 3))
+    return sk.guard(
+        model,
+        sk.Box(sides=[sk.Side(name=f'side{i}', kind='surface', n=tuple(n), d=1.0) for i, n in enumerate(normals)]),
+    )
+
+
+def random_yam_poses(model: sk.ArmModel, count: int, seed: int) -> np.ndarray:
+    lower = np.array([link.lower for link in model.chain.links if link.joint >= 0])
+    upper = np.array([link.upper for link in model.chain.links if link.joint >= 0])
+    return np.random.default_rng(seed).uniform(lower, upper, (count, 6))
+
+
+def fingers_of(parts: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    return {name: points for name, points in parts.items() if name.endswith('finger')}
+
+
+@pytest.mark.parametrize('opening', [0.0, 0.37, 1.0])
+def test_at_one_opening_the_guard_puts_each_linear_4310_finger_at_the_distance_of_its_mesh(opening):
+    """Else a side stops a finger that the real slide keeps clear of it."""
+    model = yam_with_linear_4310()
+    guard = random_sides_guard(model, 9)
+    fingers = fingers_of(linear_4310_mesh_vertices(opening * 0.0475))
+    worst = max(np.abs(past_the_mesh(guard, q, fingers, opening)).max() for q in random_yam_poses(model, 50, 9))
+    assert worst <= 2e-6
+
+
+def test_over_a_grip_move_the_guard_puts_each_linear_4310_finger_at_its_lowest_mesh_on_the_move():
+    model = yam_with_linear_4310()
+    guard = random_sides_guard(model, 11)
+    on_the_move = [linear_4310_mesh_vertices(o) for o in np.linspace(0.2, 0.8, 7) * 0.0475]
+    fingers = fingers_of({part: np.vstack([at[part] for at in on_the_move]) for part in on_the_move[0]})
+    move = sk.Opening(0.8, 0.2)
+    worst = max(np.abs(past_the_mesh(guard, q, fingers, move)).max() for q in random_yam_poses(model, 50, 11))
+    assert worst <= 2e-6
+
+
+def test_a_yam_move_into_the_desk_with_closed_fingers_stops_the_closed_fingertip_at_the_desk():
+    """The wrist turn puts the open end of the slide lower: every opening stops the closed fingertip 20 mm above."""
+    model = yam_with_linear_4310()
+    guard = sk.guard(model, sk.Box(sides=[sk.Side(name='desk', kind='surface', n=(0, 0, 1), d=0.0)], margin=0.0))
+    start = np.array([0.0, 1.2, 0.9, -0.3, 0.5, 0.0])
+    result = guard.clip(start, start + np.array([0.0, 0.8, 0.0, 0.0, 0.0, 0.0]), opening=0.0)
+    assert result.bound_sides == ['desk']
+    flange = model.base_pose @ model.chain.frames(result.q)[model.chain.find('link6')]
+    closed = fingers_of(linear_4310_mesh_vertices(0.0))
+    lowest = min((points @ flange[:3, :3].T + flange[:3, 3])[:, 2].min() for points in closed.values())
+    assert -0.001 <= lowest <= 0.001
 
 
 def tilted_down(most_tilt_deg: float) -> np.ndarray:
