@@ -59,7 +59,8 @@ def yam() -> sk.ArmModel:
 
 @pytest.fixture(scope='module')
 def right_arm() -> sk.Guard:
-    """The right arm of a two-arm desk: the mid plane at its left is a virtual side, the desk top a surface."""
+    """The right arm of a two-arm desk: the mid plane at its left is a virtual side, the desk top a surface. The mid
+    plane is 3 mm right of the middle, where the left finger hull meets it at TOUCHING."""
     mount = np.eye(4)
     mount[:3, 3] = (0.30, -0.305, 0.3125)
     model = sk.load_arm(
@@ -67,7 +68,7 @@ def right_arm() -> sk.Guard:
     )
     box = sk.Box(
         sides=[
-            sk.Side(name='left', kind='virtual', n=(0, -1, 0), d=0.0),
+            sk.Side(name='left', kind='virtual', n=(0, -1, 0), d=-0.003),
             sk.Side(name='desk', kind='surface', n=(0, 0, 1), d=-0.30),
         ],
         pad_margin=0.005,

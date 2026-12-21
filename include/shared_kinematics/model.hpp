@@ -33,6 +33,8 @@ struct Body {
   Capsule capsule;
   Role role = Role::kRigid;
   bool in_planes = true;  // false for a part that sits on the arm mount and cannot leave its place
+  // Convex hull corners in capsule.link axes, inside the capsule; a side meets the lowest one. Empty: the capsule.
+  PointRows hull = {};
 };
 
 // A pair of capsule groups that keep the self-collision clearance. The indices point into SelfCollision::capsules.
@@ -66,7 +68,10 @@ struct ArmModel {
       require::finite(c.b, "point b of capsule " + c.name);
       require::nonnegative(c.radius, "the radius of capsule " + c.name);
     };
-    for (const Body& body : bodies) check_capsule(body.capsule);
+    for (const Body& body : bodies) {
+      check_capsule(body.capsule);
+      check_hull(body);
+    }
     for (const Capsule& c : self.capsules) check_capsule(c);
     const int n = static_cast<int>(self.capsules.size());
     for (const SelfPair& pair : self.pairs) {
@@ -81,6 +86,18 @@ struct ArmModel {
     }
     require::nonnegative(self.clearance, "the self-collision clearance");
     require::rigid(base_pose.matrix(), "the base_pose");
+  }
+
+ private:
+  // Each hull corner is finite and inside the capsule, so the capsule distance to a side is a lower bound of the hull's.
+  static void check_hull(const Body& body) {
+    const Capsule& c = body.capsule;
+    require::finite(body.hull, "the hull of body " + c.name);
+    for (Eigen::Index k = 0; k < body.hull.rows(); ++k) {
+      const Eigen::Vector3d corner = body.hull.row(k).transpose();
+      if ((corner - closest_points_of_segments(corner, corner, c.a, c.b).second).norm() > c.radius)
+        throw std::invalid_argument("a hull corner of body " + c.name + " is outside its capsule");
+    }
   }
 };
 

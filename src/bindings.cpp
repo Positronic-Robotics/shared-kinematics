@@ -114,11 +114,15 @@ PYBIND11_MODULE(_core, m) {
   py::enum_<sk::Role>(m, "Role").value("PAD", sk::Role::kPad).value("RIGID", sk::Role::kRigid);
 
   py::class_<sk::Body>(m, "Body")
-      .def(py::init<sk::Capsule, sk::Role, bool>(), py::arg("capsule"), py::arg("role") = sk::Role::kRigid,
-           py::arg("in_planes") = true)
+      .def(py::init([](sk::Capsule capsule, sk::Role role, bool in_planes, const sk::PointRows& hull) {
+             return sk::Body{std::move(capsule), role, in_planes, hull};
+           }),
+           py::arg("capsule"), py::arg("role") = sk::Role::kRigid, py::arg("in_planes") = true,
+           py::arg("hull") = sk::PointRows())
       .def_readonly("capsule", &sk::Body::capsule)
       .def_readonly("role", &sk::Body::role)
-      .def_readonly("in_planes", &sk::Body::in_planes);
+      .def_readonly("in_planes", &sk::Body::in_planes)
+      .def_readonly("hull", &sk::Body::hull);
 
   py::enum_<sk::ParallelTest>(m, "ParallelTest")
       .value("ANGLE", sk::ParallelTest::kAngle)

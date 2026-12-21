@@ -762,7 +762,7 @@ void each_numeric_input_refuses_a_value_with_no_meaning() {
   { [[maybe_unused]] const auto& [chain, bodies, self, base_pose] = ArmModel{}; }
   { [[maybe_unused]] const auto& [a, b, radius] = WorldCapsule{}; }
   { [[maybe_unused]] const auto& [name, a, b, parallel, gripper, clearance] = shared_kinematics::SelfPair{}; }
-  { [[maybe_unused]] const auto& [capsule, role, in_planes] = shared_kinematics::Body{}; }
+  { [[maybe_unused]] const auto& [capsule, role, in_planes, hull] = shared_kinematics::Body{}; }
 
   const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
   const std::vector<double> not_finite = {nan, inf, -inf};
@@ -847,6 +847,10 @@ void each_numeric_input_refuses_a_value_with_no_meaning() {
       {"point a of capsule", not_finite, model([](ArmModel& m, double v) { m.bodies[0].capsule.a.x() = v; })},
       {"point b of capsule", not_finite, model([](ArmModel& m, double v) { m.bodies[0].capsule.b.x() = v; })},
       {"the radius of capsule", not_length, model([](ArmModel& m, double v) { m.bodies[0].capsule.radius = v; })},
+      {"the hull of body", not_finite, model([](ArmModel& m, double v) {
+         m.bodies[0].hull = shared_kinematics::PointRows::Zero(1, 3);
+         m.bodies[0].hull(0, 0) = v;
+       })},
       {"the radius of capsule", not_length, model([](ArmModel& m, double v) { m.self.capsules[0].radius = v; })},
       {"the link of capsule", {-1, 99}, model([](ArmModel& m, double v) { m.bodies[0].capsule.link = int(v); })},
       {"the link of capsule", {-1, 99}, model([](ArmModel& m, double v) { m.self.capsules[0].link = int(v); })},
@@ -987,6 +991,131 @@ void speed_scale_lets_a_part_inside_the_clearance_of_another_body_move_back_out(
   check(std::abs(out.s - expected) < 1e-6, "the move out keeps scale " + str(out.s));
   const auto in = guard.speed_scale(q, VectorXd::Constant(1, -dt), dt, {other});
   check(in.s == 0.0 && in.slowest == "other:0", "the move deeper in keeps scale " + str(in.s));
+}
+
+// ---- Hulls -------------------------------------------------------------------------------------------------
+
+// The FR3 model whose gripper body has, toward a side, the 8 corners of a box inside its capsule. With `only`, the
+// gripper is the one bounded body.
+shared_kinematics::ArmModel model_with_gripper_hull(bool only = false) {
+  shared_kinematics::ArmModel m = fr3::model();
+  for (shared_kinematics::Body& body : m.bodies) {
+    if (body.capsule.name != "gripper") continue;
+    body.hull.resize(8, 3);
+    for (int k = 0; k < 8; ++k)
+      body.hull.row(k) << (k & 1 ? 0.03 : -0.03), (k & 2 ? 0.03 : -0.03), (k & 4 ? 0.11 : 0.01);
+    if (only) m.bodies = {body};
+    break;
+  }
+  return m;
+}
+
+const shared_kinematics::Body& gripper_of(const Guard& guard) {
+  for (const auto& body : guard.model().bodies)
+    if (body.capsule.name == "gripper") return body;
+  throw std::logic_error("no gripper body");
+}
+
+// The least n . x + d over the hull corners of the gripper at q, in the rig frame, and the corner that gives it.
+std::pair<double, Vector3d> lowest_corner(const Guard& guard, const VectorXd& q, const Plane& side) {
+  const auto& body = gripper_of(guard);
+  const Eigen::Isometry3d to_rig = guard.model().base_pose * guard.model().chain.frames(q)[body.capsule.link];
+  std::pair<double, Vector3d> lowest{std::numeric_limits<double>::infinity(), Vector3d::Zero()};
+  for (Eigen::Index k = 0; k < body.hull.rows(); ++k) {
+    const Vector3d p = to_rig * Vector3d(body.hull.row(k).transpose());
+    if (side.n.dot(p) + side.d < lowest.first) lowest = {side.n.dot(p) + side.d, p};
+  }
+  return lowest;
+}
+
+// The distance of a gripper row at q is that of the lowest corner, and its gradient the derivative of that distance.
+void check_gripper_row(const Guard& guard, const VectorXd& q, const shared_kinematics::PlaneDistance& row) {
+  const Plane& side = *std::find_if(guard.planes().begin(), guard.planes().end(),
+                                    [&](const Plane& p) { return p.name == row.side; });
+  check(std::abs(row.distance - lowest_corner(guard, q, side).first) < 1e-12,
+        "the " + side.name + " distance is not that of the lowest corner");
+  for (int j = 0; j < 7; ++j) {
+    VectorXd e = VectorXd::Zero(7);
+    e(j) = 1e-6;
+    const double numeric = (lowest_corner(guard, q + e, side).first - lowest_corner(guard, q - e, side).first) / 2e-6;
+    check(std::abs(row.gradient(j) - numeric) < 1e-6,
+          "the gradient " + str(row.gradient(j)) + " of joint " + std::to_string(j) + " is not " + str(numeric));
+  }
+}
+
+// distances and check_values give the lowest corner, and the gradient of its distance; with the flange down, the corner
+// is 45 mm above the capsule.
+void the_plane_distance_of_a_part_with_a_hull_is_that_of_its_lowest_corner() {
+  const Guard guard(model_with_gripper_hull(), fr3::box());
+  const std::size_t pairs = guard.model().self.pairs.size();
+  std::mt19937 rng(11);
+  for (int trial = 0; trial < 200; ++trial) {
+    const VectorXd q = fr3::random_q(rng);
+    const auto rows = guard.distances(q).planes;
+    const std::vector<double> values = guard.check_values(q);
+    for (std::size_t k = 0; k < rows.size(); ++k) check(values[pairs + k] == rows[k].distance, "check_values differs");
+    for (const auto& row : rows)
+      if (row.body == "gripper") check_gripper_row(guard, q, row);
+  }
+  const Guard capsule(fr3::model(), fr3::box());
+  const auto gripper_to_desk = [](const Guard& g) {
+    for (const auto& row : g.distances(fr3::low()).planes)
+      if (row.body == "gripper" && row.side == "desk") return row.distance;
+    throw std::logic_error("no gripper row");
+  };
+  check(std::abs(gripper_to_desk(guard) - gripper_to_desk(capsule) - 0.045) < 1e-9,
+        "the hull is not 45 mm above the capsule with the flange down");
+}
+
+// A move down from low() stops with the lowest hull corner of the gripper at its floor.
+void clip_stops_a_part_with_a_hull_at_its_lowest_corner() {
+  const double margin = 0.005;
+  const shared_kinematics::ArmModel only_gripper = model_with_gripper_hull(true);
+  const Guard at_rest(only_gripper);
+  const double below = lowest_corner(at_rest, fr3::low(), plane("z", Vector3d::UnitZ(), Vector3d::Zero())).first;
+  const Plane desk = plane("desk", Vector3d::UnitZ(), Vector3d(0, 0, below - 0.03), 0.0, margin);
+  const Guard guard(only_gripper, {desk});
+  const VectorXd to = move_pad(guard, fr3::low(), Vector3d(0, 0, -0.06), VectorXd::Zero(7));
+  const ClipResult r = guard.clip(fr3::low(), to);
+  check(r.bound_sides == std::vector<std::string>{"desk"}, "the desk does not bind");
+  const double at_stop = lowest_corner(guard, fr3::low() + r.fraction * (to - fr3::low()), desk).first - margin;
+  check(at_stop >= 0 && at_stop <= 0.001, "the lowest corner stops " + str(at_stop * 1e3) + " mm from the floor");
+}
+
+// Each hull corner of the gripper approaches a wall at most k times its distance to the floor, and one moves at it.
+void speed_scale_holds_each_hull_corner_to_its_distance_to_the_floor() {
+  const VectorXd low = fr3::low();
+  const double margin = 0.005, dt = 0.001;
+  const Plane front = plane("front", Vector3d(-1, 0, 0), pad_at(bare_guard(), low) + Vector3d(0.12, 0, 0), 0, margin);
+  const Guard guard(model_with_gripper_hull(true), {front});
+  const VectorXd dq = move_pad(guard, low, Vector3d(0.5 * dt, 0, 0), VectorXd::Zero(7)) - low;
+  const auto s = guard.speed_scale(low, dq, dt);
+  check(s.slowest == std::optional<std::string>("front") && s.s < 1.0, "the wall does not slow the step");
+  const auto& body = gripper_of(guard);
+  const auto f = guard.model().chain.frames(low);
+  double worst = -std::numeric_limits<double>::infinity();
+  for (Eigen::Index k = 0; k < body.hull.rows(); ++k) {
+    const Vector3d p = f[body.capsule.link] * Vector3d(body.hull.row(k).transpose());
+    const double to_floor = front.n.dot(p) + front.d - margin;
+    const double approach = -s.s * front.n.dot(guard.model().chain.point_velocity(f, body.capsule.link, p, dq)) / dt;
+    worst = std::max(worst, approach - guard.params().approach_gain * to_floor);
+  }
+  check(std::abs(worst) <= 1e-9, "the fastest corner moves " + str(worst) + " m/s past k times its distance");
+}
+
+void a_hull_corner_outside_its_capsule_is_refused() {
+  for (const Vector3d& corner : {Vector3d(0.05, 0.0, 0.05), Vector3d(0.0, 0.0, 0.16)}) {
+    shared_kinematics::ArmModel m = model_with_gripper_hull();
+    for (auto& body : m.bodies)
+      if (body.capsule.name == "gripper") body.hull.row(0) = corner.transpose();
+    bool refused = false;
+    try {
+      Guard{m};
+    } catch (const std::invalid_argument&) {
+      refused = true;
+    }
+    check(refused, "the guard takes the hull corner " + str(corner.x()) + " " + str(corner.z()));
+  }
 }
 
 }  // namespace
@@ -1144,6 +1273,26 @@ void a_scratch_call_gives_the_bits_of_its_value_call() {
       check_scratch_calls_at(++round % 3 == 0 ? bare : boxed, c, scratch, rows, values);
 }
 
+// After a first call, a Scratch call of a guard with a hull takes no heap memory and gives the bits of its value call.
+void a_scratch_call_with_a_hull_takes_no_heap_memory() {
+  const Guard guard(model_with_gripper_hull(), fr3::box());
+  const std::vector<ScratchCase> cases = scratch_cases(100, 1);
+  Guard::Scratch scratch;
+  shared_kinematics::Distances rows;
+  std::vector<double> values;
+  const auto call = [&](const ScratchCase& c) {
+    guard.distances(c.q, scratch, rows, c.others);
+    guard.check_values(c.q, scratch, values, c.others);
+    guard.speed_scale(c.q, c.dq, 0.001, scratch, c.others);
+  };
+  call(cases.front());
+  const long before = heap_allocations;
+  for (const ScratchCase& c : cases) call(c);
+  const long made = heap_allocations - before;
+  check(made == 0, "Scratch calls with a hull make " + std::to_string(made) + " heap allocations");
+  for (const ScratchCase& c : cases) check_scratch_calls_at(guard, c, scratch, rows, values);
+}
+
 int main() {
   const std::vector<std::pair<const char*, std::function<void()>>> tests = {
       {"the_chain_frames_match_the_fr3_dh_frames_within_0_5_mm", the_chain_frames_match_the_fr3_dh_frames_within_0_5_mm},
@@ -1208,6 +1357,13 @@ int main() {
       {"a_scratch_call_takes_no_heap_memory_when_a_count_of_rows_falls_and_rises",
        a_scratch_call_takes_no_heap_memory_when_a_count_of_rows_falls_and_rises},
       {"a_scratch_call_gives_the_bits_of_its_value_call", a_scratch_call_gives_the_bits_of_its_value_call},
+      {"the_plane_distance_of_a_part_with_a_hull_is_that_of_its_lowest_corner",
+       the_plane_distance_of_a_part_with_a_hull_is_that_of_its_lowest_corner},
+      {"clip_stops_a_part_with_a_hull_at_its_lowest_corner", clip_stops_a_part_with_a_hull_at_its_lowest_corner},
+      {"speed_scale_holds_each_hull_corner_to_its_distance_to_the_floor",
+       speed_scale_holds_each_hull_corner_to_its_distance_to_the_floor},
+      {"a_hull_corner_outside_its_capsule_is_refused", a_hull_corner_outside_its_capsule_is_refused},
+      {"a_scratch_call_with_a_hull_takes_no_heap_memory", a_scratch_call_with_a_hull_takes_no_heap_memory},
   };
   int failed = 0, skipped = 0;
   for (const auto& [name, test] : tests) {

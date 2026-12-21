@@ -156,6 +156,103 @@ def test_the_linear_4310_capsules_cover_its_meshes_over_the_finger_slide(opening
         assert outside(tool.linear_4310_finger(side, opening), finger).max() <= 0.0
 
 
+def linear_4310_mesh_vertices(opening: float) -> dict[str, np.ndarray]:
+    """The raw mesh vertices of each linear_4310 part in the flange axes, as data/yam.urdf places them."""
+    robot = ET.fromstring(YAM_URDF)
+
+    def visual(link: str) -> tuple[np.ndarray, str]:
+        found = robot.find(f"link[@name='{link}']/visual")
+        origin = found.find('origin')
+        return origin_matrix(floats(origin.get('xyz')), floats(origin.get('rpy'))), found.find('geometry/mesh').get(
+            'filename'
+        )
+
+    def moved(pose: np.ndarray, mesh: str) -> np.ndarray:
+        return trimesh.load(MESHES / 'linear_4310' / mesh).vertices @ pose[:3, :3].T + pose[:3, 3]
+
+    out = {'body': moved(*visual('link6'))}
+    for side, joint in (('left', 'joint7'), ('right', 'joint8')):
+        origin = robot.find(f"joint[@name='{joint}']/origin")
+        slide = origin_matrix(floats(origin.get('xyz')), floats(origin.get('rpy')))
+        slide[:3, 3] += slide[:3, :3] @ np.array([0.0, 0.0, -opening])  # the joint axis is -z
+        pose, mesh = visual(f'tip_{side}')
+        out[f'{side}_finger'] = moved(slide @ pose, mesh)
+    return out
+
+
+def linear_4310_over_the_slide() -> dict[str, np.ndarray]:
+    """The raw mesh vertices of each linear_4310 part in the flange axes, the fingers at 11 openings over the slide."""
+    openings = [linear_4310_mesh_vertices(o) for o in np.linspace(0.0, 0.0475, 11)]
+    return {part: np.vstack([at[part] for at in openings]) for part in openings[0]}
+
+
+def yam_with_linear_4310() -> sk.ArmModel:
+    return sk.load_arm(YAM_URDF, sk.arm_table('yam'), sk.gripper_table('linear_4310'), gripper_self_pairs=True)
+
+
+def past_the_mesh(guard: sk.Guard, q: np.ndarray, parts: dict[str, np.ndarray]) -> np.ndarray:
+    """For each side and each linear_4310 part, how far the plane distance of the guard is below that of the mesh, m."""
+    model = guard.model
+    flange = model.base_pose @ model.chain.frames(q)[model.chain.find('link6')]
+    sides = {p.name: p for p in guard.planes}
+    out = []
+    for row in guard.distances(q).planes:
+        if row.body in parts:
+            side = sides[row.side]
+            points = parts[row.body] @ flange[:3, :3].T + flange[:3, 3]
+            out.append((points @ side.n).min() + side.d - row.distance)
+    assert len(out) == len(parts) * len(sides)
+    return np.array(out)
+
+
+def test_the_guard_puts_each_linear_4310_part_at_the_distance_of_its_mesh_from_each_side():
+    """Else the box holds a move whose real gripper is still clear of a side."""
+    model = yam_with_linear_4310()
+    rng = np.random.default_rng(5)
+    normals = rng.normal(size=(24, 3))
+    sides = [sk.Side(name=f'side{i}', kind='surface', n=tuple(n), d=1.0) for i, n in enumerate(normals)]
+    guard = sk.guard(model, sk.Box(sides=sides))
+    lower = np.array([link.lower for link in model.chain.links if link.joint >= 0])
+    upper = np.array([link.upper for link in model.chain.links if link.joint >= 0])
+    parts = linear_4310_over_the_slide()
+    worst = max(np.abs(past_the_mesh(guard, q, parts)).max() for q in rng.uniform(lower, upper, (100, 6)))
+    assert worst <= 2e-6
+
+
+def tilted_down(most_tilt_deg: float) -> np.ndarray:
+    """Unit directions from straight down the flange axis (-z) to a tilt of `most_tilt_deg`, all around it."""
+    tilt, turn = np.meshgrid(
+        np.radians(np.linspace(0, most_tilt_deg, 10)), np.linspace(0, 2 * np.pi, 36, endpoint=False)
+    )
+    return np.stack([np.sin(tilt) * np.cos(turn), np.sin(tilt) * np.sin(turn), -np.cos(tilt)], axis=-1).reshape(-1, 3)
+
+
+def test_up_to_a_45_degree_tilt_a_side_meets_the_linear_4310_fingers_at_their_mesh():
+    """A finger capsule reaches up to 31 mm past the finger mesh at these tilts, so a side must meet the hull."""
+    model = yam_with_linear_4310()
+    flange = model.base_pose @ model.chain.frames(YAM_START)[model.chain.find('link6')]
+    toward = tilted_down(45) @ flange[:3, :3].T
+    sides = [sk.Side(name=f'side{i}', kind='surface', n=tuple(-t), d=1.0) for i, t in enumerate(toward)]
+    guard = sk.guard(model, sk.Box(sides=sides))
+    parts = {name: points for name, points in linear_4310_over_the_slide().items() if name.endswith('finger')}
+    past = past_the_mesh(guard, YAM_START, parts)
+    assert past.max() <= 2e-6, f'a finger capsule reaches {past.max() * 1e3:.1f} mm past the mesh'
+
+
+def test_a_yam_move_into_the_desk_stops_the_lowest_fingertip_at_the_desk():
+    """With no pad allowance, the lowest fingertip stops at the desk."""
+    model = yam_with_linear_4310()
+    box = sk.Box(sides=[sk.Side(name='desk', kind='surface', n=(0, 0, 1), d=0.0)], margin=0.0)
+    guard = sk.guard(model, box)
+    start = np.array([0.0, 1.2, 0.9, -0.3, 0.0, 0.0])
+    result = guard.clip(start, start + np.array([0.0, 0.8, 0.0, 0.0, 0.0, 0.0]))
+    assert result.bound_sides == ['desk']
+    flange = model.base_pose @ model.chain.frames(result.q)[model.chain.find('link6')]
+    parts = linear_4310_over_the_slide()
+    lowest = min((points @ flange[:3, :3].T + flange[:3, 3])[:, 2].min() for points in parts.values())
+    assert -0.001 <= lowest <= 0.001
+
+
 def test_only_the_fixed_base_of_the_yam_stays_out_of_the_box_checks():
     assert {c.link for c in sk.arm_table('yam').capsules if not c.in_planes} == {'base'}
 
