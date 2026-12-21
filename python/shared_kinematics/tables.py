@@ -11,10 +11,18 @@ from ._core import JointSpeedLimits, RangeBrake
 Vec3 = tuple[FiniteFloat, FiniteFloat, FiniteFloat]
 Length = Annotated[FiniteFloat, Field(ge=0.0)]
 Positive = Annotated[FiniteFloat, Field(gt=0.0)]
+Fraction = Annotated[FiniteFloat, Field(ge=0.0, le=1.0)]
 
 
 class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True, extra='forbid')
+
+
+class HullOffset(_Frozen):
+    """Where a hull sits at one gripper opening, from 0 (closed) to 1 (open): each corner moves by `offset`, m."""
+
+    opening: Fraction
+    offset: Vec3
 
 
 class MountedCapsule(_Frozen):
@@ -29,6 +37,8 @@ class MountedCapsule(_Frozen):
     # The corners of the convex hull of the part mesh in the same axes, inside the capsule; a side meets the part at its
     # lowest corner. None: at its capsule.
     hull: list[Vec3] | None = None
+    # The offset of the hull by rising opening, from 0 to 1, linear between two rows. None: the hull does not move.
+    hull_offsets: list[HullOffset] | None = None
 
 
 class LinkCapsule(MountedCapsule):
@@ -96,7 +106,8 @@ class ArmTable(_Frozen):
 
 
 class GripperTable(_Frozen):
-    """The capsules of one gripper, in the flange axes of the arm, over its whole grip range."""
+    """The capsules of one gripper, in the flange axes of the arm, over its whole grip range. A part hull with offsets
+    moves with the opening."""
 
     gripper: str
     mount: str

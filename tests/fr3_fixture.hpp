@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -173,6 +174,29 @@ inline Eigen::VectorXd low() {
   Eigen::VectorXd q(7);
   q << 0.0, 0.2, 0.0, -2.2, 0.0, 2.4, M_PI / 4;
   return q;
+}
+
+// The model whose gripper body has, toward a side, the 8 corners of a box inside its capsule, moved by `offsets`.
+// With `only`, the gripper is the one bounded body.
+inline ArmModel model_with_gripper_hull(bool only = false,
+                                        const std::vector<shared_kinematics::HullOffset>& offsets = {}) {
+  ArmModel m = model();
+  for (Body& body : m.bodies) {
+    if (body.capsule.name != "gripper") continue;
+    body.hull.resize(8, 3);
+    for (int k = 0; k < 8; ++k)
+      body.hull.row(k) << (k & 1 ? 0.03 : -0.03), (k & 2 ? 0.03 : -0.03), (k & 4 ? 0.11 : 0.01);
+    body.hull_offsets = offsets;
+    if (only) m.bodies = {body};
+    break;
+  }
+  return m;
+}
+
+inline const Body& gripper_of(const shared_kinematics::Guard& guard) {
+  for (const Body& body : guard.model().bodies)
+    if (body.capsule.name == "gripper") return body;
+  throw std::logic_error("no gripper body");
 }
 
 }  // namespace fr3

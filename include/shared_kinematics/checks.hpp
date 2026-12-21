@@ -40,6 +40,11 @@ inline void not_nan(double x, std::string_view what) {
   if (std::isnan(x)) throw std::invalid_argument(std::string(what) + " is NaN");
 }
 
+// A part of a whole: in [0, 1].
+inline void fraction(double x, std::string_view what) {
+  if (!(x >= 0 && x <= 1)) throw std::invalid_argument(std::string(what) + " is not in [0, 1]");
+}
+
 inline void at_least(int x, int least, std::string_view what) {
   if (x < least) throw std::invalid_argument(std::string(what) + " is less than " + std::to_string(least));
 }

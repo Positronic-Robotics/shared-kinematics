@@ -306,9 +306,12 @@ def corner_at(model: sk.ArmModel, body: sk.Body, corner: np.ndarray, q: np.ndarr
 
 
 def check_hull_row(model: sk.ArmModel, body: sk.Body, side: sk.Plane, q: np.ndarray, row: sk.PlaneDistance) -> None:
-    values = np.array([corner_at(model, body, corner, q) for corner in body.hull]) @ side.n + side.d
+    """With no opening, the corners at each row of hull_offsets."""
+    offsets = [at.offset for at in body.hull_offsets] or [np.zeros(3)]
+    corners = np.vstack([body.hull + offset for offset in offsets])
+    values = np.array([corner_at(model, body, corner, q) for corner in corners]) @ side.n + side.d
     assert row.distance == pytest.approx(values.min(), abs=1e-12)
-    lowest = body.hull[np.argmin(values)]
+    lowest = corners[np.argmin(values)]
     step = 1e-6 * np.eye(6)
     numeric = [(corner_at(model, body, lowest, q + s) - corner_at(model, body, lowest, q - s)) @ side.n for s in step]
     np.testing.assert_allclose(row.gradient, np.array(numeric) / 2e-6, atol=1e-6)
@@ -335,3 +338,20 @@ def test_a_body_with_a_hull_corner_outside_its_capsule_is_refused():
     bodies[finger] = sk.Body(capsule, sk.Role.PAD, True, np.vstack([bodies[finger].hull, far]))
     with pytest.raises(ValueError, match='hull'):
         sk.Guard(sk.ArmModel(model.chain, bodies, model.self_collision, model.base_pose))
+
+
+def test_the_opening_of_a_call_is_one_opening_or_a_gripper_move_in_0_to_1():
+    model = sk.load_arm(YAM_URDF, sk.arm_table('yam'), sk.gripper_table('linear_4310'))
+    guard = sk.guard(model, desk_and_walls(z=-0.2))
+    q = np.array([0.0, 1.2, 0.9, -0.3, 0.5, 0.0])
+
+    def values(opening) -> list[float]:
+        return [row.distance for row in guard.distances(q, opening=opening).planes]
+
+    assert values(0.3) == values(sk.Opening(0.3, 0.3))
+    assert values(sk.Opening(0.2, 0.9)) == values(sk.Opening(0.9, 0.2))
+    assert values(sk.Opening()) == values(sk.Opening(0.0, 1.0)) == [row.distance for row in guard.distances(q).planes]
+    assert values(0.0) != values(1.0)
+    for bad in (1.5, -0.1, sk.Opening(0.5, float('nan'))):
+        with pytest.raises(ValueError, match='opening'):
+            guard.clip(q, q, opening=bad)
