@@ -6,8 +6,8 @@ Run once when a mesh changes, then review and commit the tables:
     uv run --group dev python tools/fit_capsules.py
 
 Each link or part gets one capsule, or two when two hold it in much less volume; each capsule holds every mesh vertex
-and a dense sample of the mesh surface. A hull holds the convex hull corners of the mesh vertices, rounded to 1 um. A
-finger hull holds the finger closed, and its offsets move it with the opening.
+and a dense sample of the mesh surface. A hull holds the convex hull corners, rounded to 1 um; a finger hull holds the
+closed finger, and its offsets move it with the opening.
 """
 
 import json
