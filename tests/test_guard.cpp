@@ -995,26 +995,8 @@ void speed_scale_lets_a_part_inside_the_clearance_of_another_body_move_back_out(
 
 // ---- Hulls -------------------------------------------------------------------------------------------------
 
-// The FR3 model whose gripper body has, toward a side, the 8 corners of a box inside its capsule. With `only`, the
-// gripper is the one bounded body.
-shared_kinematics::ArmModel model_with_gripper_hull(bool only = false) {
-  shared_kinematics::ArmModel m = fr3::model();
-  for (shared_kinematics::Body& body : m.bodies) {
-    if (body.capsule.name != "gripper") continue;
-    body.hull.resize(8, 3);
-    for (int k = 0; k < 8; ++k)
-      body.hull.row(k) << (k & 1 ? 0.03 : -0.03), (k & 2 ? 0.03 : -0.03), (k & 4 ? 0.11 : 0.01);
-    if (only) m.bodies = {body};
-    break;
-  }
-  return m;
-}
-
-const shared_kinematics::Body& gripper_of(const Guard& guard) {
-  for (const auto& body : guard.model().bodies)
-    if (body.capsule.name == "gripper") return body;
-  throw std::logic_error("no gripper body");
-}
+using fr3::gripper_of;
+using fr3::model_with_gripper_hull;
 
 // The least n . x + d over the hull corners of the gripper at q, in the rig frame, and the corner that gives it.
 std::pair<double, Vector3d> lowest_corner(const Guard& guard, const VectorXd& q, const Plane& side) {

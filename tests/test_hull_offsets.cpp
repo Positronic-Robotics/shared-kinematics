@@ -49,27 +49,10 @@ std::string str(double x) {
 const std::vector<HullOffset> kRows = {
     {0.0, Vector3d::Zero()}, {0.4, Vector3d(0.001, 0.0, -0.01)}, {1.0, Vector3d(0.0, 0.001, 0.006)}};
 
-// The FR3 model whose gripper body has the 8 corners of a box inside its capsule, moved by kRows. With `only`, the
-// gripper is the one bounded body.
-ArmModel model_with_moving_hull(bool only = false) {
-  ArmModel m = fr3::model();
-  for (Body& body : m.bodies) {
-    if (body.capsule.name != "gripper") continue;
-    body.hull.resize(8, 3);
-    for (int k = 0; k < 8; ++k)
-      body.hull.row(k) << (k & 1 ? 0.03 : -0.03), (k & 2 ? 0.03 : -0.03), (k & 4 ? 0.11 : 0.01);
-    body.hull_offsets = kRows;
-    if (only) m.bodies = {body};
-    break;
-  }
-  return m;
-}
+// The FR3 model whose gripper hull moves by kRows. With `only`, the gripper is the one bounded body.
+ArmModel model_with_moving_hull(bool only = false) { return fr3::model_with_gripper_hull(only, kRows); }
 
-const Body& gripper_of(const Guard& guard) {
-  for (const Body& body : guard.model().bodies)
-    if (body.capsule.name == "gripper") return body;
-  throw std::logic_error("no gripper body");
-}
+using fr3::gripper_of;
 
 // The offset of kRows at `opening`, linear between two rows.
 Vector3d offset_at(double opening) {
