@@ -614,10 +614,10 @@ PYBIND11_MODULE(_core, m) {
            py::arg("q"))
       .def(
           "solve",
-          [](const sk::ReachSolver& s, const Eigen::Matrix4d& target, const Eigen::VectorXd& q_ref) {
-            return s.solve(isometry(target), q_ref);
-          },
-          py::arg("target"), py::arg("q_ref"), py::call_guard<py::gil_scoped_release>());
+          [](const sk::ReachSolver& s, const Eigen::Matrix4d& target, const Eigen::VectorXd& q_ref,
+             const sk::Opening& opening) { return s.solve(isometry(target), q_ref, opening); },
+          py::arg("target"), py::arg("q_ref"), py::arg("opening") = sk::Opening{},
+          py::call_guard<py::gil_scoped_release>());
 
   py::class_<sk::PoseTarget>(m, "PoseTarget")
       .def(py::init([](const Eigen::Matrix4d& pose) { return sk::PoseTarget{isometry(pose)}; }), py::arg("pose"))

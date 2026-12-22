@@ -126,16 +126,18 @@ class ReachSolver {
     return at;
   }
 
-  // The joints closest to `target`, a tool pose in the arm base frame, from q_ref. The README states the rules.
-  ReachResult solve(const Eigen::Isometry3d& target, const Eigen::VectorXd& q_ref) const {
-    return solve(target, q_ref, [this](const Eigen::VectorXd& q) { return tool_state(q); });
+  // The joints closest to `target`, a tool pose in the arm base frame, from q_ref. A side holds the tool at the lowest
+  // corner of the gripper over `opening`. The README states the rules.
+  ReachResult solve(const Eigen::Isometry3d& target, const Eigen::VectorXd& q_ref, const Opening& opening = {}) const {
+    return solve(target, q_ref, [this](const Eigen::VectorXd& q) { return tool_state(q); }, opening);
   }
 
   // `solve` with the tool of `model`, for an arm that reports its own calibrated kinematics. The guard keeps its chain.
-  ReachResult solve(const Eigen::Isometry3d& target, const Eigen::VectorXd& q_ref, const ToolModel& model) const {
+  ReachResult solve(const Eigen::Isometry3d& target, const Eigen::VectorXd& q_ref, const ToolModel& model,
+                    const Opening& opening = {}) const {
     guard_.model().chain.check_joints(q_ref);
     require::rigid(target.matrix(), "the target");
-    const Problem problem = setup(target, q_ref, model);
+    const Problem problem = setup(target, q_ref, model, opening);
     Descent answer = descend(problem, false);
     if (!answer.settled) answer = descend(problem, true);
     ReachResult result;
@@ -149,9 +151,10 @@ class ReachSolver {
   }
 
  private:
-  // What one solve holds fixed: the target, the joint box, the damping and the null-space pull.
+  // What one solve holds fixed: the target, the opening, the joint box, the damping and the null-space pull.
   struct Problem {
     const ToolModel& model;
+    Opening opening;
     Eigen::Vector3d t_target;
     Eigen::Matrix3d R_target;
     Eigen::VectorXd q_ref, lower, upper, start;
@@ -209,8 +212,9 @@ class ReachSolver {
     p.start = p.q_ref.cwiseMax(p.lower).cwiseMin(p.upper);
   }
 
-  Problem setup(const Eigen::Isometry3d& target, const Eigen::VectorXd& q_ref, const ToolModel& model) const {
-    Problem p{model, target.translation(), target.linear(), q_ref, {}, {}, {}, 0.0, {}, {}, nullptr};
+  Problem setup(const Eigen::Isometry3d& target, const Eigen::VectorXd& q_ref, const ToolModel& model,
+                const Opening& opening) const {
+    Problem p{model, opening, target.translation(), target.linear(), q_ref, {}, {}, {}, 0.0, {}, {}, nullptr};
     set_joint_box(p);
     const int n = static_cast<int>(q_ref.size());
     const Eigen::MatrixXd J0 = weighted(model, q_ref).jacobian;
@@ -232,7 +236,7 @@ class ReachSolver {
   std::vector<Push> pushes_at(const Problem& p, const Eigen::VectorXd& q) const {
     std::vector<Push> pushes;
     if (params_.push_weight == 0) return pushes;
-    const Distances rows = guard_.distances(q);
+    const Distances rows = guard_.distances(q, {}, p.opening);
     for (std::size_t k = 0; k < rows.pairs.size(); ++k) {
       const double push = guard_.self_pair_limit(static_cast<int>(k)) + params_.self_push_band;
       if (rows.pairs[k].clearance < push)

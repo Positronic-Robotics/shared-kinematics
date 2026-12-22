@@ -219,8 +219,8 @@ the other arms. The guard argument has no default, so a stream runs with no guar
 
 ### ReachSolver
 
-`ReachSolver::solve(target, q_ref)` finds the joints near `q_ref` that put a tool closest to a target pose. It is
-the live-command IK of positronic-franka 0.12.7, for any number of joints. It never refuses a finite `q_ref` and a
+`ReachSolver::solve(target, q_ref, opening)` finds the joints near `q_ref` that put a tool closest to a target pose. It
+is the live-command IK of positronic-franka 0.12.7, for any number of joints. It never refuses a finite `q_ref` and a
 rigid target: a target out of reach gives the closest joints and the miss.
 
 - The tool is a pose `tool` fixed to the link `tool_link`. The target is a tool pose in the arm base frame.
@@ -235,7 +235,9 @@ rigid target: a target out of reach gives the closest joints and the miss.
   Jacobian toward `posture`, by `posture_pull` of the offset per solve. An empty `posture` turns it off.
 - **Push terms**: a self pair less than `self_push_band` above its limit, and a bounded part less than
   `plane_push_band` above its floor at a side, add a cost that pushes them apart. 1 cm inside a band costs as much as
-  `push_weight` cm of tool miss.
+  `push_weight` cm of tool miss. `opening` places the hulls of the gripper, as for the `distances` of the guard: with
+  no opening, a side holds the tool at the lowest corner over every opening. Give the solve and the clip of a command
+  the same `opening`.
 - A descent stops at a step below 1e-9 rad, or after `max_iterations` steps. When the full steps do not settle, a
   second descent backtracks each step until the cost falls.
 
@@ -250,8 +252,8 @@ rule. A target out of reach, or at a joint limit, names none. A solve that runs 
 joints still move names none: `miss_m` and `miss_rad` show how far it is from the target, and a solve from `q` goes on
 from there.
 
-In C++, `solve(target, q_ref, model)` takes the tool pose and its Jacobian from `model`, for an arm that reports its own
-calibrated kinematics. The guard keeps the chain.
+In C++, `solve(target, q_ref, model, opening)` takes the tool pose and its Jacobian from `model`, for an arm that
+reports its own calibrated kinematics. The guard keeps the chain.
 
 `ReachParams` in `include/shared_kinematics/reach.hpp` holds each setting and its default.
 
@@ -397,8 +399,9 @@ limiter = sk.RateLimiter(sk.RateLimits(max_speed=v, max_accel=a, lower=lower, up
 step = limiter.step(q, dq, goal, dt)  # -> RateStep
 
 solver = sk.ReachSolver(guard, tool_link, tool=np.eye(4), params=sk.ReachParams())
-reach = solver.solve(target, q_ref)  # -> ReachResult; target is a 4x4 tool pose in the arm base frame
-step = guard.clip(reach.start, reach.q)  # the caller clips the move
+opening = sk.Opening(measured, commanded)
+reach = solver.solve(target, q_ref, opening=opening)  # -> ReachResult; target: a 4x4 tool pose in the arm base frame
+step = guard.clip(reach.start, reach.q, opening=opening)  # the caller clips the move
 
 tracker = sk.Tracker(guard, tool_link, tool=np.eye(4), params=sk.TrackParams(max_speed=v, max_accel=a, max_dt=0.01))
 tracker.reset(q_read)  # at start, after a blocking move, after a fault
@@ -449,7 +452,7 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `StreamObstacles` | `(check: ObstacleCheck, approach_rate: float)`: the stream takes a copy of the check; `approach_rate` (1/s) is above 0 |
 | `GuardUse` | `ENFORCE` (send the goal and the steps as the guard cuts them), `REPORT` (report the cuts, send the steps uncut) |
 | `Attachment` | `name`, `mount_type`, `link`, `a`, `b`, `radius`, `pairs_with: list[str] \| None = None`, `self_clearance: float \| None = None` |
-| `ReachSolver` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: ReachParams = ReachParams())`; `solve(target: ndarray[4, 4], q_ref) -> ReachResult`; `tool_pose(q) -> ndarray[4, 4]` |
+| `ReachSolver` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: ReachParams = ReachParams())`; `solve(target: ndarray[4, 4], q_ref, opening: Opening \| float = Opening()) -> ReachResult`; `tool_pose(q) -> ndarray[4, 4]` |
 | `ReachResult` | `q`, `start` (the point of the joint box nearest `q_ref`), `miss_m: float`, `miss_rad: float`, `bound_sides: list[str]` (the sides whose push keeps the tool short), `self_bound: bool` (the self pairs do) |
 | `HoldCount` | `(sides: list[str])`; `start_command()`; `hold(result: ReachResult \| ClipResult)`; `sides: dict[str, int]`, `self_pairs: int` |
 | `Tracker` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: TrackParams)`; `reset(q_read)`; `step(target: PoseTarget \| JointTarget, q_read, dt: float, others: list[list[WorldCapsule]] = []) -> TrackStep`; `sent` (the joints sent last, or `None`). Two threads may share a tracker: their steps run in turn |
@@ -559,8 +562,10 @@ StreamTick tick(const VectorXd& goal, const VectorXd& q_read, double now, const 
                 GuardUse use = GuardUse::kEnforce);
 
 shared_kinematics::ReachSolver solver(guard, tool_link, tool = Isometry3d::Identity(), ReachParams{});
-ReachResult solve(const Isometry3d& target, const VectorXd& q_ref) const;  // q, start, miss_m, miss_rad, bound_sides, self_bound
-ReachResult solve(const Isometry3d& target, const VectorXd& q_ref, const ToolModel& model) const;
+// ReachResult: q, start, miss_m, miss_rad, bound_sides, self_bound
+ReachResult solve(const Isometry3d& target, const VectorXd& q_ref, const Opening& opening = {}) const;
+ReachResult solve(const Isometry3d& target, const VectorXd& q_ref, const ToolModel& model,
+                  const Opening& opening = {}) const;
 Isometry3d tool_pose(const VectorXd& q) const;
 ToolState tool_state(const VectorXd& q) const;  // pose, jacobian: what a ToolModel returns
 
