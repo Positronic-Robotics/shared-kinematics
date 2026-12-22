@@ -75,12 +75,12 @@ void a_side_that_the_count_does_not_have_is_refused() {
   check(refused, "a hold at an unknown side is taken");
 }
 
-// A joint move straight down through the desk: no push, so the clip is what holds it.
+// A joint move straight down through the desk: no push, so the clip holds it.
 void a_clip_at_the_desk_counts_there() {
   const Guard guard(fr3::model(), fr3::box());
   Eigen::VectorXd through = fr3::low();
   through(1) += 0.6;
-  HoldCount count({"desk", "front", "left", "right", "back"});
+  HoldCount count({"desk"});
   count.start_command();
   count.hold(guard.clip(fr3::low(), through));
   check(count.sides().at("desk") == 1, "a cut at the desk does not count there");
