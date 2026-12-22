@@ -20,6 +20,8 @@ A driver holds one `Guard` per arm. The guard knows the arm model, the box of th
   slid target keeps the same joint range. The result is the committed target.
 - `speed_scale(q, dq_step, dt, others, opening)` runs once per tick of the fast loop. It gives one factor in [0, 1] on the
   whole joint step, so the step keeps its direction and stays on the straight joint line that clip checked.
+- `slide_step(sent, read, next, dt, others, opening)` serves the same tick for an arm that must not stop at a side. It
+  takes only the part toward a side out of the step from `sent` to `next`, and the rest of the step stays.
 - `distances(q, others, opening)` gives each plane distance, each self-pair clearance and each clearance to another body, with
   its gradient in the joints. Use it for a summary and for the IK push terms. A plan check that reads no gradient
   uses `check_values` (C++ only), which gives the same values in the same order.
@@ -55,6 +57,45 @@ least distance over the hull offsets of the range. A pad that may go below the d
 linearly to 0 at the pad floor. Above the desk top the limit is `v_touch + k * height`. Near another body the limit
 is `k` times the distance to the floor that `clip` uses: `other_clearance`, or the least clearance to that body when
 that is less. So a part inside the clearance can move back out, and cannot move further in.
+
+### The side rule
+
+`GuardParams.side_rule` says what a side takes from a step toward it. A `Box` sets it in its `side_rule` field, and
+`guard` refuses `params` that ask for another rule than the box.
+
+- `whole_step` (the default): the step slows as a whole, with `speed_scale`. The arm stays on the line that clip
+  checked. But an arm that hangs below its reference can rest on a side while its reference is still over it. Then a
+  step along the side stops too.
+- `toward_part`: the step loses only its part toward the side. The arm goes on along the side, so its path bends there.
+  This rule is for an arm of at most 8 joints.
+
+A driver calls `speed_scale` with the first rule and `slide_step` with the second. `clip` reads the rule itself. With no
+side in reach, both rules give the same step, bit for bit.
+
+`slide_step` gives the step nearest to `next - sent` that meets all of these at once:
+
+- **Speed:** at `sent` and at `read` (the joints that the arm reads), no point of a part goes toward a side faster than
+  `speed_scale` lets it. Each point has its own bound, so several sides, a corner, and a pad beside a rigid part each
+  take their own part of the step.
+- **Floors:** over the whole line of the step, no part goes below the floor that `clip` keeps from `sent`. A part past a
+  floor can go back and along, and not deeper.
+- **Joint range:** each joint stays in the joint range of `clip`.
+- **Joint step:** no joint turns farther than the fastest joint of `next - sent`.
+
+Nearest is by the motion of the hand: the middle of the pads, with the turn of the hand as the motion of a point 3 m
+away. So a step straight into a side gives no motion along it, and a push on one fingertip lifts the hand and does not
+tilt it. A joint motion that hardly moves the hand has a weight of its own, so a slide does not swing the elbow of an
+arm with seven joints.
+
+A self pair and another body do not turn a step. They cut it on its line, as `speed_scale` and `clip` do. `slid` says
+that the step left its line, `part` is the factor of a step cut on it, and `slowest` names the side or the body. The
+caller applies its own speed cap of each joint again (`RateLimiter.step_scale`). When no step meets all the bounds, the
+step slows as a whole on its line: `slid` is then false, with a side in `slowest`.
+
+With `toward_part`, `clip` keeps the hand over its target in the same way: it gives the move nearest to the target, by
+the motion of the hand, whose line keeps each floor. The slide of `whole_step` is the nearest by the joints, so the hand
+ends away from its target along the side. When there is no such move, or it is no nearer than the stop at the side,
+`clip` tries the slide by the joints.
 
 ### Not configured
 
@@ -428,6 +469,7 @@ guard = sk.guard(model, box)  # box=None: not configured
 # opening: a float in [0, 1] (0 closed), or sk.Opening(start, end) for a gripper move; none: every opening
 result = guard.clip(q_from, q_to, others=[], opening=sk.Opening(measured, commanded))  # -> ClipResult
 scale = guard.speed_scale(q, dq_step, dt, others=[], opening=sk.Opening(measured, commanded))  # -> ScaleResult
+step = guard.slide_step(sent, measured_q, next_q, dt, others=[], opening=measured)  # -> SideStep
 rows = guard.distances(q, others=[], opening=measured)  # -> Distances
 deepest = sk.deepest_per_side(rows)  # -> dict[side, PlaneDistance]
 
@@ -461,18 +503,20 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 |---|---|
 | `load_arm` | `(urdf: str, arm: ArmTable, gripper: GripperTable \| None = None, attachments: Sequence[Attachment] = (), base_pose: ndarray[4, 4] \| None = None, gripper_self_pairs: bool = False) -> ArmModel` |
 | `arm_table`, `gripper_table` | `(name: str) -> ArmTable`, `(name: str) -> GripperTable`: the bundled tables, for example `fr3`, `yam`, `wxai`, `robotiq_2f85`, `linear_4310` and `wxai_v0_follower`; `ArmTable.joint_speed` is a `JointSpeedTable` (`limits() -> JointSpeedLimits`) or `None`; `GripperTable.without_hulls() -> GripperTable` is the table with no hull |
-| `guard` | `(model: ArmModel, box: Box \| None = None, params: GuardParams \| None = None) -> Guard`: with a box, the guard takes the `touch_speed` of the box |
+| `guard` | `(model: ArmModel, box: Box \| None = None, params: GuardParams \| None = None) -> Guard`: with a box, the guard takes the `touch_speed` and the `side_rule` of the box |
 | `Guard.clip` | `(q_from, q_to, others: list[list[WorldCapsule]] = []) -> ClipResult` |
 | `Guard.speed_scale` | `(q, dq_step, dt: float, others: list[list[WorldCapsule]] = []) -> ScaleResult` |
+| `Guard.slide_step` | `(sent, read, next, dt: float, others: list[list[WorldCapsule]] = []) -> SideStep`: at most 8 joints |
 | `Guard.distances` | `(q, others = []) -> Distances` |
 | `Guard.swept_capsules` | `(q_from, q_to) -> list[WorldCapsule]` |
 | `Guard.capsules_at` | `(q) -> list[WorldCapsule]` |
 | `Guard.self_pair_limit` | `(pair: int) -> float`: the clearance limit of that self pair (`clip` keeps the pair at it, or at the start clearance when that is lower) |
 | `ClipResult` | `q`, `fraction`, `bound_sides: list[str]`, `self_bound: bool`, `others_bound: list[int]`, `slid: bool`, `joint_limit: list[int]` (the joints that clip kept inside the joint range), `bound: bool` |
 | `ScaleResult` | `s: float`, `slowest: str \| None` (a side name, or `other:<index>`) |
+| `SideStep` | `q` (the joints to send), `slowest: str \| None` (as in `ScaleResult`), `slid: bool` (the step left its line), `part: float` |
 | `Distances` | `planes: list[PlaneDistance]`, `pairs: list[PairDistance]`, `others: list[OtherDistance]`; each row has its gradient |
-| `GuardParams` | `path_tolerance=0.001`, `least_samples=16`, `bisections=8`, `approach_gain=2.0`, `touch_speed=0.05`, `other_clearance=0.05`, `swept_spacing=0.01`, `max_swept_samples=64`, `gripper_clearance=0.01`, `joint_limit_margin=0.0` (rad) |
-| `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005`, `pad_margin: float = 0.0`, `touch_speed: float = 0.05` (m/s), `press_cap: float = 10.0` (N) |
+| `GuardParams` | `path_tolerance=0.001`, `least_samples=16`, `bisections=8`, `approach_gain=2.0`, `touch_speed=0.05`, `other_clearance=0.05`, `swept_spacing=0.01`, `max_swept_samples=64`, `gripper_clearance=0.01`, `joint_limit_margin=0.0` (rad), `side_rule=SideRule.WHOLE_STEP` |
+| `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005`, `pad_margin: float = 0.0`, `touch_speed: float = 0.05` (m/s), `press_cap: float = 10.0` (N), `side_rule: 'whole_step' \| 'toward_part' = 'whole_step'` |
 | `Side` | `name: str`, `kind: 'surface' \| 'virtual'`, `n: (x, y, z)`, `d: float` |
 | `RateLimiter` | `(limits: RateLimits)`; `step(q, dq, goal, dt: float) -> RateStep`; `step_bounds(q, dq, dt: float) -> StepBounds`; `step_scale(q, dq_step, dt: float) -> float`; `goal_within_range(q, goal) -> ndarray`; static `stop_speed(distance, dt, accel, offset=0.0) -> float` (each argument a number or an array; arrays give an array; `dt` 0 gives `sqrt(2 accel distance) - offset`, the most speed of any `dt`) |
 | `RateLimits` | `max_speed`, `max_accel`, `lower`, `upper`: one entry per joint (rad/s, rad/s², rad); `inf` in `max_accel` is no acceleration cap; `max_dt: float`: the control period (s); `brake: RangeBrake \| None = None` (none: the brake at `max_accel` with offset 0) |
@@ -530,6 +574,8 @@ shared_kinematics::Guard guard(model, planes, GuardParams{});
 ClipResult clip(const VectorXd& q_from, const VectorXd& q_to, const std::vector<OtherBody>& others = {}) const;
 ScaleResult speed_scale(const VectorXd& q, const VectorXd& dq_step, double dt,
                         const std::vector<OtherBody>& others = {}) const;
+SideStep slide_step(const VectorXd& sent, const VectorXd& read, const VectorXd& next, double dt,
+                    const std::vector<OtherBody>& others = {}, const Opening& opening = {}) const;
 Distances distances(const VectorXd& q, const std::vector<OtherBody>& others = {}) const;
 // The values of distances() in its order (pairs, planes, others), with no gradient.
 std::vector<double> check_values(const VectorXd& q, const std::vector<OtherBody>& others = {}) const;
@@ -539,7 +585,7 @@ double self_pair_limit(int pair) const;
 const VectorXd& joint_lower() const;  // the joint range of clip: joint_limit_margin inside the chain limits
 const VectorXd& joint_upper() const;
 
-// distances, check_values and speed_scale in a Guard::Scratch and into outputs that the caller keeps. After the first
+// distances, check_values, speed_scale and slide_step in a Guard::Scratch and into outputs that the caller keeps. After the first
 // call with a guard, a call with that guard takes no heap memory. A Scratch that moves to a guard with another joint
 // count takes heap memory again on that call. One Scratch serves one call at a time; the Guard keeps no work
 // storage, so one Guard serves many threads. JointsRef is Eigen::Ref<const VectorXd>: it reads a VectorXd, a
@@ -554,6 +600,8 @@ void check_values(const JointsRef& q, Guard::Scratch& scratch, std::vector<doubl
 // gives the name that ScaleResult holds.
 ScaleBound speed_scale(const JointsRef& q, const JointsRef& dq_step, double dt, Guard::Scratch& scratch,
                        const std::vector<OtherBody>& others = {}) const;
+void slide_step(const JointsRef& sent, const JointsRef& read, const JointsRef& next, double dt, Guard::Scratch& scratch,
+                SideStep& out, const std::vector<OtherBody>& others = {}, const Opening& opening = {}) const;
 
 // RateCaps: max_speed, max_accel, max_dt, brake (a RangeBrake{accel, offset}, or none). RateLimits and TrackParams hold
 // one as `caps`.
@@ -719,6 +767,9 @@ g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/inclu
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_nearest_step.cpp \
   -o test_nearest_step
 ./test_nearest_step
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_slide_step.cpp \
+  -o test_slide_step
+./test_slide_step
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_reach.cpp -o test_reach
 ./test_reach
 g++ -std=c++17 -O2 -DNDEBUG -I include -I tests -isystem /usr/include/eigen3 tests/bench_guard.cpp -o bench_guard

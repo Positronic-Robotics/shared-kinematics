@@ -152,6 +152,15 @@ jobs:
             -isystem /usr/include/eigen3 tests/test_nearest_step.cpp -o test_nearest_step_fma
           ./test_nearest_step_fma
 
+      - name: Run the side step tests, also with fused multiply-add
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            tests/test_slide_step.cpp -o test_slide_step
+          ./test_slide_step
+          g++ -std=c++17 -O2 -march=x86-64-v3 -ffp-contract=fast -Wall -Wextra -Werror -I include -I tests \
+            -isystem /usr/include/eigen3 tests/test_slide_step.cpp -o test_slide_step_fma
+          ./test_slide_step_fma
+
       - name: Run the rest wait tests
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
