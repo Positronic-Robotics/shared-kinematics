@@ -261,23 +261,7 @@ class Guard {
     const bool slide =
         std::any_of(binding.begin(), binding.end(), [&](int k) { return locate(ctx, k).kind != kSelf; });
     if (!slide) return result;
-    pose(ctx, stop);
-    Eigen::MatrixXd g(binding.size(), q_from.size());
-    Eigen::VectorXd gradient;
-    for (std::size_t r = 0; r < binding.size(); ++r) {
-      evaluate(ctx, binding[r], &gradient);
-      g.row(r) = gradient.transpose();
-    }
-    const Eigen::VectorXd rest = project_onto_cone(target - stop, g);
-    if (rest.norm() < 1e-12) return result;
-    const Eigen::VectorXd end = (stop + rest).cwiseMax(lowest).cwiseMin(highest);
-    // The fast loop plays the straight move from q_from, so the walk checks that move to the slid target.
-    const Walk second = walk(ctx, floors, q_from, end);
-    const Eigen::VectorXd slid = second.stopped ? Eigen::VectorXd(q_from + second.safe * (end - q_from)) : end;
-    if ((slid - target).norm() >= (stop - target).norm()) return result;
-    result.q = slid;
-    result.slid = true;
-    if (second.stopped) note_binding(ctx, failing(ctx, floors, q_from + second.blocked * (end - q_from)), result);
+    take_slide(ctx, floors, q_from, joint_slide(ctx, binding, stop, target, lowest, highest), target, result);
     return result;
   }
 
@@ -325,70 +309,9 @@ class Guard {
     Context& ctx = sized(scratch);
     context(ctx, others, opening);
     pose(ctx, q, false);
-    auto& motion = scratch.motion_;
-    model_.chain.link_motions(ctx.f, dq_step, motion);
-    const auto velocity = [&](int link, const Eigen::Vector3d& p) {
-      return Eigen::Vector3d((motion[link].first.cross(p) + motion[link].second) / dt);
-    };
-    // A ratio, not allowed >= s * approach: that product underflows to 0 at a subnormal s.
-    const auto limit = [&](double approach, double allowed, const Slowest& slowest) {
-      if (approach <= 0 || allowed / approach >= result.s) return;
-      result.s = std::max(0.0, allowed / approach);
-      result.slowest = slowest;
-    };
-    for (std::size_t p = 0; p < planes_.size(); ++p) {
-      const auto& [n, d] = base_planes_[p];
-      const Slowest side{Slowest::Kind::kSide, static_cast<int>(p)};
-      for (int i : plane_bodies_) {
-        const Body& body = model_.bodies[i];
-        const double allowance = allowance_of(planes_[p], body.role);
-        if (body.hull.rows() > 0) {
-          limit_corners(ctx, motion[body.capsule.link], p, i, dq_step, dt, result.s, [&](double approach, double to) {
-            limit(approach, allowed_speed(body.role, allowance, to + allowance), side);
-          });
-          continue;
-        }
-        for (const Eigen::Vector3d* end : {&ctx.body_seg[i].first, &ctx.body_seg[i].second}) {
-          const double to_floor = n.dot(*end) + d - body.capsule.radius + allowance;
-          const double approach = -n.dot(velocity(body.capsule.link, *end));
-          limit(approach, allowed_speed(body.role, allowance, to_floor), side);
-        }
-      }
-    }
-    const int first_other = static_cast<int>(model_.self.pairs.size() + planes_.size() * plane_bodies_.size());
-    for (std::size_t k = 0; k < ctx.other_count; ++k) {
-      const Slowest other{Slowest::Kind::kOther, static_cast<int>(k)};
-      for (std::size_t i = 0; i < model_.bodies.size(); ++i) {
-        const Body& body = model_.bodies[i];
-        const auto& [a, b] = ctx.body_seg[i];
-        const Eigen::Vector3d center = 0.5 * (a + b);
-        const double bound = 0.5 * (b - a).norm() + body.capsule.radius;
-        const double fastest = body_reach_[i].dot(dq_step.cwiseAbs()) / dt;
-        std::optional<double> floor;
-        for (const BaseCapsule& c : ctx.others[k]) {
-          const double least = (center - c.center).norm() - bound - c.bound - params_.other_clearance;
-          if (least > 0 && params_.approach_gain * least >= result.s * fastest) continue;
-          if (!floor) {
-            const int check = first_other + static_cast<int>(k * model_.bodies.size() + i);
-            floor = std::min(params_.other_clearance, evaluate(ctx, check, nullptr));
-          }
-          // On parallel axes the closest points form an interval, so its possible ends are held too: the ends
-          // of the part and the points of the part nearest to the ends of the other capsule.
-          const Eigen::Vector3d nearest = closest_points_of_segments(a, b, c.a, c.b).first;
-          const Eigen::Vector3d nearest_to_ca = closest_points_of_segments(a, b, c.a, c.a).first;
-          const Eigen::Vector3d nearest_to_cb = closest_points_of_segments(a, b, c.b, c.b).first;
-          for (const Eigen::Vector3d& p : {nearest, a, b, nearest_to_ca, nearest_to_cb}) {
-            const Eigen::Vector3d o = closest_points_of_segments(p, p, c.a, c.b).second;
-            const double distance = (p - o).norm();
-            const double to_floor = distance - body.capsule.radius - c.radius - *floor;
-            if (distance < 1e-12) continue;  // the axes meet here: no move brings this point nearer
-            const Eigen::Vector3d away = (p - o) / distance;
-            const double approach = -away.dot(velocity(body.capsule.link, p));
-            limit(approach, params_.approach_gain * std::max(0.0, to_floor), other);
-          }
-        }
-      }
-    }
+    model_.chain.link_motions(ctx.f, dq_step, ctx.motion);
+    slow_near_sides(ctx, dq_step, dt, result);
+    slow_near_others(ctx, dq_step, dt, result);
     return result;
   }
 
@@ -511,6 +434,8 @@ class Guard {
     // For each body with a hull, the hull offsets at the opening of the call; see place_hulls.
     std::vector<std::vector<Eigen::Vector3d>> hull_offsets;
     Eigen::VectorXd ga, gb;  // the gradients of the two sides of a self pair
+    // The motion of each link on the step of the call; see Chain::link_motions.
+    std::vector<std::pair<Eigen::Vector3d, Eigen::Vector3d>> motion;
   };
 
   // For each other body and each bounded body, the capsules of the other body that one walk can bring below the
@@ -550,11 +475,111 @@ class Guard {
     return params_.approach_gain * to_floor;
   }
 
+  // A point of a part that a side bounds.
+  struct SidePoint {
+    std::size_t plane;
+    int body;
+    Eigen::Index point;  // the hull corner, or the end 0 or 1 of the capsule of a part with no hull
+  };
+
+  // Calls visit(at, approach, to_floor) for each point `at` of a part that may set the scale below `s`: its speed
+  // toward the side, m/s, and its distance to its floor, m, at the pose in ctx on the step `dq_step` of dt s, whose
+  // link motions are in ctx.
+  template <typename Visit>
+  void each_approach(const Context& ctx, const JointsRef& dq_step, double dt, const double& s, Visit visit) const {
+    for (std::size_t p = 0; p < planes_.size(); ++p) {
+      const auto& [n, d] = base_planes_[p];
+      for (int i : plane_bodies_) {
+        const Body& body = model_.bodies[i];
+        const double allowance = allowance_of(planes_[p], body.role);
+        if (body.hull.rows() > 0) {
+          limit_corners(ctx, p, i, dq_step, dt, s, [&](double approach, double to, Eigen::Index corner) {
+            visit(SidePoint{p, i, corner}, approach, to + allowance);
+          });
+          continue;
+        }
+        for (int end : {0, 1}) {
+          const Eigen::Vector3d& at = end == 0 ? ctx.body_seg[i].first : ctx.body_seg[i].second;
+          const double to_floor = n.dot(at) + d - body.capsule.radius + allowance;
+          const double approach = -n.dot(velocity_at(ctx, body.capsule.link, at, dt));
+          visit(SidePoint{p, i, end}, approach, to_floor);
+        }
+      }
+    }
+  }
+
+  // The velocity, m/s, of the point `p` of `link` on the step of dt s whose link motions are in ctx.
+  static Eigen::Vector3d velocity_at(const Context& ctx, int link, const Eigen::Vector3d& p, double dt) {
+    return (ctx.motion[link].first.cross(p) + ctx.motion[link].second) / dt;
+  }
+
+  // Lowers `scale` to the factor at which a point with the speed `approach` moves at the speed `allowed`.
+  static void slow_to(ScaleBound& scale, double approach, double allowed, const Slowest& slowest) {
+    // A ratio, not allowed >= s * approach: that product underflows to 0 at a subnormal s.
+    if (approach <= 0 || allowed / approach >= scale.s) return;
+    scale.s = std::max(0.0, allowed / approach);
+    scale.slowest = slowest;
+  }
+
+  // The speed at which `at` may move toward its side, `to_floor` over its floor.
+  double allowed_at(const SidePoint& at, double to_floor) const {
+    const Role role = model_.bodies[at.body].role;
+    return allowed_speed(role, allowance_of(planes_[at.plane], role), to_floor);
+  }
+
+  // The part of speed_scale at the sides: lowers `scale` for the step `dq_step`, at the pose and on the link motions in
+  // ctx.
+  void slow_near_sides(const Context& ctx, const JointsRef& dq_step, double dt, ScaleBound& scale) const {
+    each_approach(ctx, dq_step, dt, scale.s, [&](const SidePoint& at, double approach, double to_floor) {
+      slow_to(scale, approach, allowed_at(at, to_floor), {Slowest::Kind::kSide, static_cast<int>(at.plane)});
+    });
+  }
+
+  // The part of speed_scale at the other bodies: lowers `scale` for the step `dq_step`, at the pose and on the link
+  // motions in ctx.
+  void slow_near_others(Context& ctx, const JointsRef& dq_step, double dt, ScaleBound& scale) const {
+    const int first_other = static_cast<int>(model_.self.pairs.size() + planes_.size() * plane_bodies_.size());
+    for (std::size_t k = 0; k < ctx.other_count; ++k) {
+      const Slowest other{Slowest::Kind::kOther, static_cast<int>(k)};
+      for (std::size_t i = 0; i < model_.bodies.size(); ++i) {
+        const Body& body = model_.bodies[i];
+        const auto& [a, b] = ctx.body_seg[i];
+        const Eigen::Vector3d center = 0.5 * (a + b);
+        const double bound = 0.5 * (b - a).norm() + body.capsule.radius;
+        const double fastest = body_reach_[i].dot(dq_step.cwiseAbs()) / dt;
+        std::optional<double> floor;
+        for (const BaseCapsule& c : ctx.others[k]) {
+          const double least = (center - c.center).norm() - bound - c.bound - params_.other_clearance;
+          if (least > 0 && params_.approach_gain * least >= scale.s * fastest) continue;
+          if (!floor) {
+            const int check = first_other + static_cast<int>(k * model_.bodies.size() + i);
+            floor = std::min(params_.other_clearance, evaluate(ctx, check, nullptr));
+          }
+          // On parallel axes the closest points form an interval, so its possible ends are held too: the ends
+          // of the part and the points of the part nearest to the ends of the other capsule.
+          const Eigen::Vector3d nearest = closest_points_of_segments(a, b, c.a, c.b).first;
+          const Eigen::Vector3d nearest_to_ca = closest_points_of_segments(a, b, c.a, c.a).first;
+          const Eigen::Vector3d nearest_to_cb = closest_points_of_segments(a, b, c.b, c.b).first;
+          for (const Eigen::Vector3d& p : {nearest, a, b, nearest_to_ca, nearest_to_cb}) {
+            const Eigen::Vector3d o = closest_points_of_segments(p, p, c.a, c.b).second;
+            const double distance = (p - o).norm();
+            const double to_floor = distance - body.capsule.radius - c.radius - *floor;
+            if (distance < 1e-12) continue;  // the axes meet here: no move brings this point nearer
+            const Eigen::Vector3d away = (p - o) / distance;
+            const double approach = -away.dot(velocity_at(ctx, body.capsule.link, p, dt));
+            slow_to(scale, approach, params_.approach_gain * std::max(0.0, to_floor), other);
+          }
+        }
+      }
+    }
+  }
+
   // The context of `scratch`, with room for each call of this guard, so that the first call of one kind sizes it for
   // all kinds.
-  Context& sized(Scratch& scratch) const {
+  Context& sized(Scratch& scratch) const { return sized(scratch.ctx_); }
+
+  Context& sized(Context& ctx) const {
     const std::size_t links = static_cast<std::size_t>(model_.chain.link_count());
-    Context& ctx = scratch.ctx_;
     ctx.f.reserve(links);
     ctx.self_seg.reserve(model_.self.capsules.size());
     ctx.body_seg.reserve(model_.bodies.size());
@@ -564,7 +589,7 @@ class Guard {
         ctx.hull_offsets[i].reserve(std::max<std::size_t>(1, model_.bodies[i].hull_offsets.size()));
     ctx.ga.resize(model_.chain.joint_count());
     ctx.gb.resize(model_.chain.joint_count());
-    scratch.motion_.reserve(links);
+    ctx.motion.reserve(links);
     return ctx;
   }
 
@@ -745,23 +770,32 @@ class Guard {
     return lowest;
   }
 
-  // Calls bound(approach, to) for each hull corner of body `body` that may set the scale below `s`: its speed toward
-  // plane `plane` in m/s and its distance n . x + d, on the link motion `motion` of a step of dt s, at the hull offsets
-  // in ctx. The capsule, which holds the hull, and the fastest point of the link skip the corners when no corner can
+  // Calls bound(approach, to, corner) for each hull corner of body `body` that may set the scale below `s`: its speed
+  // toward plane `plane` in m/s and its distance n . x + d, on the link motions and at the hull offsets in ctx, for a
+  // step of dt s. The capsule, which holds the hull, and the fastest point of the link skip the corners when none can
   // bind.
   template <typename Bound>
-  void limit_corners(const Context& ctx, const std::pair<Eigen::Vector3d, Eigen::Vector3d>& motion, std::size_t plane,
-                     int body, const JointsRef& dq_step, double dt, double s, Bound bound) const {
+  void limit_corners(const Context& ctx, std::size_t plane, int body, const JointsRef& dq_step, double dt, double s,
+                     Bound bound) const {
     const Body& b = model_.bodies[body];
+    const std::pair<Eigen::Vector3d, Eigen::Vector3d>& motion = ctx.motion[b.capsule.link];
     const double allowance = allowance_of(planes_[plane], b.role);
     const double fastest = plane_reach_[body].dot(dq_step.cwiseAbs()) / dt;
     // A ratio, as in speed_scale: s * fastest underflows to 0 at a subnormal s.
-    if (!(fastest > 0) || allowed_speed(b.role, allowance, capsule_value(ctx, plane, body) + allowance) / fastest >= s)
-      return;
+    const double nearest_allowed = allowed_speed(b.role, allowance, capsule_value(ctx, plane, body) + allowance);
+    if (!(fastest > 0) || nearest_allowed / fastest >= s) return;
     const Eigen::Vector3d& n = base_planes_[plane].first;
+    const Eigen::Vector3d across_step = n.cross(motion.first);
+    // The fastest approach of a point of the capsule, m. 1e-15 m and the part 1e-9 of s are above the rounding of a
+    // corner.
+    const auto approach_of = [&](const Eigen::Vector3d& p) { return -(across_step.dot(p) + n.dot(motion.second)); };
+    const Segment& ends = ctx.body_seg[body];
+    const double top = std::max(approach_of(ends.first), approach_of(ends.second)) +
+                       b.capsule.radius * across_step.norm() + 1e-15;
+    if (top <= 0 || nearest_allowed * dt / top >= s * (1 + 1e-9)) return;
     const auto [nl, dl] = plane_in_link(ctx, plane, body);
     // The speed of x = R h + t along n is (n x w) . x + n . v, so it is cl . h + el in link axes.
-    const Eigen::Vector3d across = n.cross(motion.first) / dt;
+    const Eigen::Vector3d across = across_step / dt;
     const Eigen::Isometry3d& f = ctx.f[b.capsule.link];
     const Eigen::Vector3d cl = f.linear().transpose() * across;
     const double el = across.dot(f.translation()) + n.dot(motion.second) / dt;
@@ -775,7 +809,7 @@ class Guard {
     const PointRows& hull = b.hull;
     for (Eigen::Index k = 0; k < hull.rows(); ++k) {
       const Eigen::Vector3d h = hull.row(k).transpose();
-      bound(-(cl.dot(h) + el + away), nl.dot(h) + dl + nearer);
+      bound(-(cl.dot(h) + el + away), nl.dot(h) + dl + nearer, k);
     }
   }
 
@@ -918,6 +952,17 @@ class Guard {
     return near;
   }
 
+  // The number of points of a move, 1 or more, between two of which a check that changes at most by `change` over the
+  // move falls at most path_tolerance.
+  int samples_for(double change) const {
+    // A count past the int range is refused: fewer samples would let a check fall more than path_tolerance.
+    const double needed = std::ceil(change / (2 * params_.path_tolerance));
+    if (!(needed <= std::numeric_limits<int>::max()))
+      throw std::invalid_argument("the move needs more than " + std::to_string(std::numeric_limits<int>::max()) +
+                                  " samples at this path_tolerance");
+    return std::max(1, static_cast<int>(needed));
+  }
+
   // The walk of positronic-franka#32: enough samples that a check falls at most path_tolerance below its floor
   // between two of them, at least least_samples, then bisections at the first blocked sample.
   Walk walk(Context& ctx, const std::vector<double>& floors, const Eigen::VectorXd& from,
@@ -926,12 +971,7 @@ class Guard {
     double change_over_move = self_rate_.dot(moved);
     if (!planes_.empty()) change_over_move = std::max(change_over_move, plane_rate_.dot(moved));
     if (ctx.other_count > 0) change_over_move = std::max(change_over_move, body_rate_.dot(moved));
-    // A count past the int range is refused: fewer samples would let a check fall more than path_tolerance.
-    const double needed = std::ceil(change_over_move / (2 * params_.path_tolerance));
-    if (!(needed <= std::numeric_limits<int>::max()))
-      throw std::invalid_argument("the move needs more than " + std::to_string(std::numeric_limits<int>::max()) +
-                                  " samples at this path_tolerance");
-    const int samples = std::max(params_.least_samples, static_cast<int>(needed));
+    const int samples = std::max(params_.least_samples, samples_for(change_over_move));
     const Near near = near_on_move(ctx, floors, from, moved);
     double safe = 0.0;
     for (int i = 1; i <= samples; ++i) {
@@ -948,6 +988,37 @@ class Guard {
       return {safe, blocked, true};
     }
     return {};
+  }
+
+  // Ends `result` at the slide from `from` to `end`, as far as its floors let it, when that is nearer to `target` than
+  // the stop in `result`.
+  void take_slide(Context& ctx, const std::vector<double>& floors, const Eigen::VectorXd& from,
+                  const std::optional<Eigen::VectorXd>& end, const Eigen::VectorXd& target, ClipResult& result) const {
+    if (!end) return;
+    // The fast loop plays the straight move from `from`, so the walk checks that move to the slid target.
+    const Walk line = walk(ctx, floors, from, *end);
+    const Eigen::VectorXd slid = line.stopped ? Eigen::VectorXd(from + line.safe * (*end - from)) : *end;
+    if ((slid - target).norm() >= (result.q - target).norm()) return;
+    result.q = slid;
+    result.slid = true;
+    if (line.stopped) note_binding(ctx, failing(ctx, floors, from + line.blocked * (*end - from)), result);
+  }
+
+  // The end of the slide of clip: from `stop`, the part of the rest of the move that lowers no check in `binding`, by
+  // the least change of the joints. None when no part is left.
+  std::optional<Eigen::VectorXd> joint_slide(Context& ctx, const std::vector<int>& binding, const Eigen::VectorXd& stop,
+                                             const Eigen::VectorXd& target, const Eigen::VectorXd& lowest,
+                                             const Eigen::VectorXd& highest) const {
+    pose(ctx, stop);
+    Eigen::MatrixXd g(binding.size(), stop.size());
+    Eigen::VectorXd gradient;
+    for (std::size_t r = 0; r < binding.size(); ++r) {
+      evaluate(ctx, binding[r], &gradient);
+      g.row(r) = gradient.transpose();
+    }
+    const Eigen::VectorXd rest = project_onto_cone(target - stop, g);
+    if (rest.norm() < 1e-12) return std::nullopt;
+    return (stop + rest).cwiseMax(lowest).cwiseMin(highest).eval();
   }
 
   // The move nearest to `move` that lowers no check whose gradient is a row of g: min |x - move| subject to
@@ -1028,7 +1099,6 @@ class Guard {
    private:
     friend class Guard;
     Context ctx_;
-    std::vector<std::pair<Eigen::Vector3d, Eigen::Vector3d>> motion_;
     // The rows that distances() took off its Distances, for a later call.
     std::vector<PairDistance> spare_pairs_;
     std::vector<PlaneDistance> spare_planes_;
