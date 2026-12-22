@@ -132,8 +132,9 @@ def load_arm(
     `base_pose` is T_rig_base, the arm base in the rig frame (identity when None). The gripper capsules join the box
     checks; the attachments join the box checks and the self pairs, at their `self_clearance` from the arm capsules
     of each link. With
-    `gripper_self_pairs`, the gripper capsules also join the self pairs as the group `gripper`, against the
-    `gripper_pairs` of the arm table, or else each link 2+ joints from the flange, at `GuardParams.gripper_clearance`.
+    `gripper_self_pairs`, the gripper capsules with `in_self_pairs` also join the self pairs as the group `gripper`,
+    against the `gripper_pairs` of the arm table, or else each link 2+ joints from the flange, at
+    `GuardParams.gripper_clearance`.
     """
     if gripper_self_pairs and gripper is None:
         raise ValueError('gripper_self_pairs needs a gripper table')
@@ -147,6 +148,6 @@ def load_arm(
         _Part(a.name, a.link, [(a.a, a.b, a.radius)], a.pairs_with, clearance=a.self_clearance) for a in attachments
     ]
     if gripper_self_pairs:
-        capsules = [(c.a, c.b, c.radius) for c in gripper.capsules]
+        capsules = [(c.a, c.b, c.radius) for c in gripper.capsules if c.in_self_pairs]
         parts.insert(0, _Part(GRIPPER_GROUP, arm.flange, capsules, arm.self_collision.gripper_pairs, gripper=True))
     return ArmModel(chain, bodies, _self_collision(chain, arm, parts), pose)
