@@ -483,8 +483,10 @@ const VectorXd& joint_upper() const;
 // fixed-size vector or a map with no copy.
 void distances(const JointsRef& q, Guard::Scratch& scratch, Distances& out,
                const std::vector<OtherBody>& others = {}) const;
+// A plane distance of `below` or more may be that of the capsule, a lower bound of the hull distance.
 void check_values(const JointsRef& q, Guard::Scratch& scratch, std::vector<double>& out,
-                  const std::vector<OtherBody>& others = {}) const;
+                  const std::vector<OtherBody>& others = {}, const Opening& opening = {},
+                  double below = infinity) const;
 // ScaleBound: s, and slowest: a Slowest (kind kSide or kOther, and its index), none when s is 1. name_of(slowest)
 // gives the name that ScaleResult holds.
 ScaleBound speed_scale(const JointsRef& q, const JointsRef& dq_step, double dt, Guard::Scratch& scratch,
