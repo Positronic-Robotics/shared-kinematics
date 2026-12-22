@@ -116,6 +116,26 @@ void rows_that_no_step_keeps_are_refused() {
   check(refused > 50, "only " + std::to_string(refused) + " trials have no step");
 }
 
+// The zero step keeps two rows that are nearly opposite. The solve finds the nearest step, or refuses when they are so
+// near to opposite that rounding would spoil it.
+void nearly_opposite_rows_give_the_nearest_step_or_none() {
+  std::mt19937 rng(4);
+  NearestStep nearest;
+  for (const double off : {1e-3, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10}) {
+    int refused = 0;
+    for (int trial = 0; trial < 500; ++trial) {
+      Case c = random_case(rng, 7, 3, false);
+      c.rows.rowwise().normalize();
+      c.rows.row(1) = -c.rows.row(0) + off * c.rows.row(1);
+      c.need.setZero();
+      const std::optional<VectorXd> x = solve(c, nearest);
+      refused += !x;
+      if (x) check(cost(c, *x) <= cost(c, VectorXd::Zero(7)) + 1e-7, "the zero step is nearer than the step found");
+    }
+    check(off < 1e-5 || refused == 0, std::to_string(refused) + " solves refused at " + std::to_string(off) + " rad");
+  }
+}
+
 void two_copies_of_a_row_hold_as_the_tighter_one() {
   NearestStep nearest;
   nearest.start(MatrixXd::Identity(3, 3), Eigen::Vector3d(1, 0, -2));
@@ -172,6 +192,7 @@ int main() {
   const std::vector<std::pair<const char*, std::function<void()>>> tests = {
       {"the_step_is_the_nearest_that_keeps_every_row", the_step_is_the_nearest_that_keeps_every_row},
       {"rows_that_no_step_keeps_are_refused", rows_that_no_step_keeps_are_refused},
+      {"nearly_opposite_rows_give_the_nearest_step_or_none", nearly_opposite_rows_give_the_nearest_step_or_none},
       {"two_copies_of_a_row_hold_as_the_tighter_one", two_copies_of_a_row_hold_as_the_tighter_one},
       {"a_solve_takes_no_heap_memory", a_solve_takes_no_heap_memory},
       {"a_start_with_no_meaning_is_refused", a_start_with_no_meaning_is_refused},

@@ -42,8 +42,8 @@ class NearestStep {
   }
 
   // Moves x to the nearest step that also keeps g . x >= need. A held row can leave when the new one does its work, and
-  // a row that x keeps changes nothing. With kNoStep, no step keeps the row with the
-  // held ones, and x is not a solution.
+  // a row that x keeps changes nothing. With kNoStep, x is not a solution: no step keeps the row with the held ones, or
+  // the row is within about 1e-6 rad of opposite to them, where rounding hides such a step.
   Hold hold(const JointsRef& g, double need) {
     const Vector row = metric_.matrixL().solve(g);
     const double size = row.squaredNorm();
