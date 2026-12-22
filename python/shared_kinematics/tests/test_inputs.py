@@ -102,6 +102,7 @@ def _models(fr3):
             lambda h: sk.ArmModel(fr3.chain, [sk.Body(capsule, hull=hull, hull_offsets=[h, opened])], self_collision),
         ),
         'Opening': ({'start': 0.5, 'end': 0.5}, lambda o: sk.guard(fr3).distances(Q, opening=o)),
+        'GripperReport': ({'measured': 0.5, 'commanded': 0.5, 'at': 0.0}, lambda r: r),
         'Link': (
             {
                 'name': 'arm',
