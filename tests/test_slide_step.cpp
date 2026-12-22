@@ -24,6 +24,7 @@ using Eigen::VectorXd;
 using shared_kinematics::Body;
 using shared_kinematics::ClipResult;
 using shared_kinematics::Distances;
+using shared_kinematics::GripperReport;
 using shared_kinematics::Guard;
 using shared_kinematics::GuardParams;
 using shared_kinematics::HullOffset;
@@ -227,6 +228,44 @@ void a_random_step_keeps_the_floors_of_clip_and_the_speeds_of_the_box() {
   check(slid > 1500 && near_other > 100, "the scenes seldom meet a side or the other body");
   check(deepest < 2e-9, "a step goes " + str(deepest) + " m below a clip floor");
   check(fastest < 1e-10, "a step goes " + str(fastest) + " m past the speed of the box");
+}
+
+// A step for the openings that a gripper report gives keeps the floors and the speeds at each opening on the way to the
+// commanded one. A step for the measured opening alone does not.
+void a_step_keeps_the_floors_at_each_opening_to_the_commanded_one() {
+  std::mt19937 rng(3);
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  const shared_kinematics::ArmModel model = hull_model();
+  int slid = 0;
+  double deepest = 0.0, fastest = 0.0, deepest_at_measured = 0.0;
+  for (int trial = 0; trial < 1500; ++trial) {
+    const Scene s = random_scene(rng, model, false, 1.5);
+    const Guard guard(model, s.sides);
+    const double measured = s.opening.start, commanded = u(rng);
+    const GripperReport report(measured, commanded, 0.0);
+    const std::vector<double> floors = clip_floors(guard, s.sent, {}, report.to_commanded(0.0));
+    const SideStep out = guard.slide_step(s.sent, s.read, s.next, s.dt, {}, report.to_commanded(0.0));
+    const SideStep at_measured = guard.slide_step(s.sent, s.read, s.next, s.dt, {}, report.measured(0.0));
+    slid += out.slid;
+    for (int i = 0; i <= 8; ++i) {
+      const double opening = measured + i / 8.0 * (commanded - measured);
+      const std::vector<double> values = guard.check_values(out.q, {}, opening);
+      const std::vector<double> alone = guard.check_values(at_measured.q, {}, opening);
+      for (std::size_t k = 0; k < values.size(); ++k) {
+        deepest = std::max(deepest, floors[k] - values[k]);
+        deepest_at_measured = std::max(deepest_at_measured, floors[k] - alone[k]);
+      }
+      for (const VectorXd& q : {s.sent, s.read})
+        fastest = std::max(fastest, most_past_the_speed(guard, q, out.q - s.sent, s.dt, opening));
+    }
+  }
+  std::cout << "  " << slid << " of 1500 steps slide; deepest " << deepest * 1e9 << " nm below a floor, "
+            << fastest * 1e9 << " nm past a speed; " << deepest_at_measured * 1e6
+            << " um below with the measured opening alone\n";
+  check(slid > 500, "the scenes seldom meet a side");
+  check(deepest < 2e-9, "a step goes " + str(deepest) + " m below a floor");
+  check(fastest < 1e-10, "a step goes " + str(fastest) + " m past the speed of the box");
+  check(deepest_at_measured > 1e-7, "the commanded opening changes no step");
 }
 
 // A step far larger than one of a control loop can use up the passes of the slide. It still keeps the speeds of the box,
@@ -616,6 +655,8 @@ int main() {
   const std::vector<std::pair<const char*, std::function<void()>>> tests = {
       {"a_random_step_keeps_the_floors_of_clip_and_the_speeds_of_the_box",
        a_random_step_keeps_the_floors_of_clip_and_the_speeds_of_the_box},
+      {"a_step_keeps_the_floors_at_each_opening_to_the_commanded_one",
+       a_step_keeps_the_floors_at_each_opening_to_the_commanded_one},
       {"a_step_too_large_to_settle_keeps_the_speeds_and_the_range",
        a_step_too_large_to_settle_keeps_the_speeds_and_the_range},
       {"a_step_that_no_side_cuts_comes_back_bit_for_bit", a_step_that_no_side_cuts_comes_back_bit_for_bit},
