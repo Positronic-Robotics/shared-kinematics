@@ -10,6 +10,7 @@
 #include "model.hpp"
 #include "obstacle_check.hpp"
 #include "press_cap.hpp"
+#include "press_limit.hpp"
 #include "rate_limiter.hpp"
 #include "reach.hpp"
 #include "rest.hpp"

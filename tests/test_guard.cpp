@@ -122,7 +122,7 @@ void the_chain_frames_match_the_fr3_dh_frames_within_0_5_mm() {
   check(worst_mm < 0.5 && worst_rad < 1e-6, "the chain misses the DH frames");
 }
 
-void the_point_velocity_is_the_derivative_of_the_point_position() {
+void the_point_velocity_and_jacobian_are_the_derivative_of_the_point_position() {
   std::mt19937 rng(2);
   const auto chain = fr3::chain();
   for (int trial = 0; trial < 50; ++trial) {
@@ -130,6 +130,8 @@ void the_point_velocity_is_the_derivative_of_the_point_position() {
     const auto f = chain.frames(q);
     const Vector3d local(0.01, -0.02, 0.15);
     const Vector3d p = f[fr3::kFlange] * local;
+    Eigen::Matrix<double, 6, Eigen::Dynamic> jacobian;
+    chain.point_jacobian(f, fr3::kFlange, p, jacobian);
     for (int j = 0; j < 7; ++j) {
       VectorXd e = VectorXd::Zero(7);
       e(j) = 1.0;
@@ -137,6 +139,11 @@ void the_point_velocity_is_the_derivative_of_the_point_position() {
       const Vector3d numeric =
           (chain.frames(q + h * e)[fr3::kFlange] * local - chain.frames(q - h * e)[fr3::kFlange] * local) / (2 * h);
       check((chain.point_velocity(f, fr3::kFlange, p, e) - numeric).norm() < 1e-7, "the point velocity is wrong");
+      check((jacobian.col(j).head<3>() - numeric).norm() < 1e-7, "the point Jacobian is wrong");
+      const Eigen::AngleAxisd turn(chain.frames(q + h * e)[fr3::kFlange].linear() *
+                                   chain.frames(q - h * e)[fr3::kFlange].linear().transpose());
+      check((jacobian.col(j).tail<3>() - turn.axis() * turn.angle() / (2 * h)).norm() < 1e-7,
+            "the turn of the point Jacobian is wrong");
     }
   }
 }
@@ -1278,8 +1285,8 @@ void a_scratch_call_with_a_hull_takes_no_heap_memory() {
 int main() {
   const std::vector<std::pair<const char*, std::function<void()>>> tests = {
       {"the_chain_frames_match_the_fr3_dh_frames_within_0_5_mm", the_chain_frames_match_the_fr3_dh_frames_within_0_5_mm},
-      {"the_point_velocity_is_the_derivative_of_the_point_position",
-       the_point_velocity_is_the_derivative_of_the_point_position},
+      {"the_point_velocity_and_jacobian_are_the_derivative_of_the_point_position",
+       the_point_velocity_and_jacobian_are_the_derivative_of_the_point_position},
       {"the_self_clearances_and_rate_bounds_equal_those_of_32", the_self_clearances_and_rate_bounds_equal_those_of_32},
       {"with_no_box_clip_equals_the_walk_of_32_on_synthetic_moves",
        with_no_box_clip_equals_the_walk_of_32_on_synthetic_moves},

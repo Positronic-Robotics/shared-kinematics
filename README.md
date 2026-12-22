@@ -379,6 +379,24 @@ control loop can keep one row for each pad at each side: in C++, `cap_press_into
   applies its joint speed caps again (`RateLimiter.step_scale`) and its other limits. A factor in [0, 1] on the step
   from `ref` keeps the press cap.
 
+### The press limit of a stiff arm
+
+An arm that holds its own position with stiff joints presses hard over a few millimetres, so a cut step is too late
+for it. `PressLimit(stiffness)` (C++ only) tells its driver when to slow a pad, when to stop it, and where a target
+that is too deep goes instead. The press is that of `cap_press`: `g · (q - ref) / (gᵀ K⁻¹ g)`, with the stiffness of
+each joint of that arm.
+
+- `read(guard, rows, q, ref, force, opening)` gives each pad that may pass its side, with its press. `force(n)` is the
+  force that the arm measures along `-n`, or none for no data, with `n` in the base frame of the arm. The larger of the
+  two counts. A reference less than 10 mm over the side does not go down with no data. `opening` is the gripper opening
+  with which the caller measured `rows`. The driver gives it here only: `yield` and `raised` use the same one.
+- `most_speed(pad, height, cap, touch_speed)` is how fast the pad may go down. It has no limit from 25 mm over the side.
+  Lower, it is the touch speed up to 45% of the cap, and 0 from about 85%.
+- `yield(guard, end, cap, scratch)` gives the height at which a too-deep target `end` keeps 80% of the cap, and
+  `raised(guard, from, rise, scratch)` the joints there: up along the normal of the side, with the hand not turned.
+
+The driver keeps its own part: how it reads the force, how it slows its motion, and how it frees a pad that is stuck.
+
 ### The wait for rest
 
 `wait_for_rest(rule, read, now, sleep)` waits until an arm is at rest. Each driver gives its own `RestRule`:
@@ -577,6 +595,15 @@ PressStep cap_press(const MatrixXd& gradients, const MatrixXd& stiffness, const 
                     const VectorXd& next, double cap);
 void cap_press_into(const Ref<const MatrixXd>& gradients, const Ref<const MatrixXd>& stiffness, const JointsRef& q,
                     const JointsRef& ref, const JointsRef& next, double cap, PressScratch& scratch, PressStep& out);
+
+// PressParams: zone, needs_reading_below, stop_share, yield_share, hold_share, release_share. One instance per arm.
+shared_kinematics::PressLimit limit(stiffness, PressParams{});
+const std::vector<PadPress>& read(const Guard& guard, const std::vector<PlaneDistance>& rows, const JointsRef& q,
+                                  const JointsRef& ref, const Force& force,  // force(n) -> optional<double>, N
+                                  const Opening& opening = {});  // of rows; yield and raised use it too
+double most_speed(const PadPress& pad, double height, double cap, double touch_speed) const;  // m/s
+std::optional<PadRise> yield(const Guard& guard, const JointsRef& end, double cap, Guard::Scratch& scratch);
+const VectorXd& raised(const Guard& guard, const JointsRef& from, const PadRise& to, Guard::Scratch& scratch);
 
 // RestRule: max_speed, readings, period, timeout. RestWait: at_rest, readings, slow, longest_run, last, lowest,
 // highest. read() gives a VectorXd of joint speeds, now() a double, sleep(double) waits.
