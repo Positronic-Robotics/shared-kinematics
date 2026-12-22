@@ -369,9 +369,19 @@ PYBIND11_MODULE(_core, m) {
       .def_property_readonly("joint_count", &sk::RateLimiter::joint_count)
       .def("step", &sk::RateLimiter::step, py::arg("q"), py::arg("dq"), py::arg("goal"), py::arg("dt"))
       .def("step_bounds", &sk::RateLimiter::step_bounds, py::arg("q"), py::arg("dq"), py::arg("dt"))
+      .def("step_scale", &sk::RateLimiter::step_scale, py::arg("q"), py::arg("dq_step"), py::arg("dt"))
       .def("goal_within_range", &sk::RateLimiter::goal_within_range, py::arg("q"), py::arg("goal"))
       .def_static("stop_speed", py::vectorize(&sk::RateLimiter::stop_speed), py::arg("distance"), py::arg("dt"),
                   py::arg("accel"), py::arg("offset") = 0.0);
+
+  py::class_<sk::PressStep>(m, "PressStep")
+      .def_readonly("q", &sk::PressStep::q)
+      .def_readonly("on_line", &sk::PressStep::on_line)
+      .def_readonly("press", &sk::PressStep::press)
+      .def_readonly("contact", &sk::PressStep::contact);
+
+  m.def("cap_press", &sk::cap_press, py::kw_only(), py::arg("gradients"), py::arg("stiffness"), py::arg("q"),
+        py::arg("ref"), py::arg("next"), py::arg("cap"));
 
   // sent and speeds are copies: the stream changes them on each step.
   py::class_<sk::JointStream>(m, "JointStream")
@@ -595,6 +605,7 @@ PYBIND11_MODULE(_core, m) {
   py::class_<sk::HoldCount>(m, "HoldCount")
       .def(py::init<const std::vector<std::string>&>(), py::arg("sides"))
       .def("start_command", &sk::HoldCount::start_command)
+      .def("hold_at", &sk::HoldCount::hold_at, py::arg("side"))
       .def("hold", &sk::HoldCount::hold<sk::ClipResult>, py::arg("result"))
       .def("hold", &sk::HoldCount::hold<sk::ReachResult>, py::arg("result"))
       .def_property_readonly("sides", &sk::HoldCount::sides)

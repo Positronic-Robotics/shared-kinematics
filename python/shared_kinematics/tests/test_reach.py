@@ -109,6 +109,17 @@ def test_an_open_2f85_reaches_a_target_at_the_desk_that_holds_it_at_every_openin
         assert held.miss_m > 0.01 and held.bound_sides == ['desk']
 
 
+def test_a_driver_holds_a_command_at_a_side_that_it_names():
+    count = sk.HoldCount(['desk', 'front'])
+    for _ in range(2):
+        count.start_command()
+        count.hold_at('desk')
+        count.hold_at('desk')
+    assert count.sides == {'desk': 2, 'front': 0}
+    with pytest.raises(ValueError, match="no side 'left'"):
+        count.hold_at('left')
+
+
 def test_the_params_keep_their_values(yam):
     params = sk.ReachParams(window=0.3, max_iterations=8, rotation_weight=0.5)
     solver = sk.ReachSolver(sk.guard(yam), _link(yam, 'link6'), params=params)
