@@ -322,9 +322,9 @@ inline void Guard::slide_step(const JointsRef& sent, const JointsRef& read, cons
   out.slowest.reset();
   out.slid = false;
   out.part = 1.0;
-  const NearestStep::Vector wish = out.q - sent;
-  const double farthest = wish.cwiseAbs().maxCoeff();
+  const double farthest = (out.q - sent).cwiseAbs().maxCoeff();
   if (!(farthest > 0.0)) return;
+  const NearestStep::Vector wish = out.q - sent;
 
   for (Context* ctx : {&scratch.ctx_, &scratch.read_, &scratch.line_}) context(sized(*ctx), others, opening);
   const bool lags = read != sent;
