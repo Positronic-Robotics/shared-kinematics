@@ -69,8 +69,8 @@ that is less. So a part inside the clearance can move back out, and cannot move 
 - `toward_part`: the step loses only its part toward the side. The arm goes on along the side, so its path bends there.
   This rule is for an arm of at most 8 joints.
 
-A driver calls `speed_scale` with the first rule and `slide_step` with the second. `clip` reads the rule itself.
-Both rules give the same step, bit for bit, when no side, no other body and no self pair is in reach.
+A driver calls `speed_scale` with the first rule and `slide_step` with the second. `clip` and `GuardedStream` read the
+rule themselves. Both rules give the same step, bit for bit, when no side, no other body and no self pair is in reach.
 
 `slide_step` gives the step nearest to `next - sent` that meets all of these at once:
 
@@ -88,9 +88,12 @@ tilt it. A joint motion that hardly moves the hand has a weight of its own, so a
 arm with seven joints.
 
 A self pair and another body do not turn a step. They cut it on its line, as `speed_scale` and `clip` do. `slid` says
-that the step left its line, `part` is the factor of a step cut on it, and `slowest` names the side or the body. The
-caller applies its own speed cap of each joint again (`RateLimiter.step_scale`). When no step meets all the bounds, the
-step slows as a whole on its line: `slid` is then false, with a side in `slowest`.
+that the step left its line, `part` is the factor of a step cut on it, and `slowest` names the side or the body. When
+no step meets all the bounds, the step slows as a whole on its line: `slid` is then false, with a side in `slowest`.
+
+A slide gives a joint motion of another joint. With `bounds`, the `step_bounds` of a `RateLimiter` or a `JointStream`,
+each joint also turns between its bound and rest, so the slide keeps its speed cap, its acceleration cap and its range
+brake. Without `bounds`, the caller applies the speed caps again (`RateLimiter.step_scale`).
 
 With `toward_part`, `clip` keeps the hand over its target in the same way: it gives the move nearest to the target, by
 the motion of the hand, whose line keeps each floor. The slide of `whole_step` is the nearest by the joints, so the hand
@@ -221,32 +224,33 @@ others, use)` gives a `StreamTick` in this order:
    the `step_bounds` of the stream: a point moves toward a box at most `approach_rate` times its gap per second.
    Where the acceleration cap cannot slow the arm that much, the step is the slowest step inside the bounds. Only
    where that step does not keep the arm clear does the step stop sharper.
-4. The guard cuts the step on its line: one part of the step, the least of the part inside the joint range of the
-   guard (`Guard::range_part`), the part that the clip keeps, and the `speed_scale` at the joints sent and at the
-   joints read. A cut keeps each joint within its speed cap, because no
-   joint takes motion from another. The stream commits a cut step. No step passes a guard cut; a cut step can pass
-   the acceleration cap.
+4. With the side rule `whole_step`, the guard cuts the step on its line: one part of the step, the least of the part
+   inside the joint range of the guard (`Guard::range_part`), the part that the clip keeps, and the `speed_scale` at
+   the joints sent and at the joints read. A cut keeps each joint within its speed cap, because no joint takes motion
+   from another. With `toward_part`, the guard gives the `slide_step` inside the `step_bounds`. The stream commits a
+   cut step. No step passes a guard cut; a cut step can stop a joint sharper than the acceleration cap.
 
 With `GuardUse::kEnforce`, the step that a tick sends meets each of these invariants at once:
 
 - **Speed:** each joint turns at most its speed cap times the step time. A stream at speeds above the cap, after a
   reset with speeds or a `set_limits` to a lower cap, slows to the cap within the acceleration cap first.
 - **Acceleration:** each joint step is inside the `step_bounds` of the stream. A cut that stops a joint sharper (an
-  obstacle stop or a guard cut) keeps it between those bounds and rest.
+  obstacle stop or a guard cut) keeps it between those bounds and rest, and so does a slide along a side.
 - **Joint range:** each joint stays in the range of the stream and in the clip range of the guard, or keeps its place
   on the side where it is past a range.
 - **Guard:** no part passes a side, and no pair comes nearer than the guard allows.
 - **Obstacles:** at the joints sent and at the joints read, no point goes deeper into its clearance, and to first
   order no point moves toward a box farther than its gap. A point moves toward a box at most `approach_rate` times
   its gap per second, unless the acceleration cap cannot slow the arm that much.
-- **Line:** a guard cut keeps the line of the step that it cuts.
+- **Line:** a guard cut with the side rule `whole_step` keeps the line of the step that it cuts.
 
 No stage undoes the invariants of a stage before it. The obstacle stage slides the step along a box, inside the
-`step_bounds`: the slide keeps the motion that stays clear. The guard stage does not slide: it cuts the step on its
-line, so the arm keeps its path, and a part of a step inside the `step_bounds` stays between them and rest. A part of a
-clear step keeps each first-order obstacle bound, but its pose can curve into a clearance. So the obstacle check runs
-again on a step that the guard cut, with its range pinned to that step: the check keeps the step, or shrinks it
-toward rest. A shorter step keeps the guard cut and the line too.
+`step_bounds`: the slide keeps the motion that stays clear. With `whole_step`, the guard stage does not slide: it cuts
+the step on its line, so the arm keeps its path, and a part of a step inside the `step_bounds` stays between them and
+rest. A part of a clear step keeps each first-order obstacle bound, but its pose can curve into a clearance. So the
+obstacle check runs again on a step that the guard cut, with its range pinned to that step: the check keeps the step,
+or shrinks it toward rest. A shorter step keeps the guard cut and the line too. A slide of `toward_part` goes through
+the same check.
 
 `goal` is the goal that the stream steps toward: with `GuardUse::kEnforce`, the clip of a cut goal. `goal_cut` says
 that the guard or the goal range moves the goal, so the stream does not rest on it. `obstacle_cut` says that the
@@ -335,9 +339,9 @@ does not change the posture of the arm. Nothing calls it yet.
   first contact of a straight path that dips into the side. A check that bends the move holds the arm.
 - **Tick:** a tick of the guarded stream takes the end of that move as its goal (see "The guarded stream"). The guard
   clips the goal move, the stream steps toward the goal from the joints sent last at the speeds of the last step, and
-  the guard cuts the step on its line. The step counts `dt`, at most `max_dt`; the tracker sums the `dt` of each tick
-  as the time of the stream. With no slide, a joint target inside the window steps as a `GuardedStream` with the same
-  caps and guard.
+  the guard cuts the step by its side rule. The step counts `dt`, at most `max_dt`; the tracker sums the `dt` of each
+  tick as the time of the stream. With no slide, a joint target inside the window steps as a `GuardedStream` with the
+  same caps and guard.
 - **Stall:** the joints sent stay within `standoff` of the joints read. When the joints sent last are farther, the
   arm was moved or did not follow: the tick starts from the nearest joints in the standoff, at rest. When the step
   would leave the standoff, one factor cuts it at the edge, on its line. Both are a stall. `reset(q_read)` starts from
@@ -506,7 +510,7 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `guard` | `(model: ArmModel, box: Box \| None = None, params: GuardParams \| None = None) -> Guard`: with a box, the guard takes the `touch_speed` and the `side_rule` of the box |
 | `Guard.clip` | `(q_from, q_to, others: list[list[WorldCapsule]] = []) -> ClipResult` |
 | `Guard.speed_scale` | `(q, dq_step, dt: float, others: list[list[WorldCapsule]] = []) -> ScaleResult` |
-| `Guard.slide_step` | `(sent, read, next, dt: float, others: list[list[WorldCapsule]] = []) -> SideStep`: at most 8 joints |
+| `Guard.slide_step` | `(sent, read, next, dt: float, others: list[list[WorldCapsule]] = [], bounds: StepBounds \| None = None) -> SideStep`: at most 8 joints |
 | `Guard.distances` | `(q, others = []) -> Distances` |
 | `Guard.swept_capsules` | `(q_from, q_to) -> list[WorldCapsule]` |
 | `Guard.capsules_at` | `(q) -> list[WorldCapsule]` |
@@ -575,7 +579,8 @@ ClipResult clip(const VectorXd& q_from, const VectorXd& q_to, const std::vector<
 ScaleResult speed_scale(const VectorXd& q, const VectorXd& dq_step, double dt,
                         const std::vector<OtherBody>& others = {}) const;
 SideStep slide_step(const VectorXd& sent, const VectorXd& read, const VectorXd& next, double dt,
-                    const std::vector<OtherBody>& others = {}, const Opening& opening = {}) const;
+                    const std::vector<OtherBody>& others = {}, const Opening& opening = {},
+                    const StepBounds* bounds = nullptr) const;
 Distances distances(const VectorXd& q, const std::vector<OtherBody>& others = {}) const;
 // The values of distances() in its order (pairs, planes, others), with no gradient.
 std::vector<double> check_values(const VectorXd& q, const std::vector<OtherBody>& others = {}) const;
@@ -601,7 +606,8 @@ void check_values(const JointsRef& q, Guard::Scratch& scratch, std::vector<doubl
 ScaleBound speed_scale(const JointsRef& q, const JointsRef& dq_step, double dt, Guard::Scratch& scratch,
                        const std::vector<OtherBody>& others = {}) const;
 void slide_step(const JointsRef& sent, const JointsRef& read, const JointsRef& next, double dt, Guard::Scratch& scratch,
-                SideStep& out, const std::vector<OtherBody>& others = {}, const Opening& opening = {}) const;
+                SideStep& out, const std::vector<OtherBody>& others = {}, const Opening& opening = {},
+                const StepBounds* bounds = nullptr) const;
 
 // RateCaps: max_speed, max_accel, max_dt, brake (a RangeBrake{accel, offset}, or none). RateLimits and TrackParams hold
 // one as `caps`.

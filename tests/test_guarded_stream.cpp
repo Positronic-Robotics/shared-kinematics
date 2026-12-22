@@ -30,6 +30,7 @@ using shared_kinematics::OtherBody;
 using shared_kinematics::RateCaps;
 using shared_kinematics::RateLimits;
 using shared_kinematics::RateStep;
+using shared_kinematics::SideRule;
 using shared_kinematics::StreamObstacles;
 using shared_kinematics::StreamTick;
 
@@ -391,7 +392,9 @@ void check_tick(const std::string& at, const RandomCase& c, GuardedStream& g, Ob
   const VectorXd most = cut ? bounds.most.cwiseMax(0.0) : bounds.most;
   check((step.cwiseAbs().array() <= c.limits.caps.max_speed.array() * t.step.dt * (1 + 1e-9)).all(),
         at + " passes the speed cap of a joint");
-  check((step.array() >= least.array() - 1e-12).all() && (step.array() <= most.array() + 1e-12).all(),
+  const bool may_slide = g.guard()->params().side_rule == SideRule::kTowardPart;
+  const double solve_rounding = may_slide ? 1e-10 : 1e-12;  // rad
+  check((step.array() >= least.array() - solve_rounding).all() && (step.array() <= most.array() + solve_rounding).all(),
         at + " passes the acceleration cap of a joint");
   check(t.step.q == t.step.q.cwiseMax(c.limits.lower.cwiseMin(sent)).cwiseMin(c.limits.upper.cwiseMax(sent)),
         at + " leaves the joint range of the stream");
@@ -411,14 +414,15 @@ void check_tick(const std::string& at, const RandomCase& c, GuardedStream& g, Ob
 
 // Each step that a tick sends meets every invariant of README "The guarded stream" at once, over random cases, goals
 // and tick times. The arm reads half of each step one tick late.
-void every_step_meets_every_invariant_of_the_tick() {
+void check_random_streams(SideRule rule) {
   std::mt19937 rng(11);
   std::uniform_real_distribution<double> u(0.0, 1.0);
   std::normal_distribution<double> n(0.0, 1.0);
   const auto noise = [&](double size) { return VectorXd(size * VectorXd::NullaryExpr(7, [&] { return n(rng); })); };
-  int obstacle_cuts = 0, guard_cuts = 0, both = 0, lines = 0;
+  int obstacle_cuts = 0, guard_cuts = 0, both = 0, lines = 0, slides = 0;
   for (int run = 0; run < 25; ++run) {
-    const RandomCase c = random_case(rng);
+    RandomCase c = random_case(rng);
+    c.params.side_rule = rule;
     ObstacleCheck obstacles = flange_check(c.obstacles);
     GuardedStream g(JointStream(c.limits, 0.04), Guard(fr3::model(), c.sides, c.params),
                     StreamObstacles{obstacles, c.approach_rate});
@@ -440,9 +444,9 @@ void every_step_meets_every_invariant_of_the_tick() {
       if (t.step_cut && !t.obstacle_cut && !t.goal_cut) {
         const VectorXd line = plain.step(goal, now).q - sent, step = t.step.q - sent;
         const double part = step.dot(line) / line.squaredNorm();
-        check(part >= 0.0 && part < 1.0 && (step - part * line).norm() <= 1e-12,
-              at + " leaves the line of the stream step");
-        ++lines;
+        const bool on_line = part >= 0.0 && part < 1.0 && (step - part * line).norm() <= 1e-12;
+        check(on_line || rule == SideRule::kTowardPart, at + " leaves the line of the stream step");
+        ++(on_line ? lines : slides);
       }
       obstacle_cuts += t.obstacle_cut;
       guard_cuts += t.step_cut;
@@ -450,10 +454,61 @@ void every_step_meets_every_invariant_of_the_tick() {
       read += 0.5 * (t.step.q - read);
     }
   }
-  check(obstacle_cuts > 0 && guard_cuts > 0 && both > 0 && lines > 0,
+  check(obstacle_cuts > 0 && guard_cuts > 0 && both > 0 && (rule == SideRule::kWholeStep ? lines : slides) > 0,
         "the cases do not reach each cut: " + std::to_string(obstacle_cuts) + " obstacle, " +
             std::to_string(guard_cuts) + " guard, " + std::to_string(both) + " both, " + std::to_string(lines) +
-            " on the line");
+            " on the line, " + std::to_string(slides) + " slides");
+}
+
+void every_step_meets_every_invariant_of_the_tick() { check_random_streams(SideRule::kWholeStep); }
+
+void a_step_that_slides_along_a_side_meets_each_invariant_but_the_line() {
+  check_random_streams(SideRule::kTowardPart);
+}
+
+// The arm hangs 4 cm under its reference, so its pads rest on the desk below a reference that is over it.
+VectorXd hung(const VectorXd& q) {
+  VectorXd read = q;
+  read(1) += 0.10;
+  return read;
+}
+
+// With the whole-step rule, the arm stops at the desk that it hangs onto. With the other rule it reaches a goal along
+// the desk, and kReport names the cuts of either rule and sends the stream step.
+void an_arm_that_hangs_onto_the_desk_reaches_a_goal_along_it() {
+  const VectorXd start = fr3::low();
+  VectorXd goal = start;
+  goal(0) += 0.4;  // the base turns the hand 0.2 m along the desk
+  shared_kinematics::GuardParams params;
+  const auto desk_at_the_pads = [&] {
+    double least = 0.0;
+    const auto probe = fr3::side("desk", shared_kinematics::SideKind::kSurface, {0, 0, 1}, {0, 0, 0}, 0.0);
+    for (const auto& row : Guard(fr3::model(), {probe}).distances(hung(start)).planes)
+      if (row.body == "gripper") least = row.distance - row.floor;
+    return fr3::side("desk", shared_kinematics::SideKind::kSurface, {0, 0, 1}, {0, 0, least}, 0.0);
+  }();
+  const auto left_over = [&](SideRule rule, GuardUse use) {
+    params.side_rule = rule;
+    GuardedStream g(stream7(), Guard(fr3::model(), {desk_at_the_pads}, params));
+    JointStream plain = stream7();
+    g.stream().reset(start, 0.0);
+    plain.reset(start, 0.0);
+    bool names_the_desk = false;
+    for (int i = 1; i <= 400; ++i) {
+      VectorXd aim = goal;
+      aim(1) += 0.01;
+      const StreamTick t = g.tick(aim, hung(g.stream().sent()), i * kTick, {}, use);
+      if (use == GuardUse::kReport)
+        check(t.step.q == plain.step(aim, i * kTick).q, "tick " + std::to_string(i) + " is not the stream step");
+      names_the_desk |= t.step_cut && t.step_scale.slowest == "desk";
+    }
+    check(names_the_desk, "no tick names the desk that cuts its step");
+    return std::abs(g.stream().sent()(0) - goal(0));
+  };
+  check(left_over(SideRule::kWholeStep, GuardUse::kEnforce) > 0.35, "the whole-step rule does not hold this arm");
+  const double rest = left_over(SideRule::kTowardPart, GuardUse::kEnforce);
+  check(rest < 0.02, "the base stops " + std::to_string(rest) + " rad short of a goal along the desk");
+  left_over(SideRule::kTowardPart, GuardUse::kReport);
 }
 
 // With no guard, a tick sends the stream step, and the obstacle stage still keeps the flange out of a wall.
@@ -541,6 +596,10 @@ int main() {
       {"a_guard_cut_keeps_the_obstacle_slide", a_guard_cut_keeps_the_obstacle_slide},
       {"the_obstacle_check_runs_again_on_a_cut_step", the_obstacle_check_runs_again_on_a_cut_step},
       {"every_step_meets_every_invariant_of_the_tick", every_step_meets_every_invariant_of_the_tick},
+      {"a_step_that_slides_along_a_side_meets_each_invariant_but_the_line",
+       a_step_that_slides_along_a_side_meets_each_invariant_but_the_line},
+      {"an_arm_that_hangs_onto_the_desk_reaches_a_goal_along_it",
+       an_arm_that_hangs_onto_the_desk_reaches_a_goal_along_it},
       {"with_no_guard_a_tick_runs_the_stream_and_the_obstacle_stage",
        with_no_guard_a_tick_runs_the_stream_and_the_obstacle_stage},
       {"each_call_with_no_meaning_is_refused", each_call_with_no_meaning_is_refused},

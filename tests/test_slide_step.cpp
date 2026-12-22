@@ -432,6 +432,39 @@ void a_slide_keeps_the_joint_range() {
   check(at_limit > 200, "the steps seldom end at a joint limit");
 }
 
+// With the step bounds of a limiter, a slide turns each joint between its bound and rest, and keeps the floors.
+void a_slide_keeps_the_step_bounds() {
+  std::mt19937 rng(11);
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  const shared_kinematics::ArmModel model = hull_model();
+  int slid = 0, past_without = 0;
+  for (int trial = 0; trial < 2000; ++trial) {
+    const Scene s = random_scene(rng, model, false, 1.5);
+    const Guard guard(model, s.sides);
+    const VectorXd wish = s.next - s.sent;
+    // Bounds that hold the wish, as a limiter gives them.
+    shared_kinematics::StepBounds bounds{wish, wish};
+    for (int j = 0; j < 7; ++j) {
+      bounds.least(j) -= 0.002 * s.dt * u(rng);
+      bounds.most(j) += 0.002 * s.dt * u(rng);
+    }
+    const auto past = [&](const SideStep& out) {
+      const VectorXd step = out.q - s.sent;
+      return std::max((step - bounds.most.cwiseMax(0.0)).maxCoeff(), (bounds.least.cwiseMin(0.0) - step).maxCoeff());
+    };
+    const SideStep out = guard.slide_step(s.sent, s.read, s.next, s.dt, {}, s.opening, &bounds);
+    check(past(out) < 1e-10, "trial " + std::to_string(trial) + " turns a joint " + str(past(out)) + " past its bound");
+    check(most_below(guard, s.sent, out.q, {}, s.opening) < 2e-9, "a bounded slide goes below a floor");
+    for (const VectorXd& q : {s.sent, s.read})
+      check(most_past_the_speed(guard, q, out.q - s.sent, s.dt, s.opening.start) < 1e-10,
+            "a bounded slide goes past the speed of the box");
+    slid += out.slid;
+    past_without += past(guard.slide_step(s.sent, s.read, s.next, s.dt, {}, s.opening)) > 1e-6;
+  }
+  check(slid > 500 && past_without > 100, "the bounds seldom hold a slide: " + std::to_string(slid) + " slides, " +
+                                              std::to_string(past_without) + " past a bound without them");
+}
+
 void a_self_pair_cuts_the_step_on_its_line() {
   const Guard guard(fr3::model());
   std::mt19937 rng(6);
@@ -595,6 +628,7 @@ int main() {
       {"a_corner_of_two_sides_leaves_the_way_along_both", a_corner_of_two_sides_leaves_the_way_along_both},
       {"a_turn_at_the_desk_lifts_the_hand", a_turn_at_the_desk_lifts_the_hand},
       {"a_slide_keeps_the_joint_range", a_slide_keeps_the_joint_range},
+      {"a_slide_keeps_the_step_bounds", a_slide_keeps_the_step_bounds},
       {"a_self_pair_cuts_the_step_on_its_line", a_self_pair_cuts_the_step_on_its_line},
       {"a_step_after_the_first_takes_no_heap_memory", a_step_after_the_first_takes_no_heap_memory},
       {"a_random_clip_keeps_its_floors", a_random_clip_keeps_its_floors},

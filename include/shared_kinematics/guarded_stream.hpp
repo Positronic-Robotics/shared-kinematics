@@ -27,7 +27,7 @@ struct StreamTick {
   ScaleResult step_scale;     // the lower speed_scale of the step, at the joints sent or at the joints read
   bool goal_cut = false;      // the guard or the goal range moves the goal, so the stream does not rest on it
   bool obstacle_cut = false;  // the obstacle check moved the step to keep the arm clear of a box
-  bool step_cut = false;      // the guard cut the step on its line, or slowed it near a side or a body
+  bool step_cut = false;      // the guard cut the step or slowed it, on its line or in a slide along a side
 };
 
 // The boxes that each step keeps the arm clear of. A point moves toward a box at most `approach_rate` times its gap,
@@ -38,7 +38,7 @@ struct StreamObstacles {
 };
 
 // A JointStream that the guard checks on each tick, when there is a guard, and the obstacle check, when there are
-// obstacles. No step passes a guard cut; a cut step can pass the acceleration cap of the stream.
+// obstacles. No step passes a guard cut; a cut step can stop a joint sharper than the acceleration cap of the stream.
 class GuardedStream {
  public:
   GuardedStream(JointStream stream, std::optional<Guard> guard,
@@ -100,7 +100,7 @@ class GuardedStream {
       if (out.obstacle_cut && enforce) checked = sent + clear;
     }
     out.step_clip.q = checked;
-    const Eigen::VectorXd kept = guard_ ? guard_cut(sent, read, checked, h, others, enforce, out) : checked;
+    const Eigen::VectorXd kept = guard_ ? guard_cut(sent, read, checked, h, others, enforce, bounds, out) : checked;
     if (enforce && kept != out.step.q) {
       out.step.q = kept;
       out.step.dq = (kept - sent) / h;
@@ -111,12 +111,12 @@ class GuardedStream {
 
  private:
   // The guard stage of a tick: the joints to send from `sent` for the step to `checked`, which the stream and the
-  // obstacle stage gave. Fills the guard fields of `out`.
+  // obstacle stage gave. The step of a slide stays inside `bounds`. Fills the guard fields of `out`.
   Eigen::VectorXd guard_cut(const Eigen::VectorXd& sent, const Eigen::VectorXd& read, const Eigen::VectorXd& checked,
-                            double h, const std::vector<OtherBody>& others, bool enforce, StreamTick& out) {
+                            double h, const std::vector<OtherBody>& others, bool enforce, const StepBounds& bounds,
+                            StreamTick& out) {
     const Guard& guard = *guard_;
-    // The stream can leave the line that the goal clip checked, so the guard checks the step too. A cut keeps one part
-    // of the step, so the step stays on its line and each joint within its speed cap.
+    // The stream can leave the line that the goal clip checked, so the guard checks the step too.
     const Eigen::VectorXd delta = checked - sent;
     const double in_range = guard.range_part(sent, checked);
     const Eigen::VectorXd end = in_range < 1.0 ? Eigen::VectorXd(sent + in_range * delta) : checked;
@@ -127,10 +127,13 @@ class GuardedStream {
     const double part = std::min(in_range * out.step_clip.fraction, out.step_scale.s);
     out.step_cut = part < 1.0;
     if (!out.step_cut) return checked;
-    if (!(enforce && obstacles_)) return sent + part * delta;
-    // A part of a clear step keeps each first-order bound of the obstacle check, but its pose can curve into a
-    // clearance. With its range pinned to the cut step, the check keeps that step or shrinks it toward rest.
-    const Eigen::VectorXd cut = part * delta;
+    // One part of the step stays on its line and keeps each joint within its speed cap. A slide leaves the line.
+    const Eigen::VectorXd cut = guard.params().side_rule == SideRule::kWholeStep
+                                    ? Eigen::VectorXd(part * delta)
+                                    : guard.slide_step(sent, read, checked, h, others, {}, &bounds).q - sent;
+    if (!(enforce && obstacles_)) return sent + cut;
+    // The obstacle check has not seen a slid step, and the pose of a part of a clear step can curve into a clearance.
+    // With its range pinned to the cut step, the check keeps that step or shrinks it toward rest.
     return sent + obstacles_->check.clear_step(sent, read, cut, obstacles_->approach_rate * h, cut, cut, false);
   }
 
