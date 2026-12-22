@@ -122,6 +122,12 @@ jobs:
             -I tests -isystem /usr/include/eigen3 tests/test_geometry.cpp -o test_geometry_fma
           ./test_geometry_fma
 
+      - name: Run the hold count tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            tests/test_hold_count.cpp -o test_hold_count
+          ./test_hold_count
+
       - name: Run the rest wait tests
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \

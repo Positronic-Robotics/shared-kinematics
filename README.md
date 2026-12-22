@@ -244,8 +244,26 @@ The solve does not clip. `result.q` is in the joint box, and `result.start` is t
 of that clip can leave the window.
 
 `result.miss_m` and `result.miss_rad` are the distance and the angle of the tool at `result.q` from the target.
+`result.bound_sides` and `result.self_bound` name what keeps the tool more than 1 mm short of the target (1 rad counts
+as `rotation_weight` m): each side whose push, left out, lets the solve go on from `q`, and the self pairs by the same
+rule. A target out of reach, or at a joint limit, names none. A solve that runs out of `max_iterations` while its
+joints still move names none: `miss_m` and `miss_rad` show how far it is from the target, and a solve from `q` goes on
+from there.
+
+In C++, `solve(target, q_ref, model)` takes the tool pose and its Jacobian from `model`, for an arm that reports its own
+calibrated kinematics. The guard keeps the chain.
 
 `ReachParams` in `include/shared_kinematics/reach.hpp` holds each setting and its default.
+
+### HoldCount
+
+`HoldCount` counts the commands that the box, or the arm itself, keeps short of their target: per side of the box, and
+for the self pairs together. A driver calls `start_command()` for each new command and `hold(result)` for each
+`ReachResult` and `ClipResult` of that command. A command counts once at a side, whether the push of the solver or
+the clip of the guard holds it there, and on however many ticks.
+
+A command is one call of a driver for a target, also with the same joints or pose as the last one. It is in force from
+its `start_command()` to the next one, and only a hold of the command in force counts.
 
 ### Tracker
 
@@ -432,7 +450,8 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `GuardUse` | `ENFORCE` (send the goal and the steps as the guard cuts them), `REPORT` (report the cuts, send the steps uncut) |
 | `Attachment` | `name`, `mount_type`, `link`, `a`, `b`, `radius`, `pairs_with: list[str] \| None = None`, `self_clearance: float \| None = None` |
 | `ReachSolver` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: ReachParams = ReachParams())`; `solve(target: ndarray[4, 4], q_ref) -> ReachResult`; `tool_pose(q) -> ndarray[4, 4]` |
-| `ReachResult` | `q`, `start` (the point of the joint box nearest `q_ref`), `miss_m: float`, `miss_rad: float` |
+| `ReachResult` | `q`, `start` (the point of the joint box nearest `q_ref`), `miss_m: float`, `miss_rad: float`, `bound_sides: list[str]` (the sides whose push keeps the tool short), `self_bound: bool` (the self pairs do) |
+| `HoldCount` | `(sides: list[str])`; `start_command()`; `hold(result: ReachResult \| ClipResult)`; `sides: dict[str, int]`, `self_pairs: int` |
 | `Tracker` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: TrackParams)`; `reset(q_read)`; `step(target: PoseTarget \| JointTarget, q_read, dt: float, others: list[list[WorldCapsule]] = []) -> TrackStep`; `sent` (the joints sent last, or `None`). Two threads may share a tracker: their steps run in turn |
 | `TrackParams` | `max_speed`, `max_accel`: one entry per joint; `max_dt: float`; `brake: RangeBrake \| None = None`; `standoff=0.4` (rad), `slide_band=0.02` (m), `reach_tolerance=0.001`, `reach=ReachParams(max_iterations=8, rotation_weight=0.1)`, `on_miss=OnMiss.HOLD` |
 | `OnMiss` | `FOLLOW` (the goal follows the target to the edge of reach), `HOLD` (the goal stays at the goal of the last tick) |
@@ -540,8 +559,18 @@ StreamTick tick(const VectorXd& goal, const VectorXd& q_read, double now, const 
                 GuardUse use = GuardUse::kEnforce);
 
 shared_kinematics::ReachSolver solver(guard, tool_link, tool = Isometry3d::Identity(), ReachParams{});
-ReachResult solve(const Isometry3d& target, const VectorXd& q_ref) const;  // q, start, miss_m, miss_rad
+ReachResult solve(const Isometry3d& target, const VectorXd& q_ref) const;  // q, start, miss_m, miss_rad, bound_sides, self_bound
+ReachResult solve(const Isometry3d& target, const VectorXd& q_ref, const ToolModel& model) const;
 Isometry3d tool_pose(const VectorXd& q) const;
+ToolState tool_state(const VectorXd& q) const;  // pose, jacobian: what a ToolModel returns
+
+shared_kinematics::HoldCount count(sides);  // the names of the sides
+void start_command();
+void hold(const Result& result);  // a ReachResult or a ClipResult
+void hold_at(std::string_view side);
+void hold_at_self();
+std::map<std::string, std::uint64_t> sides() const;
+std::uint64_t self_pairs() const;
 
 shared_kinematics::Tracker tracker(guard, tool_link, tool, TrackParams{RateCaps{...}});
 void reset(const VectorXd& q_read);
@@ -632,6 +661,9 @@ g++ -std=c++17 -O2 -DNDEBUG -I include -I tests -isystem /usr/include/eigen3 tes
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_rate_limiter.cpp \
   -o test_rate_limiter
 ./test_rate_limiter
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_hold_count.cpp \
+  -o test_hold_count
+./test_hold_count
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_joint_stream.cpp \
   -o test_joint_stream
 ./test_joint_stream
