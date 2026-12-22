@@ -89,6 +89,37 @@ def test_one_command_that_the_desk_holds_counts_once_and_a_free_one_counts_0(yam
     assert (count.sides, count.self_pairs) == ({'desk': 1}, 0)
 
 
+def test_an_open_2f85_reaches_a_target_at_the_desk_that_holds_it_at_every_opening(fr3, low):
+    solver = sk.ReachSolver(sk.guard(fr3, DESK), _link(fr3, 'link8'))
+    target = solver.tool_pose(low)
+
+    def settled(**opening) -> sk.ReachResult:
+        q = low
+        for _ in range(40):
+            q = solver.solve(target, q, **opening).q
+        return solver.solve(target, q, **opening)
+
+    fingers = [row for row in solver.guard.distances(low, opening=1.0).planes if row.body.endswith('_finger')]
+    # At the target, the fingertips of the open gripper are at the edge of the push band
+    target[2, 3] -= min(row.distance - row.floor for row in fingers) - solver.params.plane_push_band
+    free = settled(opening=1.0)
+    assert free.miss_m < 1e-4 and free.bound_sides == []
+    for longer in ({}, {'opening': sk.Opening()}, {'opening': 0.0}):
+        held = settled(**longer)
+        assert held.miss_m > 0.01 and held.bound_sides == ['desk']
+
+
+def test_a_driver_holds_a_command_at_a_side_that_it_names():
+    count = sk.HoldCount(['desk', 'front'])
+    for _ in range(2):
+        count.start_command()
+        count.hold_at('desk')
+        count.hold_at('desk')
+    assert count.sides == {'desk': 2, 'front': 0}
+    with pytest.raises(ValueError, match="no side 'left'"):
+        count.hold_at('left')
+
+
 def test_the_params_keep_their_values(yam):
     params = sk.ReachParams(window=0.3, max_iterations=8, rotation_weight=0.5)
     solver = sk.ReachSolver(sk.guard(yam), _link(yam, 'link6'), params=params)
@@ -104,6 +135,7 @@ def test_the_params_keep_their_values(yam):
         lambda s, t, q: s.solve(t, np.full(6, np.nan)),
         lambda s, t, q: s.solve(np.full((4, 4), np.nan), q),
         lambda s, t, q: s.solve(2 * t, q),
+        lambda s, t, q: s.solve(t, q, opening=-0.1),
     ],
 )
 def test_a_solve_input_with_no_meaning_is_refused(yam_solver, bad):
