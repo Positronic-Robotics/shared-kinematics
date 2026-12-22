@@ -247,6 +247,26 @@ void hull_offsets_that_do_not_rise_from_0_to_1_or_leave_the_capsule_are_refused(
   refused(with_rows({{0.0, zero}, {1.0, Vector3d(0, 0, 0.02)}}), "an offset that moves a corner out of the capsule");
 }
 
+// Below `below`, each value is that of the hull. From there up, it is at least `below` and at most the hull value.
+void check_values_reads_the_hull_only_below_the_distance_that_the_caller_gives() {
+  const Guard guard(model_with_moving_hull(), fr3::box());
+  Guard::Scratch scratch;
+  std::vector<double> values;
+  std::mt19937 rng(29);
+  int below_it = 0, capsules = 0;
+  for (int trial = 0; trial < 200; ++trial) {
+    const VectorXd q = fr3::random_q(rng);
+    const std::vector<double> hulls = guard.check_values(q, {}, 0.3);
+    guard.check_values(q, scratch, values, {}, 0.3, 0.1);
+    for (std::size_t k = guard.model().self.pairs.size(); k < hulls.size(); ++k) {
+      below_it += values[k] < 0.1;
+      capsules += values[k] != hulls[k];
+      check(values[k] == hulls[k] || (values[k] >= 0.1 && values[k] < hulls[k]), "a value is not its hull or capsule");
+    }
+  }
+  check(below_it > 0 && capsules > 0, "the poses reach one kind of value only");
+}
+
 // After a first call, a Scratch call with hull offsets takes no heap memory, also when the range holds more rows than
 // before, and gives the bits of its value call.
 void a_scratch_call_with_hull_offsets_takes_no_heap_memory() {
@@ -297,6 +317,8 @@ int main() {
       {"an_opening_outside_0_to_1_is_refused", an_opening_outside_0_to_1_is_refused},
       {"hull_offsets_that_do_not_rise_from_0_to_1_or_leave_the_capsule_are_refused",
        hull_offsets_that_do_not_rise_from_0_to_1_or_leave_the_capsule_are_refused},
+      {"check_values_reads_the_hull_only_below_the_distance_that_the_caller_gives",
+       check_values_reads_the_hull_only_below_the_distance_that_the_caller_gives},
       {"a_scratch_call_with_hull_offsets_takes_no_heap_memory", a_scratch_call_with_hull_offsets_takes_no_heap_memory},
   };
   int failed = 0;
