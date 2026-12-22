@@ -477,7 +477,7 @@ guard = sk.guard(model, box)  # box=None: not configured
 # opening: a float in [0, 1] (0 closed), or sk.Opening(start, end) for a gripper move; none: every opening
 result = guard.clip(q_from, q_to, others=[], opening=sk.Opening(measured, commanded))  # -> ClipResult
 scale = guard.speed_scale(q, dq_step, dt, others=[], opening=sk.Opening(measured, commanded))  # -> ScaleResult
-step = guard.slide_step(sent, measured_q, next_q, dt, others=[], opening=measured)  # -> SideStep
+step = guard.slide_step(sent, measured_q, next_q, dt, others=[], opening=sk.Opening(measured, commanded))  # -> SideStep
 rows = guard.distances(q, others=[], opening=measured)  # -> Distances
 deepest = sk.deepest_per_side(rows)  # -> dict[side, PlaneDistance]
 
@@ -515,7 +515,7 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `guard` | `(model: ArmModel, box: Box \| None = None, params: GuardParams \| None = None) -> Guard`: with a box, the guard takes the `touch_speed` and the `side_rule` of the box |
 | `Guard.clip` | `(q_from, q_to, others: list[list[WorldCapsule]] = []) -> ClipResult` |
 | `Guard.speed_scale` | `(q, dq_step, dt: float, others: list[list[WorldCapsule]] = []) -> ScaleResult` |
-| `Guard.slide_step` | `(sent, read, next, dt: float, others: list[list[WorldCapsule]] = []) -> SideStep`: at most 8 joints |
+| `Guard.slide_step` | `(sent, read, next, dt: float, others: list[list[WorldCapsule]] = [], opening: Opening \| float = Opening()) -> SideStep`: at most 8 joints |
 | `Guard.distances` | `(q, others = []) -> Distances` |
 | `Guard.swept_capsules` | `(q_from, q_to) -> list[WorldCapsule]` |
 | `Guard.capsules_at` | `(q) -> list[WorldCapsule]` |
