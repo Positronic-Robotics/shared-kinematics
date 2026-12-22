@@ -49,13 +49,17 @@ struct ReachResult {
   double miss_m = 0.0;    // the distance of the tool at q from the target, m
   double miss_rad = 0.0;  // the angle of the tool at q from the target, rad
   // The sides whose push keeps the tool more than kHoldTolerance from where the solve takes it without that push, and
-  // whether the pushes of the self pairs do so together.
+  // whether the pushes of the self pairs do so together. A solve that runs out of max_iterations while its joints still
+  // move names none of them: only miss_m and miss_rad show its miss.
   std::vector<std::string> bound_sides;
   bool self_bound = false;
 };
 
 // A push that keeps the tool back by no more than this does not hold it, m, with `rotation_weight` m per rad.
 inline constexpr double kHoldTolerance = 0.001;
+
+// A descent whose next step is longer than this is not at rest, rad.
+inline constexpr double kRestStep = 1e-4;
 
 // The pose of a tool in the arm base frame, and its Jacobian there: 6 x joints, linear rows first, m and rad per rad.
 struct ToolState {
@@ -140,7 +144,7 @@ class ReachSolver {
     const Eigen::Isometry3d at = model(result.q).pose;
     result.miss_m = (at.translation() - target.translation()).norm();
     result.miss_rad = Eigen::AngleAxisd(at.linear().transpose() * target.linear()).angle();
-    note_holds(problem, answer.last, result);
+    note_holds(problem, answer, result);
     return result;
   }
 
@@ -281,16 +285,23 @@ class ReachSolver {
     return {H, g};
   }
 
-  // Names in `result` what holds the tool at `at`, the end of a descent: each side whose pushes, left out, let one more
-  // step move the tool more than kHoldTolerance, and the self pairs by the same rule.
-  void note_holds(const Problem& p, const Iterate& at, ReachResult& result) const {
+  // The next step of a descent from `at`, with `without` as in model_at.
+  Eigen::VectorXd next_step(const Problem& p, const Iterate& at,
+                            const std::optional<std::string>* without = nullptr) const {
+    const auto [H, g] = model_at(p, at, without);
+    return minimize_on_box(H, g, p.lower - at.q, p.upper - at.q);
+  }
+
+  // Names in `result` what holds the tool where `answer` rests: each side whose pushes, left out, let one more step
+  // move the tool more than kHoldTolerance, and the self pairs by the same rule.
+  void note_holds(const Problem& p, const Descent& answer, ReachResult& result) const {
+    const Iterate& at = answer.last;
+    if (at.pushes.empty() || (!answer.settled && next_step(p, at).norm() > kRestStep)) return;
     std::vector<std::optional<std::string>> sides;
     for (const Push& push : at.pushes)
       if (std::find(sides.begin(), sides.end(), push.side) == sides.end()) sides.push_back(push.side);
     for (const std::optional<std::string>& side : sides) {
-      const auto [H, g] = model_at(p, at, &side);
-      const Eigen::VectorXd d = minimize_on_box(H, g, p.lower - at.q, p.upper - at.q);
-      if ((at.jacobian * d).norm() <= kHoldTolerance) continue;
+      if ((at.jacobian * next_step(p, at, &side)).norm() <= kHoldTolerance) continue;
       if (side)
         result.bound_sides.push_back(*side);
       else

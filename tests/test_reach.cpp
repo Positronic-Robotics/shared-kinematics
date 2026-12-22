@@ -369,6 +369,15 @@ void a_side_that_keeps_the_tool_short_is_named_and_a_reached_target_names_none()
   check(both == Sides{"desk", "left"}, "the desk and the left side do not both hold a target past both");
 }
 
+void a_solve_that_starts_at_rest_against_a_side_names_it_in_its_first_step() {
+  const ReachSolver full = fr3_solver(fr3::box());
+  const Isometry3d below = from_low(full, {0, 0, -0.15});
+  const VectorXd rest = settled(full, below, fr3::low()).q;
+  ReachParams one_step = franka_params();
+  one_step.max_iterations = 1;
+  check(fr3_solver(fr3::box(), one_step).solve(below, rest).bound_sides == Sides{"desk"}, "the desk is not named");
+}
+
 void a_push_that_moves_the_tool_less_than_the_tolerance_is_no_hold() {
   const ReachSolver solver = fr3_solver(fr3::box());
   const VectorXd low = fr3::low();
@@ -396,6 +405,30 @@ void the_self_pairs_that_keep_the_tool_short_are_named() {
   ReachParams no_push = franka_params();
   no_push.push_weight = 0.0;
   check(!settled(fr3_solver({}, no_push), folded, posture()).self_bound, "a solve with no push names a hold");
+}
+
+// Each target is one that the full solve reaches, so nothing holds it. The arm starts in the push band of the desk.
+void a_solve_that_runs_out_of_steps_on_its_way_to_a_free_target_names_none() {
+  const ReachSolver full = fr3_solver(fr3::box());
+  const VectorXd start = settled(full, from_low(full, {0, 0, -0.15}), fr3::low()).q;
+  std::mt19937 rng(17);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  int stopped_early = 0;
+  for (int i = 0; i < 300; ++i) {
+    Isometry3d target = full.tool_pose(start);
+    target.translation() += Vector3d(0.15 * u(rng), 0.15 * u(rng), 0.012 + 0.02 * (1 + u(rng)));
+    const ReachResult reached = full.solve(target, start);
+    if (reached.miss_m > 1e-4 || !reached.bound_sides.empty() || reached.self_bound) continue;
+    for (int steps = 1; steps <= 4; ++steps) {
+      ReachParams few = franka_params();
+      few.max_iterations = steps;
+      const ReachResult r = fr3_solver(fr3::box(), few).solve(target, start);
+      stopped_early += r.miss_m > 1e-3;
+      check(r.bound_sides.empty() && !r.self_bound,
+            str(steps) + " steps toward free target " + str(i) + " name a hold, " + str(r.miss_m * 1e3) + " mm short");
+    }
+  }
+  check(stopped_early > 50, "only " + str(stopped_early) + " solves run out of steps");
 }
 
 // An arm that measures its own tool 0.3 mm from the tool of the chain.
@@ -527,6 +560,10 @@ int main() {
       {"a_target_out_of_reach_and_far_from_the_box_is_not_held", a_target_out_of_reach_and_far_from_the_box_is_not_held},
       {"a_solve_with_the_tool_of_the_arm_reaches_the_target_by_that_tool",
        a_solve_with_the_tool_of_the_arm_reaches_the_target_by_that_tool},
+      {"a_solve_that_starts_at_rest_against_a_side_names_it_in_its_first_step",
+       a_solve_that_starts_at_rest_against_a_side_names_it_in_its_first_step},
+      {"a_solve_that_runs_out_of_steps_on_its_way_to_a_free_target_names_none",
+       a_solve_that_runs_out_of_steps_on_its_way_to_a_free_target_names_none},
       {"the_self_pairs_that_keep_the_tool_short_are_named", the_self_pairs_that_keep_the_tool_short_are_named},
       {"a_six_joint_arm_reaches_a_nearby_pose_and_keeps_the_window",
        a_six_joint_arm_reaches_a_nearby_pose_and_keeps_the_window},

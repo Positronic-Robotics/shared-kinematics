@@ -12,14 +12,16 @@ namespace shared_kinematics {
 
 // Counts the commands that the box, or the arm itself, keeps short of their target: per side of the box, and for the
 // self pairs together. A command counts once at a side, whichever step holds it there and on however many ticks: the
-// push of a solver, the clip of a guard, or a brake. Only the constructor and `sides` take heap memory.
+// push of a solver, the clip of a guard, or a brake. A command is one call of a driver for a target, also with the same
+// joints or pose as the last one, and it is in force from its start_command() to the next one. Only the constructor and
+// `sides` take heap memory.
 class HoldCount {
  public:
   explicit HoldCount(const std::vector<std::string>& sides = {}) {
     for (const std::string& side : sides) sides_.push_back({side, {}});
   }
 
-  // The next holds are those of a new command.
+  // Puts a new command in force: the next holds are its holds.
   void start_command() {
     for (auto& [side, tally] : sides_) tally.held = false;
     self_.held = false;

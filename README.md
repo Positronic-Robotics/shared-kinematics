@@ -244,9 +244,10 @@ The solve does not clip. `result.q` is in the joint box, and `result.start` is t
 of that clip can leave the window.
 
 `result.miss_m` and `result.miss_rad` are the distance and the angle of the tool at `result.q` from the target.
-`result.bound_sides` and `result.self_bound` name what keeps the tool more than 1 mm short of the target (1 rad
-counts as `rotation_weight` m): each side whose push does it, and the self pairs. A target out of reach, or at a joint
-limit, names none.
+`result.bound_sides` and `result.self_bound` name what keeps the tool more than 1 mm short of the target (1 rad counts
+as `rotation_weight` m): each side whose push does it, and the self pairs. A target out of reach, or at a joint limit,
+names none. A solve that runs out of `max_iterations` while its joints still move names none: `miss_m` and `miss_rad`
+show how far it is from the target, and a solve from `q` goes on from there.
 
 In C++, `solve(target, q_ref, model)` takes the tool pose and its Jacobian from `model`, for an arm that reports its own
 calibrated kinematics. The guard keeps the chain.
@@ -259,6 +260,9 @@ calibrated kinematics. The guard keeps the chain.
 for the self pairs together. A driver calls `start_command()` for each new command and `hold(result)` for each
 `ReachResult` and `ClipResult` of that command. A command counts once at a side, whether the push of the solver or
 the clip of the guard holds it there, and on however many ticks.
+
+A command is one call of a driver for a target, also with the same joints or pose as the last one. It is in force from
+its `start_command()` to the next one, and only a hold of the command in force counts.
 
 ### Tracker
 
