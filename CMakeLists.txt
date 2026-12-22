@@ -57,7 +57,7 @@ if (SHARED_KINEMATICS_TESTS)
   foreach (name test_guard test_hull_offsets bench_guard test_fuzz_cases test_fuzz_scale test_rate_limiter test_rate_limiter_heap
                 make_rate_cases test_joint_stream test_guarded_stream test_reach bench_reach test_tracker bench_tracker
                 test_obstacle_check test_speed_limits test_geometry test_press_cap test_rest test_hold_count test_press_limit
-                test_nearest_step)
+                test_nearest_step test_gripper_report)
     add_executable(${name} tests/${name}.cpp)
     target_include_directories(${name} PRIVATE tests)
     target_link_libraries(${name} PRIVATE shared_kinematics)
@@ -84,4 +84,5 @@ if (SHARED_KINEMATICS_TESTS)
   add_test(NAME test_nearest_step COMMAND test_nearest_step)
   add_test(NAME test_rest COMMAND test_rest)
   add_test(NAME test_hold_count COMMAND test_hold_count)
+  add_test(NAME test_gripper_report COMMAND test_gripper_report)
 endif()

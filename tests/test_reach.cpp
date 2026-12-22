@@ -29,10 +29,12 @@ using shared_kinematics::ArmModel;
 using shared_kinematics::Chain;
 using shared_kinematics::Guard;
 using shared_kinematics::Link;
+using shared_kinematics::Opening;
 using shared_kinematics::Plane;
 using shared_kinematics::ReachParams;
 using shared_kinematics::ReachResult;
 using shared_kinematics::ReachSolver;
+using shared_kinematics::ToolModel;
 
 struct Failure {
   std::string what;
@@ -461,6 +463,33 @@ void a_solve_with_the_tool_of_the_arm_reaches_the_target_by_that_tool() {
   check((by_chain.tool_pose(r.q).translation() - target.translation()).norm() > 2e-4, "the solve uses the chain");
 }
 
+// The open gripper reaches 28 mm nearer to the desk than the closed one. The target leaves the closed one 2 mm above its
+// push band.
+void a_closed_gripper_reaches_a_target_that_the_desk_holds_at_every_opening() {
+  const ArmModel model = fr3::model_with_gripper_hull(true, {{0.0, {0, 0, -0.014}}, {1.0, {0, 0, 0.014}}});
+  const ReachSolver solver(Guard(model, {fr3::box().front()}), fr3::kFlange, Isometry3d::Identity(), franka_params());
+  const VectorXd low = fr3::low();
+  const auto row = solver.guard().distances(low, {}, 0.0).planes.front();
+  const double to_band = row.distance - row.floor - solver.params().plane_push_band;
+  const Isometry3d near = from_low(solver, {0, 0, 0.002 - to_band}), past = from_low(solver, {0, 0, -0.05 - to_band});
+  const ToolModel tool = [&](const VectorXd& q) { return solver.tool_state(q); };
+  const auto at = [&](const Isometry3d& target, const Opening& opening) {
+    VectorXd q = low;
+    for (int i = 0; i < 40; ++i) q = solver.solve(target, q, opening).q;
+    const ReachResult r = solver.solve(target, q, opening);
+    check(solver.solve(target, q, tool, opening).q == r.q, "the tool of the arm changes the solve at an opening");
+    return r;
+  };
+  const ReachResult closed = at(near, 0.0);
+  check(closed.miss_m < 1e-4 && closed.bound_sides.empty(), "the desk holds the closed gripper");
+  for (const Opening& opening : {Opening(), Opening(1.0), Opening(0.0, 1.0), Opening(1.0, 0.0)}) {
+    const ReachResult held = at(near, opening);
+    check(held.miss_m > 0.02 && held.bound_sides == Sides{"desk"}, "the desk does not hold a gripper that opens");
+  }
+  check(at(near, {}).q == settled(solver, near, low).q, "a solve with no opening does not hold every opening");
+  check(at(past, 0.0).bound_sides == Sides{"desk"}, "the desk does not hold the closed gripper at a target past it");
+}
+
 // No null space, so no posture pull.
 ReachSolver six_joint_solver(const std::vector<Plane>& planes) {
   return ReachSolver(Guard(fr3::six_joint_model(), planes), fr3::kFlange);
@@ -525,6 +554,7 @@ void each_input_with_no_meaning_is_refused() {
   Isometry3d skewed = target;
   skewed.matrix()(0, 1) += 0.1;
   expect_invalid([&] { solver.solve(skewed, posture()); }, "a target that is not rigid");
+  expect_invalid([&] { solver.solve(target, posture(), 1.5); }, "an opening past open");
   const Guard guard(ik_model());
   expect_invalid([&] { ReachSolver(guard, 99); }, "a tool link that does not exist");
   Isometry3d bad_tool = Isometry3d::Identity();
@@ -575,6 +605,8 @@ int main() {
       {"a_target_out_of_reach_and_far_from_the_box_is_not_held", a_target_out_of_reach_and_far_from_the_box_is_not_held},
       {"a_solve_with_the_tool_of_the_arm_reaches_the_target_by_that_tool",
        a_solve_with_the_tool_of_the_arm_reaches_the_target_by_that_tool},
+      {"a_closed_gripper_reaches_a_target_that_the_desk_holds_at_every_opening",
+       a_closed_gripper_reaches_a_target_that_the_desk_holds_at_every_opening},
       {"a_solve_that_starts_at_rest_against_a_side_names_it_in_its_first_step",
        a_solve_that_starts_at_rest_against_a_side_names_it_in_its_first_step},
       {"a_solve_that_no_step_lowers_names_only_the_side_that_blocks_it",
