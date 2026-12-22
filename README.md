@@ -41,6 +41,11 @@ A driver holds one `Guard` per arm. The guard knows the arm model, the box of th
   or the openings at the start and at the end of a gripper move. A part meets a side at its lowest corner over these
   openings: at the offset of each end and of each row between them. With no opening, a call takes every opening, from
   0 to 1.
+- A `GripperReport(measured, commanded, at)` gives the `Opening` of a call. The check of a move takes
+  `to_commanded(now)`: each opening from the measured to the commanded one, so a close command counts from its first
+  tick. The deepest pass at the joints read takes `measured(now)`. With no report, or with one that is
+  `FRESH_S` (0.25 s) old, both are every opening. A blocking move that a controller plans whole takes no opening: a
+  gripper command can come on its way.
 - The floor of each check is its limit, or its value at `q_from` less 1e-9 m (for rounding) when that is less. So a
   part that is already past its floor can move back in, and cannot move further out.
 - Between two checked points of the walk, a check falls at most `path_tolerance` (1 mm) below its floor. The sample

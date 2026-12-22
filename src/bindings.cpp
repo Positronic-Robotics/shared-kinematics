@@ -217,6 +217,19 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("end", &sk::Opening::end);
   py::implicitly_convertible<double, sk::Opening>();
 
+  py::class_<sk::GripperReport>(m, "GripperReport",
+                                "What a gripper reported last, and the Opening that a guard call takes from it")
+      .def(py::init<>())
+      .def(py::init<double, double, double>(), py::arg("measured"), py::arg("commanded"), py::arg("at"),
+           "The fingers read the opening measured at the time at, in s, and move to commanded, 0 (closed) to 1 (open)")
+      .def_readonly_static("FRESH_S", &sk::GripperReport::FRESH_S)
+      .def("measured", &sk::GripperReport::measured, py::arg("now"),
+           "Where the fingers are at the time now, in s, for the deepest pass at the joints read. Every opening with no "
+           "report, or with one that is FRESH_S old")
+      .def("to_commanded", &sk::GripperReport::to_commanded, py::arg("now"),
+           "Each opening that the fingers pass from the time now, in s, on their way to the commanded one, for the check "
+           "of a move. Every opening with no report, or with one that is FRESH_S old");
+
   py::class_<sk::ClipResult>(m, "ClipResult")
       .def_readonly("q", &sk::ClipResult::q)
       .def_readonly("fraction", &sk::ClipResult::fraction)

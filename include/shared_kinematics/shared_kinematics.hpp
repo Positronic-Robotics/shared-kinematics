@@ -3,6 +3,7 @@
 #include "chain.hpp"
 #include "checks.hpp"
 #include "geometry.hpp"
+#include "gripper_report.hpp"
 #include "guard.hpp"
 #include "guarded_stream.hpp"
 #include "hold_count.hpp"
