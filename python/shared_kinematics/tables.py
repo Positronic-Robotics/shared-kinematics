@@ -114,6 +114,16 @@ class GripperTable(_Frozen):
     mount: str
     capsules: list[MountedCapsule]
 
+    def without_hulls(self) -> 'GripperTable':
+        """This table with no hull, so a side meets each part at its capsule. A part with `in_self_pairs` false is
+        dropped: another capsule holds its mesh."""
+        capsules = [
+            MountedCapsule(name=c.name, a=c.a, b=c.b, radius=c.radius, role=c.role, in_planes=c.in_planes)
+            for c in self.capsules
+            if c.in_self_pairs
+        ]
+        return GripperTable(gripper=self.gripper, mount=self.mount, capsules=capsules)
+
 
 class Attachment(_Frozen):
     """A rigid part fixed to a link that the arm model does not hold, for example a wrist camera."""
