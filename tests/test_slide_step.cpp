@@ -229,6 +229,32 @@ void a_random_step_keeps_the_floors_of_clip_and_the_speeds_of_the_box() {
   check(fastest < 1e-10, "a step goes " + str(fastest) + " m past the speed of the box");
 }
 
+// A step far larger than one of a control loop can use up the passes of the slide. It still keeps the speeds of the box,
+// the range of each joint, and each floor to path_tolerance.
+void a_step_too_large_to_settle_keeps_the_speeds_and_the_range() {
+  std::mt19937 rng(17);
+  const shared_kinematics::ArmModel model = hull_model();
+  int slid = 0;
+  double deepest = 0.0, fastest = 0.0, outside = 0.0;
+  for (int trial = 0; trial < 3000; ++trial) {
+    const Scene s = random_scene(rng, model, false, 400.0);
+    const Guard guard(model, s.sides);
+    const SideStep out = guard.slide_step(s.sent, s.read, s.next, s.dt, {}, s.opening);
+    slid += out.slid;
+    deepest = std::max(deepest, most_below(guard, s.sent, out.q, {}, s.opening));
+    for (const VectorXd& q : {s.sent, s.read})
+      fastest = std::max(fastest, most_past_the_speed(guard, q, out.q - s.sent, s.dt, s.opening.start));
+    for (int j = 0; j < 7; ++j)
+      outside = std::max({outside, fr3::kLower[j] - out.q(j), out.q(j) - fr3::kUpper[j]});
+  }
+  std::cout << "  " << slid << " of 3000 large steps slide; deepest " << deepest * 1e6 << " um below a floor, "
+            << fastest * 1e6 << " um past a speed, " << outside * 1e6 << " urad out of the range\n";
+  check(slid > 500, "the large steps seldom slide");
+  check(deepest < GuardParams().path_tolerance, "a step goes " + str(deepest) + " m below a clip floor");
+  check(fastest < 1e-10, "a step goes " + str(fastest) + " m past the speed of the box");
+  check(outside < 1e-10, "a step goes " + str(outside) + " rad out of the range of a joint");
+}
+
 // A desk that the pads are `over` meters above at low(), and no other part touches first. The clip of the
 // whole-step rule and speed_scale stop a push into it.
 Guard on_the_desk(double over = 0.0, std::vector<Plane> more = {}, GuardParams params = toward_part()) {
@@ -557,6 +583,8 @@ int main() {
   const std::vector<std::pair<const char*, std::function<void()>>> tests = {
       {"a_random_step_keeps_the_floors_of_clip_and_the_speeds_of_the_box",
        a_random_step_keeps_the_floors_of_clip_and_the_speeds_of_the_box},
+      {"a_step_too_large_to_settle_keeps_the_speeds_and_the_range",
+       a_step_too_large_to_settle_keeps_the_speeds_and_the_range},
       {"a_step_that_no_side_cuts_comes_back_bit_for_bit", a_step_that_no_side_cuts_comes_back_bit_for_bit},
       {"an_arm_that_hangs_onto_the_desk_goes_on_along_it", an_arm_that_hangs_onto_the_desk_goes_on_along_it},
       {"a_push_straight_into_the_desk_gives_no_motion", a_push_straight_into_the_desk_gives_no_motion},

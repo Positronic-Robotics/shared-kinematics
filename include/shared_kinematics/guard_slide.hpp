@@ -340,18 +340,20 @@ inline void Guard::slide_step(const JointsRef& sent, const JointsRef& read, cons
   const bool free = whole.s == 1.0 && scratch.near_.empty();
   if (!free) nearest.start(hand_metric(at_sent, scratch.hand_), wish);
   const auto growth = [&] { return std::min(1.0, farthest / nearest.step().cwiseAbs().maxCoeff()); };
-  bool solved = true;
+  // True once a pass finds the line of a step that keeps the speeds and the range clear of each side.
+  bool solved = free;
   LineFind line;
-  for (int pass = 0; pass < slide::kPasses && solved && !free; ++pass) {
+  for (int pass = 0; pass < slide::kPasses && !solved; ++pass) {
     if (out.slid || whole.s < 1.0) {
-      solved = hold_the_speeds(scratch, sent, lags, dt) == NearestStep::Hold::kKept;
       out.slid = true;
+      if (hold_the_speeds(scratch, sent, lags, dt) == NearestStep::Hold::kNoStep) break;
     }
-    if (!solved) break;
-    solved = hold_the_line(scratch, sent, growth(), line) == NearestStep::Hold::kKept;
-    if (!line.below_side) break;
+    const NearestStep::Hold held = hold_the_line(scratch, sent, growth(), line);
+    solved = !line.below_side;
+    if (solved) break;
     out.slid = true;
     if (!whole.slowest) whole.slowest = Slowest{Slowest::Kind::kSide, *line.below_side};
+    if (held == NearestStep::Hold::kNoStep) break;
   }
 
   // With no such step, the wish slows as a whole: speed_scale keeps each speed, and the cut on the line each floor.
