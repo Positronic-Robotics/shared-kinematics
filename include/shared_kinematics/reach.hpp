@@ -48,7 +48,7 @@ struct ReachResult {
   Eigen::VectorXd start;  // the point of the joint box nearest q_ref: the start of the move to q
   double miss_m = 0.0;    // the distance of the tool at q from the target, m
   double miss_rad = 0.0;  // the angle of the tool at q from the target, rad
-  // The sides whose push keeps the tool more than kHoldTolerance from where the solve takes it without that push, and
+  // The sides whose push, left out, lets the solve go on from q and take the tool more than kHoldTolerance away, and
   // whether the pushes of the self pairs do so together. A solve that runs out of max_iterations while its joints still
   // move names none of them: only miss_m and miss_rad show its miss.
   std::vector<std::string> bound_sides;
@@ -58,7 +58,7 @@ struct ReachResult {
 // A push that keeps the tool back by no more than this does not hold it, m, with `rotation_weight` m per rad.
 inline constexpr double kHoldTolerance = 0.001;
 
-// A descent whose next step is longer than this is not at rest, rad.
+// A descent that runs out of steps with a next step longer than this is not at rest, rad.
 inline constexpr double kRestStep = 1e-4;
 
 // The pose of a tool in the arm base frame, and its Jacobian there: 6 x joints, linear rows first, m and rad per rad.
@@ -158,6 +158,8 @@ class ReachSolver {
     double mu_sq = 0.0;
     Eigen::MatrixXd null_directions;  // one column per pulled direction
     Eigen::VectorXd posture_target;
+    // The solve leaves out the pushes of this side, or those of the self pairs for no side. Null: it leaves out none.
+    const std::optional<std::string>* left_out = nullptr;
   };
 
   // How far a check is inside its push band (negative), its gradient in the joints, and its side; none for a self pair.
@@ -208,7 +210,7 @@ class ReachSolver {
   }
 
   Problem setup(const Eigen::Isometry3d& target, const Eigen::VectorXd& q_ref, const ToolModel& model) const {
-    Problem p{model, target.translation(), target.linear(), q_ref, {}, {}, {}, 0.0, {}, {}};
+    Problem p{model, target.translation(), target.linear(), q_ref, {}, {}, {}, 0.0, {}, {}, nullptr};
     set_joint_box(p);
     const int n = static_cast<int>(q_ref.size());
     const Eigen::MatrixXd J0 = weighted(model, q_ref).jacobian;
@@ -227,7 +229,7 @@ class ReachSolver {
     return p;
   }
 
-  std::vector<Push> pushes_at(const Eigen::VectorXd& q) const {
+  std::vector<Push> pushes_at(const Problem& p, const Eigen::VectorXd& q) const {
     std::vector<Push> pushes;
     if (params_.push_weight == 0) return pushes;
     const Distances rows = guard_.distances(q);
@@ -239,11 +241,15 @@ class ReachSolver {
     for (const PlaneDistance& plane : rows.planes)
       if (plane.distance < plane.floor + params_.plane_push_band)
         pushes.push_back({plane.distance - plane.floor - params_.plane_push_band, plane.gradient, plane.side});
+    if (p.left_out)
+      pushes.erase(std::remove_if(pushes.begin(), pushes.end(),
+                                  [&](const Push& push) { return push.side == *p.left_out; }),
+                   pushes.end());
     return pushes;
   }
 
   Iterate iterate_at(const Problem& p, const Eigen::VectorXd& q) const {
-    Iterate x{q, {}, {}, pushes_at(q), Eigen::VectorXd::Zero(p.null_directions.cols()), 0.0};
+    Iterate x{q, {}, {}, pushes_at(p, q), Eigen::VectorXd::Zero(p.null_directions.cols()), 0.0};
     ToolState tool = weighted(p.model, q);
     x.jacobian = std::move(tool.jacobian);
     const Eigen::Matrix3d R = tool.pose.linear();
@@ -261,10 +267,8 @@ class ReachSolver {
     return x;
   }
 
-  // The Gauss-Newton step of the cost at `at`: its Hessian model H and gradient g. With `without`, the cost leaves out
-  // the pushes of that side, or those of the self pairs for no side.
-  std::pair<Eigen::MatrixXd, Eigen::VectorXd> model_at(const Problem& p, const Iterate& at,
-                                                       const std::optional<std::string>* without = nullptr) const {
+  // The Gauss-Newton step of the cost at `at`: its Hessian model H and gradient g.
+  std::pair<Eigen::MatrixXd, Eigen::VectorXd> model_at(const Problem& p, const Iterate& at) const {
     const Eigen::MatrixXd& J = at.jacobian;
     const int n = static_cast<int>(at.q.size());
     const double w_sq = params_.posture_weight * params_.posture_weight;
@@ -278,30 +282,36 @@ class ReachSolver {
       g += w_sq * at.posture_residual(c) * p.null_directions.col(c);
     }
     for (const Push& push : at.pushes) {
-      if (without && push.side == *without) continue;
       H += push_sq * push.gradient * push.gradient.transpose();
       g += push_sq * push.inside * push.gradient;
     }
     return {H, g};
   }
 
-  // The next step of a descent from `at`, with `without` as in model_at.
-  Eigen::VectorXd next_step(const Problem& p, const Iterate& at,
-                            const std::optional<std::string>* without = nullptr) const {
-    const auto [H, g] = model_at(p, at, without);
+  Eigen::VectorXd next_step(const Problem& p, const Iterate& at) const {
+    const auto [H, g] = model_at(p, at);
     return minimize_on_box(H, g, p.lower - at.q, p.upper - at.q);
   }
 
-  // Names in `result` what holds the tool where `answer` rests: each side whose pushes, left out, let one more step
-  // move the tool more than kHoldTolerance, and the self pairs by the same rule.
+  // Names in `result` what holds the tool where `answer` rests: each side whose pushes, left out, let the solve go on
+  // from there and take the tool more than kHoldTolerance away, and the self pairs by the same rule. A settled descent
+  // is at rest, also where no step lowers the cost. One that runs out of steps is at rest when its next step is at most
+  // kRestStep.
   void note_holds(const Problem& p, const Descent& answer, ReachResult& result) const {
     const Iterate& at = answer.last;
     if (at.pushes.empty() || (!answer.settled && next_step(p, at).norm() > kRestStep)) return;
     std::vector<std::optional<std::string>> sides;
     for (const Push& push : at.pushes)
       if (std::find(sides.begin(), sides.end(), push.side) == sides.end()) sides.push_back(push.side);
+    Problem onward = p;
+    onward.start = at.q;
+    const Eigen::Isometry3d held = p.model(descend(onward, true).q).pose;
     for (const std::optional<std::string>& side : sides) {
-      if ((at.jacobian * next_step(p, at, &side)).norm() <= kHoldTolerance) continue;
+      onward.left_out = &side;
+      const Eigen::Isometry3d free = p.model(descend(onward, true).q).pose;
+      const double turn = Eigen::AngleAxisd(held.linear().transpose() * free.linear()).angle();
+      if (std::hypot((free.translation() - held.translation()).norm(), params_.rotation_weight * turn) <= kHoldTolerance)
+        continue;
       if (side)
         result.bound_sides.push_back(*side);
       else

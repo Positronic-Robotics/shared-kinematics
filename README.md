@@ -245,9 +245,10 @@ of that clip can leave the window.
 
 `result.miss_m` and `result.miss_rad` are the distance and the angle of the tool at `result.q` from the target.
 `result.bound_sides` and `result.self_bound` name what keeps the tool more than 1 mm short of the target (1 rad counts
-as `rotation_weight` m): each side whose push does it, and the self pairs. A target out of reach, or at a joint limit,
-names none. A solve that runs out of `max_iterations` while its joints still move names none: `miss_m` and `miss_rad`
-show how far it is from the target, and a solve from `q` goes on from there.
+as `rotation_weight` m): each side whose push, left out, lets the solve go on from `q`, and the self pairs by the same
+rule. A target out of reach, or at a joint limit, names none. A solve that runs out of `max_iterations` while its
+joints still move names none: `miss_m` and `miss_rad` show how far it is from the target, and a solve from `q` goes on
+from there.
 
 In C++, `solve(target, q_ref, model)` takes the tool pose and its Jacobian from `model`, for an arm that reports its own
 calibrated kinematics. The guard keeps the chain.

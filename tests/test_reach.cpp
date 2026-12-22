@@ -378,6 +378,21 @@ void a_solve_that_starts_at_rest_against_a_side_names_it_in_its_first_step() {
   check(fr3_solver(fr3::box(), one_step).solve(below, rest).bound_sides == Sides{"desk"}, "the desk is not named");
 }
 
+// A bar turns about its middle, on the line of the floor of "y" and in that of "z". A turn either way takes one end past
+// "y", so no step lowers the cost and the solve ends with a step left. No turn moves the bar toward or away from "z".
+void a_solve_that_no_step_lowers_names_only_the_side_that_blocks_it() {
+  ArmModel bar;
+  bar.chain = Chain({{"base", -1, Isometry3d::Identity(), -1, Vector3d::UnitZ()},
+                     {"arm", 0, Isometry3d::Identity(), 0, Vector3d::UnitZ()}});
+  bar.bodies = {{{"bar", 1, -Vector3d::UnitX(), Vector3d::UnitX(), 0.0}}};
+  const auto surface = shared_kinematics::SideKind::kSurface;
+  const Guard guard(bar, {{"y", surface, Vector3d::UnitY()}, {"z", surface, Vector3d::UnitZ()}});
+  const ReachSolver solver(guard, 1, Isometry3d(Eigen::Translation3d(1, 0, 0)));
+  const ReachResult r = solver.solve(solver.tool_pose(VectorXd::Constant(1, 0.1)), VectorXd::Zero(1));
+  check(r.miss_m > 0.05, "the bar turns to the target");
+  check(r.bound_sides == Sides{"y"}, "not only the side that blocks the turn is named");
+}
+
 void a_push_that_moves_the_tool_less_than_the_tolerance_is_no_hold() {
   const ReachSolver solver = fr3_solver(fr3::box());
   const VectorXd low = fr3::low();
@@ -562,6 +577,8 @@ int main() {
        a_solve_with_the_tool_of_the_arm_reaches_the_target_by_that_tool},
       {"a_solve_that_starts_at_rest_against_a_side_names_it_in_its_first_step",
        a_solve_that_starts_at_rest_against_a_side_names_it_in_its_first_step},
+      {"a_solve_that_no_step_lowers_names_only_the_side_that_blocks_it",
+       a_solve_that_no_step_lowers_names_only_the_side_that_blocks_it},
       {"a_solve_that_runs_out_of_steps_on_its_way_to_a_free_target_names_none",
        a_solve_that_runs_out_of_steps_on_its_way_to_a_free_target_names_none},
       {"the_self_pairs_that_keep_the_tool_short_are_named", the_self_pairs_that_keep_the_tool_short_are_named},
