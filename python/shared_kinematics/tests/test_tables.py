@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 import shared_kinematics as sk
 from conftest import REPO
+from shared_kinematics.tables import MountedCapsule
 from shared_kinematics.urdf import origin_matrix
 
 trimesh = pytest.importorskip('trimesh')
@@ -482,6 +483,75 @@ def test_the_wxai_self_pairs_stop_a_wrist_turn_of_the_gripper_into_the_forearm()
     result = sk.guard(wxai_model()).clip(WXAI_HOME, folded)
     assert result.self_bound
     assert 0.0 < result.fraction < 1.0
+
+
+# The capsules of each table with no hull, as release 0.1.12 has them: name, a, b, radius, role
+CAPSULES_ALONE = {
+    'robotiq_2f85': [
+        ('body', (0.0, -0.0026, 0.0147), (-0.0091, -0.0027, 0.0674), 0.043, 'rigid'),
+        ('left_linkage', (0.0001, -0.0392, 0.0838), (0.0, -0.0355, 0.1125), 0.0404, 'pad'),
+        ('left_finger', (0.0001, -0.0155, 0.1502), (-0.0001, -0.0522, 0.1241), 0.0294, 'pad'),
+        ('right_linkage', (-0.0001, 0.0392, 0.0838), (0.0, 0.0355, 0.1125), 0.0404, 'pad'),
+        ('right_finger', (-0.0001, 0.0155, 0.1502), (0.0001, 0.0522, 0.1241), 0.0294, 'pad'),
+    ],
+    'linear_4310': [
+        ('body', (0.0, -0.0198, -0.0319), (0.0, 0.0203, -0.0313), 0.0504, 'rigid'),
+        ('left_finger', (-0.0029, -0.0325, -0.0931), (-0.014, 0.0138, -0.0916), 0.0554, 'pad'),
+        ('right_finger', (0.0025, 0.0314, -0.093), (0.0183, -0.0124, -0.0921), 0.0559, 'pad'),
+    ],
+    'wxai_v0_follower': [
+        ('body', (0.0448, 0.0662, 0.0), (0.0452, -0.0656, 0.0), 0.0543, 'rigid'),
+        ('d405_mount', (0.0448, -0.0004, 0.0461), (0.0475, 0.0086, 0.0543), 0.0432, 'rigid'),
+        ('d405', (0.0513, 0.0125, 0.0569), (0.0513, -0.0125, 0.0569), 0.0265, 'rigid'),
+        ('left_finger', (0.1174, 0.024, 0.0002), (0.0997, 0.0458, -0.0007), 0.0464, 'pad'),
+        ('right_finger', (0.1174, -0.024, -0.0001), (0.1, -0.0453, 0.0), 0.0464, 'pad'),
+    ],
+}
+
+
+def arm_with(gripper: sk.GripperTable) -> sk.ArmModel:
+    """The arm that carries `gripper`, with the gripper in its self pairs."""
+    urdf, arm = {
+        'robotiq_2f85': ('fr3.urdf', 'fr3'),
+        'linear_4310': ('yam.urdf', 'yam'),
+        'wxai_v0_follower': ('wxai_follower.urdf', 'wxai'),
+    }[gripper.gripper]
+    return sk.load_arm((REPO / 'data' / urdf).read_text(), sk.arm_table(arm), gripper, gripper_self_pairs=True)
+
+
+@pytest.mark.parametrize('name', CAPSULES_ALONE)
+def test_a_table_without_hulls_guards_as_its_capsules_alone(name):
+    table = sk.gripper_table(name)
+    bare = table.without_hulls()
+    assert [(c.name, c.a, c.b, c.radius, c.role) for c in bare.capsules] == CAPSULES_ALONE[name]
+    assert all(c.hull is None and c.hull_offsets is None for c in bare.capsules)
+
+    capsules = [
+        MountedCapsule(name=part, a=a, b=b, radius=radius, role=role)
+        for part, a, b, radius, role in CAPSULES_ALONE[name]
+    ]
+    alone = sk.GripperTable(gripper=name, mount=table.mount, capsules=capsules)
+    sides = [
+        sk.Side(name='desk', kind='surface', n=(0.0, 0.0, 1.0), d=0.0),
+        sk.Side(name='front', kind='virtual', n=(-1.0, 0.0, 0.0), d=0.4),
+    ]
+    given, expected, hulls = (sk.guard(arm_with(t), sk.Box(sides=sides)) for t in (bare, alone, table))
+    rng = np.random.default_rng(5)
+    nearer = 0
+    for _ in range(200):
+        q, q_to = rng.uniform(-1.5, 1.5, (2, given.model.chain.joint_count))
+        opening = rng.uniform()
+        rows, same = given.distances(q, opening=opening), expected.distances(q, opening=opening)
+        assert [(r.body, r.side, r.distance) for r in rows.planes] == [
+            (r.body, r.side, r.distance) for r in same.planes
+        ]
+        assert [r.clearance for r in rows.pairs] == [r.clearance for r in same.pairs]
+        cut, as_cut = given.clip(q, q_to, opening=opening), expected.clip(q, q_to, opening=opening)
+        np.testing.assert_array_equal(cut.q, as_cut.q)
+        assert cut.bound_sides == as_cut.bound_sides
+        at_hulls = min(r.distance for r in hulls.distances(q, opening=opening).planes)
+        nearer += min(r.distance for r in rows.planes) < at_hulls - 1e-3
+    assert nearer > 0  # the capsules meet a side before the hulls do
 
 
 def header_tool():
