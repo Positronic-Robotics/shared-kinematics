@@ -78,6 +78,8 @@ class PressLimit {
                                     const JointsRef& ref, const Force& force, const Opening& opening = {}) {
     if (q.size() != softness_.size() || ref.size() != softness_.size())
       throw std::invalid_argument("q and ref do not have the joint count of the stiffness");
+    require::finite(q, "q");
+    require::finite(ref, "ref");
     opening_ = opening;
     pads_.clear();
     pads_.reserve(rows.size());
@@ -92,8 +94,10 @@ class PressLimit {
       const double compliance = row.gradient.dot(softness_.cwiseProduct(row.gradient));
       if (!(compliance > 0.0)) continue;  // no joint moves the pad toward its side
       const Eigen::Vector3d n = base_normal(guard, row.side);
+      const std::optional<double> measured = force(n);
+      if (measured) require::finite(*measured, "the measured force");
       pads_.push_back({i, link_of(guard, row.body), n, row.distance, row.distance - lead, compliance,
-                       lead / compliance, force(n)});
+                       lead / compliance, measured});
     }
     return pads_;
   }
@@ -106,12 +110,16 @@ class PressLimit {
   // The part of the touch speed at which `pad` may go deeper at its press now: 1 up to half of the stop press, then
   // down to 0 there. It falls to 0 from a tenth, so a pad does not creep to the stop press.
   double speed_share(const PadPress& pad, double cap) const {
+    require::cap(cap, "the press cap");
     const double share = 2.0 * (1.0 - pad.most() / (params_.stop_share * cap));
     return share < 0.1 ? 0.0 : std::min(1.0, share);
   }
 
   // The most speed, m/s, at which `pad` may go down at the reference height `height`, m, now or later on a move.
   double most_speed(const PadPress& pad, double height, double cap, double touch_speed) const {
+    require::finite(height, "the height of a pad");
+    require::cap(cap, "the press cap");
+    require::nonnegative(touch_speed, "the touch speed");
     if (!(height < params_.zone)) return std::numeric_limits<double>::infinity();
     if (!pad.force && height < params_.needs_reading_below) return 0.0;
     return speed_share(pad, cap) * touch_speed;
@@ -120,6 +128,7 @@ class PressLimit {
   // Where the joint target `end` goes when it presses a pad of the last read too hard; none when it can stay. Call it
   // one time in a tick: a press that yielded makes each later target yield until release_share.
   std::optional<PadRise> yield(const Guard& guard, const JointsRef& end, double cap, Guard::Scratch& scratch) {
+    require::cap(cap, "the press cap");
     guard.check_values(end, scratch, values_, {}, opening_);
     std::optional<PadRise> out;
     bool released = true;
@@ -143,6 +152,9 @@ class PressLimit {
     constexpr double kDamping = 1e-5;
     const Chain& chain = guard.model().chain;
     const PadPress& pad = pads_.at(to.pad);
+    chain.check_joints(from);
+    require::finite(to.level, "the level of a rise");
+    require::finite(to.rise, "the rise");
     raised_ = from;
     double rise = to.rise;
     for (int i = 0; i < kSteps && std::abs(rise) > 0.1 * kLevel; ++i) {

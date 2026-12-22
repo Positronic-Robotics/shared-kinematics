@@ -267,6 +267,25 @@ void bad_input_is_refused() {
                           [](const Eigen::Vector3d&) { return std::optional<double>(); });
         }),
         "joints of another arm pass");
+
+  const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
+  Rest rest;
+  const PadPress pad = rest.read(0.0);
+  for (const double cap : {0.0, -1.0, nan}) {
+    const std::string name = " with a press cap of " + std::to_string(cap);
+    check(refused([&] { rest.limit.speed_share(pad, cap); }), "a speed share passes" + name);
+    check(refused([&] { rest.limit.most_speed(pad, 0.0, cap, TOUCH); }), "a speed passes" + name);
+    check(refused([&] { rest.limit.yield(rest.guard, rest.q, cap, rest.scratch); }), "a target passes" + name);
+  }
+  near(rest.limit.most_speed(pad, 0.0, inf, TOUCH), TOUCH, 0.0, "the speed with no press cap");
+  check(refused([&] { rest.limit.most_speed(pad, nan, CAP, TOUCH); }), "a height that is NaN passes");
+  for (const double touch : {-1.0, nan})
+    check(refused([&] { rest.limit.most_speed(pad, 0.0, CAP, touch); }), "a bad touch speed passes");
+  check(refused([&] { rest.read(nan); }), "a joint reference that is NaN passes");
+  check(refused([&] { rest.read(0.0, nan); }), "a measured force that is NaN passes");
+  rest.read(0.0);
+  for (const PadRise& to : {PadRise{0, nan, 0.01}, PadRise{0, 0.0, nan}})
+    check(refused([&] { rest.limit.raised(rest.guard, rest.q, to, rest.scratch); }), "a rise that is NaN passes");
 }
 
 }  // namespace
