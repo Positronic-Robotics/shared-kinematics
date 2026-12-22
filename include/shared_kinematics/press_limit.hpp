@@ -56,7 +56,7 @@ struct PadRise {
 //
 // In each tick, `read` gives the pads, `most_speed` how fast each may go down, and `yield` a new place for a target
 // that presses too hard. The driver slows its own motion. After the first read of a guard, no call takes heap
-// memory.
+// memory in a scratch that the guard sized.
 class PressLimit {
  public:
   explicit PressLimit(const JointsRef& stiffness, const PressParams& params = {}) : params_(params) {
@@ -71,14 +71,17 @@ class PressLimit {
 
   // The pads of `rows` that may pass their side. `rows` holds the plane distances of `guard` at the joints `q` of the
   // arm. `force(n)` gives the measured force of the arm along -n, N, or none. The normal n is in the base frame of the
-  // arm, not in the rig frame of the sides, so a wrench in the base frame needs no turn.
+  // arm, not in the rig frame of the sides, so a wrench in the base frame needs no turn. `opening` is the gripper
+  // opening of `rows`; yield and raised hold a target at the same one.
   template <typename Force>
   const std::vector<PadPress>& read(const Guard& guard, const std::vector<PlaneDistance>& rows, const JointsRef& q,
-                                    const JointsRef& ref, const Force& force) {
+                                    const JointsRef& ref, const Force& force, const Opening& opening = {}) {
     if (q.size() != softness_.size() || ref.size() != softness_.size())
       throw std::invalid_argument("q and ref do not have the joint count of the stiffness");
+    opening_ = opening;
     pads_.clear();
     pads_.reserve(rows.size());
+    values_.reserve(guard.model().self.pairs.size() + rows.size());
     raised_ = ref;
     guard.model().chain.frames(raised_, frames_);
     jacobian_.resize(6, ref.size());
@@ -117,7 +120,7 @@ class PressLimit {
   // Where the joint target `end` goes when it presses a pad of the last read too hard; none when it can stay. Call it
   // one time in a tick: a press that yielded makes each later target yield until release_share.
   std::optional<PadRise> yield(const Guard& guard, const JointsRef& end, double cap, Guard::Scratch& scratch) {
-    guard.check_values(end, scratch, values_);
+    guard.check_values(end, scratch, values_, {}, opening_);
     std::optional<PadRise> out;
     bool released = true;
     for (std::size_t i = 0; i < pads_.size(); ++i) {
@@ -152,7 +155,7 @@ class PressLimit {
       const Eigen::Matrix<double, 6, 1> pull = gram.ldlt().solve(up);
       raised_ += jacobian_.transpose().lazyProduct(pull);
       raised_ = raised_.cwiseMax(chain.lower_limits()).cwiseMin(chain.upper_limits());
-      guard.check_values(raised_, scratch, values_);
+      guard.check_values(raised_, scratch, values_, {}, opening_);
       rise = to.level - height_in(guard, pad);
     }
     return raised_;
@@ -194,6 +197,7 @@ class PressLimit {
   Eigen::VectorXd softness_;
   bool yielding_ = false;
   std::vector<PadPress> pads_;
+  Opening opening_;
   std::vector<double> values_;
   Frames frames_;
   Eigen::Matrix<double, 6, Eigen::Dynamic> jacobian_;

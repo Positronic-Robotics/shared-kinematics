@@ -17,6 +17,7 @@ namespace {
 using shared_kinematics::ArmModel;
 using shared_kinematics::Distances;
 using shared_kinematics::Guard;
+using shared_kinematics::Opening;
 using shared_kinematics::PadPress;
 using shared_kinematics::PadRise;
 using shared_kinematics::PressLimit;
@@ -46,20 +47,36 @@ Eigen::VectorXd fr3_stiffness() {
   return k;
 }
 
-// An arm that rests with its pad `height` m over the desk side, and the joint reference that it holds.
+// The FR3 with a finger for its pad point: closed, it is a 10 mm cube there, and open 50 mm along the flange x axis.
+ArmModel model_with_finger() {
+  ArmModel model = fr3::model();
+  shared_kinematics::Body& pads = model.bodies.back();
+  pads.capsule.b = fr3::kPadPoint + Eigen::Vector3d(0.05, 0, 0);
+  pads.capsule.radius = 0.01;
+  pads.hull.resize(8, 3);
+  for (int k = 0; k < 8; ++k)
+    pads.hull.row(k) = fr3::kPadPoint + 0.005 * Eigen::Vector3d(k & 1 ? 1 : -1, k & 2 ? 1 : -1, k & 4 ? 1 : -1);
+  pads.hull_offsets = {{0.0, {0, 0, 0}}, {1.0, {0.05, 0, 0}}};
+  return model;
+}
+
+// An arm that rests with its pad `height` m over the desk side, and the joint reference that it holds. The gripper is
+// at `opening`.
 struct Rest {
   Guard guard;
   Eigen::VectorXd q;
   Eigen::VectorXd stiffness;
   PressLimit limit;
   Guard::Scratch scratch;
+  Opening opening;
   Distances at;
 
-  Rest(ArmModel model, const Eigen::VectorXd& joints, const Eigen::VectorXd& k, double height)
+  Rest(ArmModel model, const Eigen::VectorXd& joints, const Eigen::VectorXd& k, double height,
+       const Opening& opening_ = {})
       : guard(model, {fr3::side("desk", SideKind::kSurface, {0, 0, 1},
                                 {0, 0, pad_point(model, joints).z() - height}, PAD_ALLOWANCE)}),
-        q(joints), stiffness(k), limit(k) {
-    guard.distances(q, scratch, at);
+        q(joints), stiffness(k), limit(k), opening(opening_) {
+    guard.distances(q, scratch, at, {}, opening);
   }
   explicit Rest(double height = 0.0) : Rest(fr3::model(), fr3::low(), fr3_stiffness(), height) {}
 
@@ -78,9 +95,13 @@ struct Rest {
     return limit.raised(guard, q, PadRise{0, at.planes.back().distance - down, -down}, scratch);
   }
   const PadPress& read(double newtons, std::optional<double> force = 0.0) {
-    const auto& pads = limit.read(guard, at.planes, q, pressing(newtons), [&](const Eigen::Vector3d&) { return force; });
+    const auto& pads = limit.read(
+        guard, at.planes, q, pressing(newtons), [&](const Eigen::Vector3d&) { return force; }, opening);
     check(pads.size() == 1, "the box does not have one pad that may pass a side");
     return pads.front();
+  }
+  double distance_at(const Eigen::VectorXd& joints) const {
+    return guard.distances(joints, {}, opening).planes.back().distance;
   }
   std::optional<PadRise> yield(const Eigen::VectorXd& end) { return limit.yield(guard, end, CAP, scratch); }
 };
@@ -186,7 +207,22 @@ void a_raised_target_keeps_its_place_along_the_side_and_the_turn_of_the_hand() {
   near((hand(up).linear() - hand(deep).linear()).norm(), 0.0, 1e-3, "the turn of the hand");
 }
 
-void after_the_first_tick_it_takes_no_heap_memory() {
+void a_target_of_a_tilted_closed_finger_meets_the_side_at_the_closed_finger() {
+  Eigen::VectorXd tilted = fr3::low();
+  tilted(5) -= 0.4;
+  Rest rest(model_with_finger(), tilted, fr3_stiffness(), 0.0, 0.0);
+  const Eigen::VectorXd deep = rest.lower(0.02);
+  near(rest.distance_at(deep), rest.at.planes.back().distance - 0.02, 1e-5, "the height of a lowered finger");
+  rest.read(8.6);
+  const auto rise = rest.yield(deep);
+  check(rise.has_value(), "a deep target does not yield");
+  near(rise->rise, 0.02 - 8.0 * rest.compliance(), 2e-5, "the rise");
+  near(rest.distance_at(rest.limit.raised(rest.guard, deep, *rise, rest.scratch)), rise->level, 1e-5,
+       "the height of the raised finger");
+  check(!rest.yield(rest.q), "a target at the height of the arm yields");
+}
+
+void after_the_first_read_it_takes_no_heap_memory() {
   Rest rest;
   const Eigen::VectorXd deep = rest.lower(0.02), ref = rest.pressing(8.6);
   int rises = 0;
@@ -197,7 +233,10 @@ void after_the_first_tick_it_takes_no_heap_memory() {
       ++rises;
     }
   };
-  tick(rest.q, rest.q);
+  // A limit of its own: the target above comes from a call of raised().
+  rest.limit = PressLimit(rest.stiffness);
+  rest.limit.read(rest.guard, rest.at.planes, rest.q, rest.q,
+                  [](const Eigen::Vector3d&) { return std::optional(0.0); });
   const long before = heap_allocations;
   tick(ref, deep);
   const long made = heap_allocations - before;
@@ -248,7 +287,9 @@ int main() {
        a_measured_force_near_the_cap_lets_the_reference_go_no_deeper},
       {"a_raised_target_keeps_its_place_along_the_side_and_the_turn_of_the_hand",
        a_raised_target_keeps_its_place_along_the_side_and_the_turn_of_the_hand},
-      {"after_the_first_tick_it_takes_no_heap_memory", after_the_first_tick_it_takes_no_heap_memory},
+      {"a_target_of_a_tilted_closed_finger_meets_the_side_at_the_closed_finger",
+       a_target_of_a_tilted_closed_finger_meets_the_side_at_the_closed_finger},
+      {"after_the_first_read_it_takes_no_heap_memory", after_the_first_read_it_takes_no_heap_memory},
       {"bad_input_is_refused", bad_input_is_refused},
   };
   int failed = 0;
