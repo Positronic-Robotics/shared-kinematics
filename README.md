@@ -346,11 +346,13 @@ A soft arm lags behind its reference, and the spring presses the arm on a side w
 `cap_press(gradients, stiffness, q, ref, next, cap)` keeps this press at or below `cap` (N) while the arm slides along
 the side. It takes the joint reference before (`ref`) and after (`next`) one step, the joint stiffness `K` (Nm/rad) of
 the spring, and one row of `gradients` per contact: the gradient `g` in the joints of the distance of that contact from
-its side. The caller chooses the contacts, for example the pads that are past a side.
+its side. The caller chooses the contacts, for example the pads that are past a side. A row of zeros is no contact, so a
+control loop can keep one row for each pad at each side: in C++, `cap_press_into` then takes no heap memory.
 
 - The press on a contact is `g · (q - ref) / (gᵀ K⁺ g)`. A contact that the spring cannot press does not cut the step.
-- The step loses only the part that presses a contact past the cap. A contact already past the cap goes no deeper, and
-  is not lifted. No contact goes deeper than `next` takes it. A step that no contact cuts comes back bit for bit.
+- The step loses only the part that presses a contact past the cap. A contact already past the cap goes no deeper.
+  Its own press does not lift it, but the part that goes for another contact can. No contact goes deeper than `next`
+  takes it. A step that no contact cuts comes back bit for bit.
 - That part is along `K⁺ g`. With no friction, an arm on a rigid side then rests at the same place on the side as with
   no cap. A part along `g` would move the arm along the side.
 - With more than one contact, `q` is the step nearest to the whole step, by the energy of the spring, that keeps each
@@ -548,7 +550,8 @@ RateLimits within_share(RateLimits base, const JointSpeedLimits& limits, double 
 template <class Curve>
 EnvelopeCheck envelope_within_curve(const RateLimits& limits, const Curve& curve, double share, int points);
 
-// PressStep: q, on_line, press, contact. The form with PressScratch takes no heap memory after a first call.
+// PressStep: q, on_line, press, contact. The form with PressScratch takes no heap memory when the
+// counts of rows and joints are those of its last call.
 PressStep cap_press(const MatrixXd& gradients, const MatrixXd& stiffness, const VectorXd& q, const VectorXd& ref,
                     const VectorXd& next, double cap);
 void cap_press_into(const Ref<const MatrixXd>& gradients, const Ref<const MatrixXd>& stiffness, const JointsRef& q,

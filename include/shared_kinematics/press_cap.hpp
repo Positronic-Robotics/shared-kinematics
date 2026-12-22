@@ -35,18 +35,27 @@ class PressScratch {
                              PressStep& out);
 
   template <int Columns>
-  using Small = Eigen::Matrix<double, Eigen::Dynamic, Columns, 0, kMostPressJoints, Columns == 1 ? 1 : kMostPressJoints>;
+  using Small =
+      Eigen::Matrix<double, Eigen::Dynamic, Columns, 0, kMostPressJoints, Columns == 1 ? 1 : kMostPressJoints>;
   // The depth past `deepest` that counts as rounding, m.
   static constexpr double kSlack = 1e-12;
   // A stiffness under this part of the stiffest counts as none.
   static constexpr double kLeastStiffness = 1e-6;
 
-  // Sets `lift` to K^+ g of each contact, and `compliance` to g^T K^+ g.
-  void give_way(const Eigen::Ref<const Eigen::MatrixXd>& gradients, const Eigen::Ref<const Eigen::MatrixXd>& stiffness) {
+  void size(Eigen::Index contacts, Eigen::Index joints) {
+    lift_.setZero(joints, contacts);
+    compliance_.setZero(contacts);
+    deepest_.setZero(contacts);
+    holds_.resize(contacts);
+    step_.resize(joints);
+    x_.resize(joints);
+  }
+
+  // Sets lift_ to K^+ g of each contact, and compliance_ to g^T K^+ g.
+  void give_way(const Eigen::Ref<const Eigen::MatrixXd>& gradients,
+                const Eigen::Ref<const Eigen::MatrixXd>& stiffness) {
     spring_.compute(stiffness);
     const Small<1>& stiff = spring_.eigenvalues();
-    lift_.setZero(gradients.cols(), gradients.rows());
-    compliance_.setZero(gradients.rows());
     for (Eigen::Index k = 0; k < stiff.size(); ++k) {
       if (!(stiff(k) > kLeastStiffness * stiff.maxCoeff())) continue;
       for (Eigen::Index i = 0; i < gradients.rows(); ++i) {
@@ -115,11 +124,13 @@ class PressScratch {
 // keeps the part along the side. A spring of joint `stiffness` K (symmetric, positive semidefinite, Nm/rad) pulls the
 // arm at `q` to its reference. A row of `gradients` is the gradient g = n^T J in the joints of the distance of one
 // contact from its side, along the side normal n. The press on a contact is k (g . (q - ref)), k = 1 / (g^T K^+ g).
+// A row of zeros is no contact, so a control loop can keep one row for each pad at each side.
 //
-// No contact goes deeper past the cap, or deeper than `next` takes it. A contact already past the cap goes no deeper,
-// and is not lifted. The taken part is along K^+ g, so an arm that rests on the side without friction rests at the same
-// place as with no cap. A step that no contact cuts comes back bit for bit. When the contacts do not settle, `q` is
-// `on_line`. After a first call with as many contacts and joints, a call takes no heap memory.
+// No contact goes deeper past the cap, or deeper than `next` takes it. A contact already past the cap goes no deeper.
+// Its own press does not lift it, but the part taken out for another contact can. The taken part is along K^+ g, so an
+// arm that rests on the side without friction rests at the same place as with no cap. A step that no contact cuts comes
+// back bit for bit. When the contacts do not settle, `q` is `on_line`. `out` must not share memory with q, ref or next.
+// A call with the counts of rows and joints of the last call takes no heap memory.
 inline void cap_press_into(const Eigen::Ref<const Eigen::MatrixXd>& gradients,
                            const Eigen::Ref<const Eigen::MatrixXd>& stiffness, const JointsRef& q, const JointsRef& ref,
                            const JointsRef& next, double cap, PressScratch& scratch, PressStep& out) {
@@ -129,6 +140,9 @@ inline void cap_press_into(const Eigen::Ref<const Eigen::MatrixXd>& gradients,
     throw std::invalid_argument("q, next, the gradients and the stiffness do not have the joint count of ref");
   if (joints > kMostPressJoints)
     throw std::invalid_argument("cap_press takes at most " + std::to_string(kMostPressJoints) + " joints");
+  for (const double* in : {q.data(), ref.data(), next.data()})
+    if (joints > 0 && (in == out.q.data() || in == out.on_line.data() || in == out.press.data()))
+      throw std::invalid_argument("the PressStep of cap_press_into shares memory with q, ref or next");
   require::cap(cap, "the press cap");
   require::finite(q, "q");
   require::finite(ref, "ref");
@@ -137,14 +151,12 @@ inline void cap_press_into(const Eigen::Ref<const Eigen::MatrixXd>& gradients,
   out.on_line = next;
   out.contact.reset();
   out.press.setZero(contacts);
-  if (contacts == 0) return;
+  scratch.size(contacts, joints);
+  if ((gradients.array() == 0.0).all()) return;
   require::finite(gradients, "gradients");
   require::finite(stiffness, "stiffness");
   scratch.give_way(gradients, stiffness);
   scratch.step_ = next - ref;
-  scratch.x_.resize(joints);
-  scratch.deepest_.setZero(contacts);
-  scratch.holds_.resize(contacts);
   double s = 1.0;
   for (Eigen::Index i = 0; i < contacts; ++i) {
     const double compliance = scratch.compliance_(i);

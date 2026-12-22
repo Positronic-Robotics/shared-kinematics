@@ -116,9 +116,11 @@ void a_step_under_the_cap_or_off_the_side_comes_back_bit_for_bit() {
   Tick t = one_contact(5.0);
   t.next = t.ref - 1e-4 * t.up(0);
   check(t.capped().q == t.next, "a step under the cap changes");
-  t.gradients.resize(0, 7);
-  t.next = t.ref - VectorXd::Constant(7, 1.0);
-  check(t.capped().q == t.next, "a step with no contact changes");
+  for (const int rows : {0, 2}) {
+    t.gradients.setZero(rows, 7);
+    t.next = t.ref - VectorXd::Constant(7, 1.0);
+    check(t.capped().q == t.next, "a step with no contact changes");
+  }
 }
 
 void a_step_over_the_cap_ends_at_the_cap() {
@@ -168,6 +170,39 @@ void of_all_steps_that_keep_the_cap_the_step_is_the_nearest() {
   check(cut > 500 && held_by_two > 50, std::to_string(cut) + " cut, " + std::to_string(held_by_two));
 }
 
+// Each pair of contacts under, at and past the cap, in both orders, at each angle between them and with each step into,
+// along and off the sides: a cut at one contact raises no press past the cap, or past the press before the step.
+void a_cut_at_one_contact_adds_no_press_on_the_other() {
+  Random random(5);
+  int cut = 0;
+  for (const double cosine : {-1.0, -0.9, -0.3, 0.0, 0.5, 0.99, 1.0})
+    for (const bool stiff_apart : {false, true})
+      for (const double first : {-5.0, 5.0, kCap, 2.0 * kCap})
+        for (const double second : {-5.0, 5.0, kCap, 2.0 * kCap})
+          for (int k = 0; k < 40; ++k) {
+            Tick t;
+            t.stiffness = stiff_apart ? random.stiffness(7) : MatrixXd(MatrixXd::Identity(7, 7) * 40.0);
+            t.gradients.setZero(2, 7);
+            t.gradients(0, 0) = 0.5;
+            t.gradients.row(1).head(2) << 0.5 * cosine, 0.5 * std::sqrt(1.0 - cosine * cosine);
+            t.q = VectorXd::Zero(7);
+            t.ref = -first * t.up(0) - second * t.up(1);
+            t.next = t.ref + random.vector(7, k % 2 ? 1e-4 : 1e-1);
+            const PressStep out = t.capped();
+            Tick turned = t;
+            turned.gradients.row(0).swap(turned.gradients.row(1));
+            check((turned.capped().q - out.q).cwiseAbs().maxCoeff() < 1e-9, "the order of the contacts counts");
+            for (int i = 0; i < 2; ++i) {
+              const double most = std::max({kCap, t.press(i, t.ref)});
+              check(t.press(i, out.q) < most + 1e-6, "contact " + std::to_string(i) + " goes from " +
+                                                         std::to_string(t.press(i, t.ref)) + " N to " +
+                                                         std::to_string(t.press(i, out.q)) + " N");
+            }
+            cut += out.contact.has_value();
+          }
+  check(cut > 1000, std::to_string(cut) + " steps are cut");
+}
+
 void a_contact_that_the_spring_cannot_press_does_not_cut() {
   Tick t = one_contact(kCap);
   t.stiffness.setZero();
@@ -179,13 +214,27 @@ void a_contact_that_the_spring_cannot_press_does_not_cut() {
   check(out.q == t.next && out.press(0) == 0.0, "a contact with no stiffness cuts the step");
 }
 
-void after_the_first_call_it_takes_no_heap_memory() {
+// The first contact is at twice the cap. The part taken out for the second lowers its press, and does not raise it.
+void a_cut_at_one_contact_can_lift_another_that_is_past_the_cap() {
+  Tick t;
+  t.gradients = (MatrixXd(2, 2) << 1.0, 0.0, 1.0, 1.0).finished();
+  t.stiffness = MatrixXd::Identity(2, 2);
+  t.q = VectorXd::Zero(2);
+  t.ref = (VectorXd(2) << -2.0, 0.0).finished();
+  t.next = t.ref + (VectorXd(2) << -0.001, -0.002).finished();
+  const PressStep out = t.capped(1.0);
+  check(std::abs(t.press(0, out.q) - 1.9995) < 1e-12, "the press is " + std::to_string(t.press(0, out.q)) + " N");
+  check(std::abs(t.press(1, out.q) - t.press(1, t.ref)) < 1e-12, "the second contact moves");
+}
+
+void with_the_same_counts_of_rows_and_joints_it_takes_no_heap_memory() {
   Random random(4);
   shared_kinematics::PressScratch scratch;
   PressStep out;
   int cut = 0;
   for (int trial = 0; trial < 200; ++trial) {
-    const Tick t = random.tick(7, 4, 0.4);
+    Tick t = random.tick(7, 4, 0.4);
+    if (trial % 4 == 0) t.gradients.topRows(trial % 3 + 2).setZero();
     const long before = heap_allocations;
     shared_kinematics::cap_press_into(t.gradients, t.stiffness, t.q, t.ref, t.next, 1.0, scratch, out);
     const long made = heap_allocations - before;
@@ -212,6 +261,18 @@ void bad_input_is_refused() {
   nan_next.next(3) = std::numeric_limits<double>::quiet_NaN();
   check(!refused(good), "a good tick is refused");
   check(refused(short_q) && refused(narrow) && refused(nan) && refused(nan_next), "a bad tick passes");
+  shared_kinematics::PressScratch scratch;
+  PressStep out;
+  const auto into_out = [&](const VectorXd& ref, const VectorXd& next) {
+    try {
+      shared_kinematics::cap_press_into(good.gradients, good.stiffness, good.q, ref, next, kCap, scratch, out);
+    } catch (const std::invalid_argument&) {
+      return false;
+    }
+    return true;
+  };
+  check(into_out(good.ref, good.next), "separate storage is refused");
+  check(!into_out(out.q, good.next) && !into_out(good.ref, out.on_line), "an input in the output storage passes");
   check(refused(good, 0.0) && refused(good, std::nan("")), "a bad cap passes");
 }
 
@@ -227,8 +288,12 @@ int main() {
        a_contact_past_the_cap_goes_no_deeper_and_is_not_lifted},
       {"of_all_steps_that_keep_the_cap_the_step_is_the_nearest",
        of_all_steps_that_keep_the_cap_the_step_is_the_nearest},
+      {"a_cut_at_one_contact_adds_no_press_on_the_other", a_cut_at_one_contact_adds_no_press_on_the_other},
       {"a_contact_that_the_spring_cannot_press_does_not_cut", a_contact_that_the_spring_cannot_press_does_not_cut},
-      {"after_the_first_call_it_takes_no_heap_memory", after_the_first_call_it_takes_no_heap_memory},
+      {"a_cut_at_one_contact_can_lift_another_that_is_past_the_cap",
+       a_cut_at_one_contact_can_lift_another_that_is_past_the_cap},
+      {"with_the_same_counts_of_rows_and_joints_it_takes_no_heap_memory",
+       with_the_same_counts_of_rows_and_joints_it_takes_no_heap_memory},
       {"bad_input_is_refused", bad_input_is_refused},
   };
   int failed = 0;
