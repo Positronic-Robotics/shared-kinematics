@@ -803,6 +803,32 @@ void each_step_and_its_bounds_keep_the_range_brake() {
   check(braked > 1000, "the brake binds in only " + std::to_string(braked) + " cases");
 }
 
+// With no acceleration cap, the bounds of one step from rest are the speed cap and the range brake.
+void step_scale_takes_a_step_along_its_line_to_the_first_bound() {
+  RateLimits limits = with_brake(yam_like(), 6.0, 0.3);
+  limits.caps.max_accel = VectorXd::Constant(6, kInf);
+  const RateLimiter limiter(limits);
+  std::mt19937_64 rng(38);
+  std::uniform_real_distribution<double> unit(-1.0, 1.0);
+  int cut = 0;
+  for (int i = 0; i < 4000; ++i) {
+    const VectorXd q = VectorXd::NullaryExpr(6, [&] { return 3.5 * unit(rng); });
+    const VectorXd step = VectorXd::NullaryExpr(6, [&] { return (i % 2 ? 0.02 : 0.3) * unit(rng); });
+    const double dt = i % 4 ? 0.01 : 0.03;
+    const double s = limiter.step_scale(q, step, dt);
+    const auto bounds = limiter.step_bounds(q, VectorXd::Zero(6), dt);
+    const auto inside = [&](double scale) {
+      return (scale * step - bounds.most).maxCoeff() <= 1e-15 && (bounds.least - scale * step).maxCoeff() <= 1e-15;
+    };
+    const std::string at = "case " + std::to_string(i);
+    check(s >= 0.0 && s <= 1.0 && inside(s), at + " passes a bound");
+    check(s == 1.0 || !inside(s + 1e-9), at + " is cut below its first bound");
+    cut += s > 0.0 && s < 1.0;
+  }
+  check(cut > 500, "only " + std::to_string(cut) + " steps are cut");
+  check(limiter.step_scale(VectorXd::Constant(6, 9.0), VectorXd::Zero(6), 0.01) == 1.0, "a hold is cut");
+}
+
 // The counterexample of a backstop that trusts the acceleration cap: the cap cuts the step to 0.9 rad/s, but the
 // brake allows 0.1 rad/s.
 void the_brake_holds_a_joint_that_comes_too_fast_after_the_acceleration_cap() {
@@ -1139,6 +1165,8 @@ int main() {
        at_dt_0_the_stop_speed_is_the_curve_that_bounds_every_dt},
       {"a_step_of_dt_0_is_a_hold", a_step_of_dt_0_is_a_hold},
       {"each_step_and_its_bounds_keep_the_range_brake", each_step_and_its_bounds_keep_the_range_brake},
+      {"step_scale_takes_a_step_along_its_line_to_the_first_bound",
+       step_scale_takes_a_step_along_its_line_to_the_first_bound},
       {"the_brake_holds_a_joint_that_comes_too_fast_after_the_acceleration_cap",
        the_brake_holds_a_joint_that_comes_too_fast_after_the_acceleration_cap},
       {"a_joint_past_its_range_with_a_brake_moves_back_in_only",

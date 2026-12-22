@@ -1,5 +1,5 @@
-"""Arm models, the box, clearance and obstacle checks, the rate limiter, the reach solver, the tracker and the wait for
-rest that drivers share."""
+"""Arm models, the box, clearance and obstacle checks, the rate limiter, the press cap, the reach solver, the tracker
+and the wait for rest that drivers share."""
 
 from ._core import (
     ArmModel,
@@ -32,6 +32,7 @@ from ._core import (
     Plane,
     PlaneDistance,
     PoseTarget,
+    PressStep,
     RangeBrake,
     RateLimiter,
     RateLimits,
@@ -53,6 +54,7 @@ from ._core import (
     TrackParams,
     TrackStep,
     WorldCapsule,
+    cap_press,
     capsules_lie_inside,
     capsules_overlap,
     capsules_touching,
@@ -102,6 +104,7 @@ __all__ = [
     'Plane',
     'PlaneDistance',
     'PoseTarget',
+    'PressStep',
     'RangeBrake',
     'RateLimiter',
     'RateLimits',
@@ -125,6 +128,7 @@ __all__ = [
     'Tracker',
     'WorldCapsule',
     'arm_table',
+    'cap_press',
     'capsules_lie_inside',
     'capsules_overlap',
     'capsules_touching',
