@@ -605,6 +605,7 @@ PYBIND11_MODULE(_core, m) {
   py::class_<sk::HoldCount>(m, "HoldCount")
       .def(py::init<const std::vector<std::string>&>(), py::arg("sides"))
       .def("start_command", &sk::HoldCount::start_command)
+      .def("hold_at", &sk::HoldCount::hold_at, py::arg("side"))
       .def("hold", &sk::HoldCount::hold<sk::ClipResult>, py::arg("result"))
       .def("hold", &sk::HoldCount::hold<sk::ReachResult>, py::arg("result"))
       .def_property_readonly("sides", &sk::HoldCount::sides)

@@ -263,7 +263,8 @@ calibrated kinematics. The guard keeps the chain.
 `HoldCount` counts the commands that the box, or the arm itself, keeps short of their target: per side of the box, and
 for the self pairs together. A driver calls `start_command()` for each new command and `hold(result)` for each
 `ReachResult` and `ClipResult` of that command. A command counts once at a side, whether the push of the solver or
-the clip of the guard holds it there, and on however many ticks.
+the clip of the guard holds it there, and on however many ticks. `hold_at(side)` counts a hold of another step of the
+driver, such as a press limit.
 
 A command is one call of a driver for a target, also with the same joints or pose as the last one. It is in force from
 its `start_command()` to the next one, and only a hold of the command in force counts.
@@ -495,7 +496,7 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `Attachment` | `name`, `mount_type`, `link`, `a`, `b`, `radius`, `pairs_with: list[str] \| None = None`, `self_clearance: float \| None = None` |
 | `ReachSolver` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: ReachParams = ReachParams())`; `solve(target: ndarray[4, 4], q_ref) -> ReachResult`; `tool_pose(q) -> ndarray[4, 4]` |
 | `ReachResult` | `q`, `start` (the point of the joint box nearest `q_ref`), `miss_m: float`, `miss_rad: float`, `bound_sides: list[str]` (the sides whose push keeps the tool short), `self_bound: bool` (the self pairs do) |
-| `HoldCount` | `(sides: list[str])`; `start_command()`; `hold(result: ReachResult \| ClipResult)`; `sides: dict[str, int]`, `self_pairs: int` |
+| `HoldCount` | `(sides: list[str])`; `start_command()`; `hold(result: ReachResult \| ClipResult)`; `hold_at(side: str)`; `sides: dict[str, int]`, `self_pairs: int` |
 | `Tracker` | `(guard: Guard, tool_link: int, tool: ndarray[4, 4] = eye(4), params: TrackParams)`; `reset(q_read)`; `step(target: PoseTarget \| JointTarget, q_read, dt: float, others: list[list[WorldCapsule]] = []) -> TrackStep`; `sent` (the joints sent last, or `None`). Two threads may share a tracker: their steps run in turn |
 | `TrackParams` | `max_speed`, `max_accel`: one entry per joint; `max_dt: float`; `brake: RangeBrake \| None = None`; `standoff=0.4` (rad), `slide_band=0.02` (m), `reach_tolerance=0.001`, `reach=ReachParams(max_iterations=8, rotation_weight=0.1)`, `on_miss=OnMiss.HOLD` |
 | `OnMiss` | `FOLLOW` (the goal follows the target to the edge of reach), `HOLD` (the goal stays at the goal of the last tick) |
