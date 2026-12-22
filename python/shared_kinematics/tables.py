@@ -34,6 +34,7 @@ class MountedCapsule(_Frozen):
     radius: Length
     role: Literal['pad', 'rigid'] = 'rigid'
     in_planes: bool = True  # False for a part that sits on the arm mount and cannot leave its place
+    in_self_pairs: bool = True  # False for a gripper part whose mesh lies in the capsule of another gripper part
     # The corners of the convex hull of the part mesh in the same axes, inside the capsule; a side meets the part at its
     # lowest corner. None: at its capsule.
     hull: list[Vec3] | None = None

@@ -68,6 +68,79 @@ def test_the_robotiq_2f85_housing_is_the_one_rigid_part_and_ends_before_the_fing
     assert max(max(c.a[2], c.b[2]) + c.radius for c in rigid) < 0.111
 
 
+def fr3_with_robotiq_2f85() -> sk.ArmModel:
+    urdf = (REPO / 'data' / 'fr3.urdf').read_text()
+    return sk.load_arm(urdf, sk.arm_table('fr3'), sk.gripper_table('robotiq_2f85'), gripper_self_pairs=True)
+
+
+def robotiq_2f85_mesh(opening: float) -> np.ndarray:
+    return np.vstack(list(fit_tool().robotiq_2f85_parts(1.0 - opening).values()))
+
+
+def all_around(tilts_deg, approach: np.ndarray) -> np.ndarray:
+    """Unit directions at each tilt from `approach`, 24 headings around it."""
+    first = np.cross(approach, np.roll(approach, 1))
+    second = np.cross(approach, first)
+    tilt, turn = np.meshgrid(np.radians(tilts_deg), np.linspace(0, 2 * np.pi, 24, endpoint=False))
+    tilt, turn = tilt.reshape(-1, 1), turn.reshape(-1, 1)
+    return np.cos(tilt) * approach + np.sin(tilt) * (np.cos(turn) * first + np.sin(turn) * second)
+
+
+def gripper_past_its_mesh(
+    model: sk.ArmModel, q: np.ndarray, flange: str, toward: np.ndarray, mesh: np.ndarray, opening: sk.Opening | float
+) -> np.ndarray:
+    """For a side in each direction `toward` in the flange axes, how far the guard puts the lowest gripper point past
+    that of `mesh`, m."""
+    link = model.chain.find(flange)
+    pose = model.base_pose @ model.chain.frames(q)[link]
+    normals = -toward @ pose[:3, :3].T
+    sides = [sk.Side(name=f'side{i}', kind='surface', n=tuple(n), d=1.0) for i, n in enumerate(normals)]
+    guard = sk.guard(model, sk.Box(sides=sides, margin=0.0))
+    gripper = {body.capsule.name for body in model.bodies if body.capsule.link == link}
+    lowest = dict.fromkeys((side.name for side in sides), np.inf)
+    for row in guard.distances(q, opening=opening).planes:
+        if row.body in gripper:
+            lowest[row.side] = min(lowest[row.side], row.distance)
+    points = mesh @ pose[:3, :3].T + pose[:3, 3]
+    return (points @ normals.T).min(axis=0) + 1.0 - np.array(list(lowest.values()))
+
+
+FR3_DOWN = np.array([0.0, 0.2, 0.0, -2.2, 0.0, 2.4, np.pi / 4])
+ALONG_Z, ALONG_X = np.array([0.0, 0.0, 1.0]), np.array([1.0, 0.0, 0.0])
+# A hull leaves out corners up to 0.05 mm past it, and a finger arc is up to 0.02 mm past the line between two rows
+ABOVE_THE_MESH = 7e-5  # m
+
+
+@pytest.mark.parametrize('opening', [0.0, 0.03, 0.34, 0.5, 0.78, 1.0])
+def test_at_its_opening_a_side_meets_the_robotiq_2f85_at_its_mesh(opening):
+    """The finger capsule reaches 19 mm past the open fingertip, and 40 mm past the closed one at a tilt."""
+    model, mesh = fr3_with_robotiq_2f85(), robotiq_2f85_mesh(opening)
+
+    def past(tilts_deg):
+        toward = all_around(tilts_deg, ALONG_Z)
+        return gripper_past_its_mesh(model, FR3_DOWN, 'link8', toward, mesh, opening)
+
+    assert -ABOVE_THE_MESH <= past([0, 15, 30, 45]).min() and past([0, 15, 30, 45]).max() <= 1e-4
+    assert -ABOVE_THE_MESH <= past([60, 75, 90]).min() and past([60, 75, 90]).max() <= 0.011
+
+
+@pytest.mark.parametrize('opening', [0.0, 0.2, 0.5, 0.8, 1.0])
+def test_with_no_opening_a_side_meets_no_robotiq_2f85_finger_past_the_side(opening):
+    model = fr3_with_robotiq_2f85()
+    toward = all_around([0, 15, 30, 45, 60, 75, 90], ALONG_Z)
+    mesh = robotiq_2f85_mesh(opening)
+    past = gripper_past_its_mesh(model, FR3_DOWN, 'link8', toward, mesh, sk.Opening())
+    assert past.min() >= -ABOVE_THE_MESH
+
+
+def test_the_robotiq_2f85_knuckles_join_no_self_pair():
+    """Their capsules reach past the linkage capsules, so a self pair would stop the arm up to 11 mm earlier."""
+    model = fr3_with_robotiq_2f85()
+    in_pairs = [c.radius for c in model.self_collision.capsules if c.name == 'gripper']
+    table = {c.name: c.radius for c in sk.gripper_table('robotiq_2f85').capsules}
+    assert in_pairs == [radius for name, radius in table.items() if not name.endswith('knuckle')]
+
+
 def test_the_fr3_self_collision_table_is_the_srdf_pairs_at_0_09_m():
     own = sk.arm_table('fr3').self_collision
     assert own.clearance == 0.09
@@ -360,6 +433,22 @@ def test_the_wxai_v0_follower_capsules_cover_the_d405_and_its_mount():
     table = sk.gripper_table('wxai_v0_follower')
     assert outside(tool.wxai_d405_mount(), [c for c in table.capsules if c.name.startswith('d405_mount')]).max() <= 0
     assert outside(tool.wxai_d405(), [c for c in table.capsules if c.name == 'd405']).max() <= 0.0
+
+
+@pytest.mark.parametrize('opening', [0.0, 0.3, 0.5, 1.0])
+def test_at_its_opening_a_side_meets_the_wxai_v0_follower_at_its_mesh(opening):
+    """The gripper capsules reach up to 27 mm past the mesh."""
+    tool = fit_tool()
+    slid = [
+        tool.wxai_slid(side, part, opening * tool.WXAI_TRAVEL)
+        for side in ('left', 'right')
+        for part in ('carriage', 'gripper')
+    ]
+    housing = trimesh.load(MESHES / 'wxai' / 'link_6.stl').vertices
+    mesh = np.vstack([housing, tool.wxai_d405_mount(), tool.wxai_d405(), *slid])
+    toward = all_around([0, 15, 30, 45, 60, 75, 90], ALONG_X)
+    past = gripper_past_its_mesh(wxai_model(), WXAI_HOME, 'link_6', toward, mesh, opening)
+    assert -ABOVE_THE_MESH <= past.min() and past.max() <= 1e-4
 
 
 def test_only_the_fixed_base_of_the_wxai_stays_out_of_the_box_checks():

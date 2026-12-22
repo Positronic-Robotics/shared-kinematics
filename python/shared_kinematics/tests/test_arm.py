@@ -13,7 +13,7 @@ def test_the_fr3_model_holds_the_arm_and_gripper_capsules_and_the_32_self_pairs(
     assert names[:8] == [f'link{k}' for k in range(8)]
     assert {'left_finger', 'right_finger'} <= set(names)
     pads = {b.capsule.name for b in fr3.bodies if b.role == sk.Role.PAD}
-    assert pads == {'left_linkage', 'left_finger', 'right_linkage', 'right_finger'}
+    assert pads == {f'{side}_{part}' for side in ('left', 'right') for part in ('linkage', 'knuckle', 'finger')}
     assert [p.name for p in fr3.self_collision.pairs] == [
         'link0-link5',
         'link0-link6',
@@ -126,7 +126,8 @@ def test_the_gripper_joins_the_self_pairs_only_when_the_config_asks_for_it():
     assert 'gripper-wrist_camera' not in names
     assert all(p.gripper == p.name.endswith('-gripper') for p in model.self_collision.pairs)
     gripper = [c for c in model.self_collision.capsules if c.name == 'gripper']
-    assert [(tuple(c.a), tuple(c.b), c.radius) for c in gripper] == [(c.a, c.b, c.radius) for c in GRIPPER.capsules]
+    joined = [(c.a, c.b, c.radius) for c in GRIPPER.capsules if c.in_self_pairs]
+    assert [(tuple(c.a), tuple(c.b), c.radius) for c in gripper] == joined
     with pytest.raises(ValueError, match='gripper table'):
         sk.load_arm(FR3_URDF, FR3, None, gripper_self_pairs=True)
 
