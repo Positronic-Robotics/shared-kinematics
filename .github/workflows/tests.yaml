@@ -131,6 +131,12 @@ jobs:
             -isystem /usr/include/eigen3 tests/test_press_cap.cpp -o test_press_cap_fma
           ./test_press_cap_fma
 
+      - name: Run the press limit tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            tests/test_press_limit.cpp -o test_press_limit
+          ./test_press_limit
+
       - name: Run the rest wait tests
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
