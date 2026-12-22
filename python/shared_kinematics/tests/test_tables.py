@@ -48,7 +48,7 @@ def test_the_fr3_capsules_of_each_link_cover_its_collision_mesh(link):
 
 @pytest.mark.parametrize('grip', [0.0, 0.25, 0.5, 0.75, 1.0])
 def test_the_robotiq_2f85_capsules_cover_its_meshes_over_the_grip_range(grip):
-    table = sk.gripper_table('robotiq_2f85')
+    table = sk.gripper_table('robotiq_2f85', hulls=True)
     tool = fit_tool()
     parts = tool.robotiq_2f85_parts(grip)
     housing = [c for c in table.capsules if c.role == 'rigid']
@@ -63,7 +63,7 @@ def test_the_robotiq_2f85_capsules_cover_its_meshes_over_the_grip_range(grip):
 
 
 def test_the_robotiq_2f85_housing_is_the_one_rigid_part_and_ends_before_the_fingers():
-    rigid = [c for c in sk.gripper_table('robotiq_2f85').capsules if c.role == 'rigid']
+    rigid = [c for c in sk.gripper_table('robotiq_2f85', hulls=True).capsules if c.role == 'rigid']
     assert [c.name for c in rigid] == ['body']
     # the housing mesh ends 101.8 mm from the flange; the pads reach 179.6 mm
     assert max(max(c.a[2], c.b[2]) + c.radius for c in rigid) < 0.111
@@ -71,7 +71,7 @@ def test_the_robotiq_2f85_housing_is_the_one_rigid_part_and_ends_before_the_fing
 
 def fr3_with_robotiq_2f85() -> sk.ArmModel:
     urdf = (REPO / 'data' / 'fr3.urdf').read_text()
-    return sk.load_arm(urdf, sk.arm_table('fr3'), sk.gripper_table('robotiq_2f85'), gripper_self_pairs=True)
+    return sk.load_arm(urdf, sk.arm_table('fr3'), sk.gripper_table('robotiq_2f85', hulls=True), gripper_self_pairs=True)
 
 
 def robotiq_2f85_mesh(opening: float) -> np.ndarray:
@@ -138,7 +138,7 @@ def test_the_robotiq_2f85_knuckles_join_no_self_pair():
     """Their capsules reach past the linkage capsules, so a self pair would stop the arm up to 11 mm earlier."""
     model = fr3_with_robotiq_2f85()
     in_pairs = [c.radius for c in model.self_collision.capsules if c.name == 'gripper']
-    table = {c.name: c.radius for c in sk.gripper_table('robotiq_2f85').capsules}
+    table = {c.name: c.radius for c in sk.gripper_table('robotiq_2f85', hulls=True).capsules}
     assert in_pairs == [radius for name, radius in table.items() if not name.endswith('knuckle')]
 
 
@@ -419,7 +419,7 @@ def test_the_wxai_capsules_of_each_link_cover_its_mesh(link):
 @pytest.mark.parametrize('opening', [0.0, 0.01, 0.022, 0.035, 0.044])
 def test_the_wxai_v0_follower_capsules_cover_its_meshes_over_the_finger_slide(opening):
     tool = fit_tool()
-    table = sk.gripper_table('wxai_v0_follower')
+    table = sk.gripper_table('wxai_v0_follower', hulls=True)
     body = [c for c in table.capsules if c.name == 'body']
     assert outside(surface(trimesh.load(MESHES / 'wxai' / 'link_6.stl'), seed=3), body).max() <= 0.0
     for side in ('left', 'right'):
@@ -431,7 +431,7 @@ def test_the_wxai_v0_follower_capsules_cover_its_meshes_over_the_finger_slide(op
 
 def test_the_wxai_v0_follower_capsules_cover_the_d405_and_its_mount():
     tool = fit_tool()
-    table = sk.gripper_table('wxai_v0_follower')
+    table = sk.gripper_table('wxai_v0_follower', hulls=True)
     assert outside(tool.wxai_d405_mount(), [c for c in table.capsules if c.name.startswith('d405_mount')]).max() <= 0
     assert outside(tool.wxai_d405(), [c for c in table.capsules if c.name == 'd405']).max() <= 0.0
 
@@ -458,7 +458,9 @@ def test_only_the_fixed_base_of_the_wxai_stays_out_of_the_box_checks():
 
 def wxai_model() -> sk.ArmModel:
     urdf = (REPO / 'data' / 'wxai_follower.urdf').read_text()
-    return sk.load_arm(urdf, sk.arm_table('wxai'), sk.gripper_table('wxai_v0_follower'), gripper_self_pairs=True)
+    return sk.load_arm(
+        urdf, sk.arm_table('wxai'), sk.gripper_table('wxai_v0_follower', hulls=True), gripper_self_pairs=True
+    )
 
 
 @pytest.mark.parametrize('pose', [WXAI_REST, WXAI_HOME])
@@ -519,9 +521,26 @@ def arm_with(gripper: sk.GripperTable) -> sk.ArmModel:
     return sk.load_arm((REPO / 'data' / urdf).read_text(), sk.arm_table(arm), gripper, gripper_self_pairs=True)
 
 
+@pytest.mark.parametrize('name', ['robotiq_2f85', 'wxai_v0_follower'])
+def test_a_caller_that_names_no_shape_gets_the_capsules_of_release_0_1_12(name):
+    table = sk.gripper_table(name)
+    assert [(c.name, c.a, c.b, c.radius, c.role) for c in table.capsules] == CAPSULES_ALONE[name]
+    assert all(c.hull is None and c.hull_offsets is None for c in table.capsules)
+
+
+def test_the_linear_4310_table_keeps_its_hulls_as_in_release_0_1_12():
+    assert all(c.hull is not None for c in sk.gripper_table('linear_4310').capsules)
+
+
+@pytest.mark.parametrize('name', CAPSULES_ALONE)
+def test_a_table_gives_the_shape_that_the_caller_names(name):
+    assert all(c.hull is not None for c in sk.gripper_table(name, hulls=True).capsules)
+    assert sk.gripper_table(name, hulls=False) == sk.gripper_table(name, hulls=True).without_hulls()
+
+
 @pytest.mark.parametrize('name', CAPSULES_ALONE)
 def test_a_table_without_hulls_guards_as_its_capsules_alone(name):
-    table = sk.gripper_table(name)
+    table = sk.gripper_table(name, hulls=True)
     bare = table.without_hulls()
     assert [(c.name, c.a, c.b, c.radius, c.role) for c in bare.capsules] == CAPSULES_ALONE[name]
     assert all(c.hull is None and c.hull_offsets is None for c in bare.capsules)

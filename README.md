@@ -469,7 +469,7 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | Name | Signature |
 |---|---|
 | `load_arm` | `(urdf: str, arm: ArmTable, gripper: GripperTable \| None = None, attachments: Sequence[Attachment] = (), base_pose: ndarray[4, 4] \| None = None, gripper_self_pairs: bool = False) -> ArmModel` |
-| `arm_table`, `gripper_table` | `(name: str) -> ArmTable`, `(name: str) -> GripperTable`: the bundled tables, for example `fr3`, `yam`, `wxai`, `robotiq_2f85`, `linear_4310` and `wxai_v0_follower`; `ArmTable.joint_speed` is a `JointSpeedTable` (`limits() -> JointSpeedLimits`) or `None`; `GripperTable.without_hulls() -> GripperTable` is the table with no hull |
+| `arm_table`, `gripper_table` | `(name: str) -> ArmTable`, `(name: str, *, hulls: bool \| None = None) -> GripperTable`: the bundled tables, for example `fr3`, `yam`, `wxai`, `robotiq_2f85`, `linear_4310` and `wxai_v0_follower`; `ArmTable.joint_speed` is a `JointSpeedTable` (`limits() -> JointSpeedLimits`) or `None`; `GripperTable.without_hulls() -> GripperTable` is the table with no hull |
 | `guard` | `(model: ArmModel, box: Box \| None = None, params: GuardParams \| None = None) -> Guard`: with a box, the guard takes the `touch_speed` of the box |
 | `Guard.clip` | `(q_from, q_to, others: list[list[WorldCapsule]] = []) -> ClipResult` |
 | `Guard.speed_scale` | `(q, dq_step, dt: float, others: list[list[WorldCapsule]] = []) -> ScaleResult` |
@@ -686,8 +686,10 @@ The C++ side has no URDF parser. Python reads the URDF and builds the chain (`ch
   the D405 (the collision box of the URDF), and one pad capsule per finger over the whole slide. Each part has a
   `hull` at its mesh, and a finger hull moves 44 mm along its slide. The hulls of these two grippers leave out each
   corner that lies less than 0.05 mm past the others. `GripperTable.without_hulls()` gives the capsules alone, without
-  the knuckles. Use it where a box was measured with the capsules. The gripper capsules join the plane
-  checks. With `gripper_self_pairs=True`, they also join the self pairs as the group `gripper`, as an attachment
+  the knuckles. `gripper_table(name)` gives the hulls of `linear_4310`, and the capsules alone of the other two.
+  `gripper_table(name, hulls=True)` gives the hulls: use them only with a box that was measured with them, because at a
+  side that was measured with the capsules the fingers go past the surface. The gripper capsules
+  join the plane checks. With `gripper_self_pairs=True`, they also join the self pairs as the group `gripper`, as an attachment
   does: against the groups in `gripper_pairs` of the arm table, or else each link two or more joints from the flange. These pairs keep `GuardParams.gripper_clearance`
   (0.01 m); an attachment pair keeps the clearance of the attachment, and the other self pairs keep the clearance of
   the arm table. The default is off, so the self pairs stay

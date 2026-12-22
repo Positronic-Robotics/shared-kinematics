@@ -5,7 +5,7 @@ from conftest import FR3_URDF
 from shared_kinematics.tables import SelfCollisionTable
 
 FR3 = sk.arm_table('fr3')
-GRIPPER = sk.gripper_table('robotiq_2f85')
+GRIPPER = sk.gripper_table('robotiq_2f85', hulls=True)
 
 
 def test_the_fr3_model_holds_the_arm_and_gripper_capsules_and_the_32_self_pairs(fr3):
