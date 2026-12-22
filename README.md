@@ -1,7 +1,7 @@
 # shared-kinematics
 
-Arm models (kinematics and collision shapes), the box and self-collision checks, a joint rate limiter, the
-closest-reachable-joints IK, and a tracker that joins them, which the Positronic arm drivers share.
+Arm models (kinematics and collision shapes), the box and self-collision checks, a joint rate limiter, a press
+cap, the closest-reachable-joints IK, and a tracker that joins them, which the Positronic arm drivers share.
 
 The core is a header-only C++17 library on Eigen (`include/shared_kinematics`). A pybind11 module,
 `shared_kinematics`, gives the same core to Python drivers. The core does not link a vendor library.
@@ -122,6 +122,9 @@ Two calls serve a check of the goal move. `RateLimiter.goal_within_range(q, goal
 range, as `step` aims at it. In C++, `RateLimiter::within_stop(move, dq, dt)` gives the part of a move, along its line,
 that the joints can travel from the speeds `dq` before they stop: one step up to the speed cap, then a brake at the
 acceleration cap. A guard clip of that part checks the goal move as far as the next ticks can reach.
+
+A driver that changes a step after the limiter, as the press cap does, calls `RateLimiter.step_scale(q, dq_step, dt)`:
+one factor in [0, 1] on the joint step from rest that keeps the speed cap and the range brake.
 
 ### The maker's joint speed limit
 
@@ -355,6 +358,27 @@ an x86-64 wheel does. The sine and the cosine of a joint come from the C library
 can give another last bit for them on a CPU with no fused multiply-add, so two machines can give steps that differ in
 the last bits.
 
+### The press cap
+
+A soft arm lags behind its reference, and the spring presses the arm on a side with the distance between them.
+`cap_press(gradients, stiffness, q, ref, next, cap)` keeps this press at or below `cap` (N) while the arm slides along
+the side. It takes the joint reference before (`ref`) and after (`next`) one step, the joint stiffness `K` (Nm/rad) of
+the spring, and one row of `gradients` per contact: the gradient `g` in the joints of the distance of that contact from
+its side. The caller chooses the contacts, for example the pads that are past a side. A row of zeros is no contact, so a
+control loop can keep one row for each pad at each side: in C++, `cap_press_into` then takes no heap memory.
+
+- The press on a contact is `g · (q - ref) / (gᵀ K⁺ g)`. A contact that the spring cannot press does not cut the step.
+- The step loses only the part that presses a contact past the cap. A contact already past the cap goes no deeper.
+  Its own press does not lift it, but the part that goes for another contact can. No contact goes deeper than `next`
+  takes it. A step that no contact cuts comes back bit for bit.
+- That part is along `K⁺ g`. With no friction, an arm on a rigid side then rests at the same place on the side as with
+  no cap. A part along `g` would move the arm along the side.
+- With more than one contact, `q` is the step nearest to the whole step, by the energy of the spring, that keeps each
+  contact at its cap. `on_line` is the step cut short on its straight line, for a caller that must stay on that line.
+- The energy `dqᵀ K dq` of the step does not grow, but one joint can turn further than in the whole step. The caller
+  applies its joint speed caps again (`RateLimiter.step_scale`) and its other limits. A factor in [0, 1] on the step
+  from `ref` keeps the press cap.
+
 ### The wait for rest
 
 `wait_for_rest(rule, read, now, sleep)` waits until an arm is at rest. Each driver gives its own `RestRule`:
@@ -432,12 +456,14 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `GuardParams` | `path_tolerance=0.001`, `least_samples=16`, `bisections=8`, `approach_gain=2.0`, `touch_speed=0.05`, `other_clearance=0.05`, `swept_spacing=0.01`, `max_swept_samples=64`, `gripper_clearance=0.01`, `joint_limit_margin=0.0` (rad) |
 | `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005`, `pad_margin: float = 0.0`, `touch_speed: float = 0.05` (m/s), `press_cap: float = 10.0` (N) |
 | `Side` | `name: str`, `kind: 'surface' \| 'virtual'`, `n: (x, y, z)`, `d: float` |
-| `RateLimiter` | `(limits: RateLimits)`; `step(q, dq, goal, dt: float) -> RateStep`; `step_bounds(q, dq, dt: float) -> StepBounds`; `goal_within_range(q, goal) -> ndarray`; static `stop_speed(distance, dt, accel, offset=0.0) -> float` (each argument a number or an array; arrays give an array; `dt` 0 gives `sqrt(2 accel distance) - offset`, the most speed of any `dt`) |
+| `RateLimiter` | `(limits: RateLimits)`; `step(q, dq, goal, dt: float) -> RateStep`; `step_bounds(q, dq, dt: float) -> StepBounds`; `step_scale(q, dq_step, dt: float) -> float`; `goal_within_range(q, goal) -> ndarray`; static `stop_speed(distance, dt, accel, offset=0.0) -> float` (each argument a number or an array; arrays give an array; `dt` 0 gives `sqrt(2 accel distance) - offset`, the most speed of any `dt`) |
 | `RateLimits` | `max_speed`, `max_accel`, `lower`, `upper`: one entry per joint (rad/s, rad/s², rad); `inf` in `max_accel` is no acceleration cap; `max_dt: float`: the control period (s); `brake: RangeBrake \| None = None` (none: the brake at `max_accel` with offset 0) |
 | `RangeBrake` | `(accel, offset)`: one entry per joint. Toward a side `d` rad away, a joint moves at most `v`, with `(v + offset)^2 = 2 accel (d - v dt)`, and 0 when `d <= offset^2 / (2 accel)`. `accel` (rad/s²) is above 0 and at most `max_accel`; `inf` needs `offset` 0. `offset` (rad/s) is 0 or more |
 | `JointSpeedLimits` | `(max_speed, brake: RangeBrake, tolerance: float = 0.0, lower, upper)`: a maker's joint speed limit near its own joint range, one entry per joint (rad/s, rad/s², rad); `accel` is half the `k` of `sqrt(k d)` |
 | `speed_limits_at` | `(limits: JointSpeedLimits, q) -> (down, up)`: the most speed toward lower (0 or less) and toward upper at `q` |
 | `within_share` | `(base: RateLimits, limits: JointSpeedLimits, share: float) -> RateLimits`: `base` capped at `share` of the curve |
+| `cap_press` | `(*, gradients, stiffness, q, ref, next, cap: float) -> PressStep`: `gradients` has a row per contact and a column per joint, at most 8 joints; `cap` (N) is above 0, and `inf` is no cap |
+| `PressStep` | `q`, `on_line`: the reference after the step (rad); `press`: per contact, before the step (N), below 0 when the spring pulls it off its side; `contact: int \| None`: the row that cuts the step most |
 | `RestRule` | `(max_speed: float, readings: int, period: float, timeout: float)`: `max_speed` (rad/s) is above 0, `readings` is 1 or more, `period` and `timeout` (s) are 0 or more |
 | `wait_for_rest` | `(rule: RestRule, read: Callable[[], ArrayLike], now: Callable[[], float], sleep: Callable[[float], None]) -> RestWait`: `read` gives the speed of each joint (rad/s), `now` the time (s) |
 | `RestWait` | `at_rest: bool`, `readings`, `slow`, `longest_run: int`, `last`, `lowest`, `highest: float`: the top speed of the last reading (NaN when a speed is not finite), and the least and the most finite top speed |
@@ -521,6 +547,7 @@ VectorXd goal_within_range(const VectorXd& q, const VectorXd& goal) const;  // t
 // no heap memory. RateStep(n) holds n joints, so that also the first call takes none. `out` must not share memory
 // with q, dq or goal; step_into refuses a RateStep that does.
 void step_into(const JointsRef& q, const JointsRef& dq, const JointsRef& goal, double dt, RateStep& out) const;
+double step_scale(const JointsRef& q, const JointsRef& dq_step, double dt) const;  // no heap memory
 void goal_within_range_into(const JointsRef& q, const JointsRef& goal, Ref<VectorXd> out) const;
 // The time until steps of dt s from q at dq toward goal rest; with rest_each_step, each step starts from rest.
 double travel_time(const JointsRef& q, const JointsRef& dq, const JointsRef& goal, double dt, double most,
@@ -543,6 +570,13 @@ RateLimits within_share(RateLimits base, const JointSpeedLimits& limits, double 
 // curve(q, down, up) writes the maker's curve at q.
 template <class Curve>
 EnvelopeCheck envelope_within_curve(const RateLimits& limits, const Curve& curve, double share, int points);
+
+// PressStep: q, on_line, press, contact. The form with PressScratch takes no heap memory when the
+// counts of rows and joints are those of its last call.
+PressStep cap_press(const MatrixXd& gradients, const MatrixXd& stiffness, const VectorXd& q, const VectorXd& ref,
+                    const VectorXd& next, double cap);
+void cap_press_into(const Ref<const MatrixXd>& gradients, const Ref<const MatrixXd>& stiffness, const JointsRef& q,
+                    const JointsRef& ref, const JointsRef& next, double cap, PressScratch& scratch, PressStep& out);
 
 // RestRule: max_speed, readings, period, timeout. RestWait: at_rest, readings, slow, longest_run, last, lowest,
 // highest. read() gives a VectorXd of joint speeds, now() a double, sleep(double) waits.
@@ -679,6 +713,8 @@ g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/inclu
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_speed_limits.cpp \
   -o test_speed_limits
 ./test_speed_limits
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 tests/test_press_cap.cpp -o test_press_cap
+./test_press_cap
 .github/scripts/fetch-libfranka-header.sh  # franka/rate_limiting.h of libfranka 0.15.3
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 -isystem libfranka/include \
   tests/test_fr3_brake.cpp -o test_fr3_brake
