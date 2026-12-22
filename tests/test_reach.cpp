@@ -341,6 +341,78 @@ void the_solve_pushes_the_gripper_away_from_the_desk() {
   check(through >= 50, "with no push, only " + std::to_string(through) + " solves take the gripper 5 cm past the desk");
 }
 
+using Sides = std::vector<std::string>;
+
+// Solves for `target` from `q` until the answer rests, as a streamed target does.
+ReachResult settled(const ReachSolver& solver, const Isometry3d& target, VectorXd q) {
+  for (int i = 0; i < 40; ++i) q = solver.solve(target, q).q;
+  return solver.solve(target, q);
+}
+
+// The tool pose at low(), moved by `by`.
+Isometry3d from_low(const ReachSolver& solver, const Vector3d& by) {
+  Isometry3d target = solver.tool_pose(fr3::low());
+  target.translation() += by;
+  return target;
+}
+
+void a_side_that_keeps_the_tool_short_is_named_and_a_reached_target_names_none() {
+  const ReachSolver solver = fr3_solver(fr3::box());
+  const ReachResult free = settled(solver, from_low(solver, Vector3d::Zero()), fr3::low());
+  check(free.miss_m < 1e-3 && free.bound_sides.empty() && !free.self_bound, "a reached target is held");
+  const ReachResult below = settled(solver, from_low(solver, {0, 0, -0.15}), fr3::low());
+  check(below.miss_m > 0.05, "the desk does not keep the tool short");
+  check(below.bound_sides == Sides{"desk"} && !below.self_bound, "not only the desk holds a target below it");
+  check(solver.guard().clip(below.start, below.q).q == below.q, "the clip cuts the answer, so the push did not hold it");
+  Sides both = settled(solver, from_low(solver, {0, 0.65, -0.15}), fr3::low()).bound_sides;
+  std::sort(both.begin(), both.end());
+  check(both == Sides{"desk", "left"}, "the desk and the left side do not both hold a target past both");
+}
+
+void a_push_that_moves_the_tool_less_than_the_tolerance_is_no_hold() {
+  const ReachSolver solver = fr3_solver(fr3::box());
+  const VectorXd low = fr3::low();
+  const double to_band = above_desk(solver.guard(), low) - solver.params().plane_push_band;
+  const auto down_to = [&](double inside) {
+    return settled(solver, from_low(solver, {0, 0, -to_band - inside}), low).bound_sides;
+  };
+  check(down_to(0.0005).empty(), "a target 0.5 mm inside the push band is held");
+  check(down_to(0.003) == Sides{"desk"}, "a target 3 mm inside the push band is not held");
+}
+
+void a_target_out_of_reach_and_far_from_the_box_is_not_held() {
+  const ReachSolver solver = fr3_solver();
+  const ReachResult r = settled(solver, from_low(solver, {0.8, 0, 0.6}), posture());
+  check(r.miss_m > 0.1, "the target is in reach");
+  check(r.bound_sides.empty() && !r.self_bound, "a target out of reach is held");
+}
+
+void the_self_pairs_that_keep_the_tool_short_are_named() {
+  const ReachSolver solver = fr3_solver();
+  Isometry3d folded = solver.tool_pose(fr3::low());
+  folded.translation() << 0.05, 0.0, 0.25;
+  const ReachResult r = settled(solver, folded, posture());
+  check(r.miss_m > 0.02 && r.self_bound && r.bound_sides.empty(), "the self pairs do not hold a folded target");
+  ReachParams no_push = franka_params();
+  no_push.push_weight = 0.0;
+  check(!settled(fr3_solver({}, no_push), folded, posture()).self_bound, "a solve with no push names a hold");
+}
+
+// An arm that measures its own tool 0.3 mm from the tool of the chain.
+void a_solve_with_the_tool_of_the_arm_reaches_the_target_by_that_tool() {
+  Isometry3d measured = Isometry3d::Identity();
+  measured.translation() << 0.0002, -0.0001, 0.0002;
+  const Guard guard(fr3::model(), fr3::box());
+  const ReachSolver by_chain(guard, fr3::kFlange, Isometry3d::Identity(), franka_params());
+  const ReachSolver by_arm(guard, fr3::kFlange, measured, franka_params());
+  const auto tool = [&](const VectorXd& q) { return by_arm.tool_state(q); };
+  const Isometry3d target = from_low(by_chain, {0.02, 0.03, 0.05});
+  const ReachResult r = by_chain.solve(target, fr3::low(), tool);
+  check(r.q == by_arm.solve(target, fr3::low()).q, "the solve differs from that of a solver with the tool of the arm");
+  check(r.miss_m < 1e-4, "the miss is not that of the tool of the arm");
+  check((by_chain.tool_pose(r.q).translation() - target.translation()).norm() > 2e-4, "the solve uses the chain");
+}
+
 // No null space, so no posture pull.
 ReachSolver six_joint_solver(const std::vector<Plane>& planes) {
   return ReachSolver(Guard(fr3::six_joint_model(), planes), fr3::kFlange);
@@ -448,6 +520,14 @@ int main() {
        a_higher_rotation_weight_trades_position_miss_for_rotation_miss},
       {"the_rotation_miss_of_a_small_turn_keeps_its_digits", the_rotation_miss_of_a_small_turn_keeps_its_digits},
       {"the_solve_pushes_the_gripper_away_from_the_desk", the_solve_pushes_the_gripper_away_from_the_desk},
+      {"a_side_that_keeps_the_tool_short_is_named_and_a_reached_target_names_none",
+       a_side_that_keeps_the_tool_short_is_named_and_a_reached_target_names_none},
+      {"a_push_that_moves_the_tool_less_than_the_tolerance_is_no_hold",
+       a_push_that_moves_the_tool_less_than_the_tolerance_is_no_hold},
+      {"a_target_out_of_reach_and_far_from_the_box_is_not_held", a_target_out_of_reach_and_far_from_the_box_is_not_held},
+      {"a_solve_with_the_tool_of_the_arm_reaches_the_target_by_that_tool",
+       a_solve_with_the_tool_of_the_arm_reaches_the_target_by_that_tool},
+      {"the_self_pairs_that_keep_the_tool_short_are_named", the_self_pairs_that_keep_the_tool_short_are_named},
       {"a_six_joint_arm_reaches_a_nearby_pose_and_keeps_the_window",
        a_six_joint_arm_reaches_a_nearby_pose_and_keeps_the_window},
       {"minimize_on_box_meets_the_optimality_conditions", minimize_on_box_meets_the_optimality_conditions},

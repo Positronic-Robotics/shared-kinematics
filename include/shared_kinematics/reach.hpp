@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -46,7 +48,23 @@ struct ReachResult {
   Eigen::VectorXd start;  // the point of the joint box nearest q_ref: the start of the move to q
   double miss_m = 0.0;    // the distance of the tool at q from the target, m
   double miss_rad = 0.0;  // the angle of the tool at q from the target, rad
+  // The sides whose push keeps the tool more than kHoldTolerance from where the solve takes it without that push, and
+  // whether the pushes of the self pairs do so together.
+  std::vector<std::string> bound_sides;
+  bool self_bound = false;
 };
+
+// A push that keeps the tool back by no more than this does not hold it, m, with `rotation_weight` m per rad.
+inline constexpr double kHoldTolerance = 0.001;
+
+// The pose of a tool in the arm base frame, and its Jacobian there: 6 x joints, linear rows first, m and rad per rad.
+struct ToolState {
+  Eigen::Isometry3d pose;
+  Eigen::MatrixXd jacobian;
+};
+
+// The state of a tool at the joints q.
+using ToolModel = std::function<ToolState(const Eigen::VectorXd& q)>;
 
 // Finds the joints near q_ref that put a tool closest to a target pose, and pushes the arm away from the floors of
 // the guard. It never refuses a finite q_ref and a rigid target. Each joint of q stays in the joint box: within the
@@ -89,25 +107,47 @@ class ReachSolver {
     return guard_.model().chain.frames(q)[tool_link_] * tool_;
   }
 
+  // The tool pose at q and its Jacobian there.
+  ToolState tool_state(const Eigen::VectorXd& q) const {
+    const Chain& chain = guard_.model().chain;
+    chain.check_joints(q);
+    const Frames f = chain.frames(q);
+    ToolState at{f[tool_link_] * tool_, Eigen::MatrixXd::Zero(6, chain.joint_count())};
+    for (int j : chain.moving_joints(tool_link_)) {
+      const Eigen::Isometry3d& frame = f[chain.joint_link(j)];
+      const Eigen::Vector3d axis = frame.linear() * chain.link(chain.joint_link(j)).axis;
+      at.jacobian.block<3, 1>(0, j) = axis.cross(at.pose.translation() - frame.translation());
+      at.jacobian.block<3, 1>(3, j) = axis;
+    }
+    return at;
+  }
+
   // The joints closest to `target`, a tool pose in the arm base frame, from q_ref. The README states the rules.
   ReachResult solve(const Eigen::Isometry3d& target, const Eigen::VectorXd& q_ref) const {
+    return solve(target, q_ref, [this](const Eigen::VectorXd& q) { return tool_state(q); });
+  }
+
+  // `solve` with the tool of `model`, for an arm that reports its own calibrated kinematics. The guard keeps its chain.
+  ReachResult solve(const Eigen::Isometry3d& target, const Eigen::VectorXd& q_ref, const ToolModel& model) const {
     guard_.model().chain.check_joints(q_ref);
     require::rigid(target.matrix(), "the target");
-    const Problem problem = setup(target, q_ref);
+    const Problem problem = setup(target, q_ref, model);
     Descent answer = descend(problem, false);
     if (!answer.settled) answer = descend(problem, true);
     ReachResult result;
     result.q = std::move(answer.q);
     result.start = problem.start;
-    const Eigen::Isometry3d at = tool_pose(result.q);
+    const Eigen::Isometry3d at = model(result.q).pose;
     result.miss_m = (at.translation() - target.translation()).norm();
     result.miss_rad = Eigen::AngleAxisd(at.linear().transpose() * target.linear()).angle();
+    note_holds(problem, answer.last, result);
     return result;
   }
 
  private:
   // What one solve holds fixed: the target, the joint box, the damping and the null-space pull.
   struct Problem {
+    const ToolModel& model;
     Eigen::Vector3d t_target;
     Eigen::Matrix3d R_target;
     Eigen::VectorXd q_ref, lower, upper, start;
@@ -116,10 +156,11 @@ class ReachSolver {
     Eigen::VectorXd posture_target;
   };
 
-  // How far a check is inside its push band (negative), and its gradient in the joints.
+  // How far a check is inside its push band (negative), its gradient in the joints, and its side; none for a self pair.
   struct Push {
     double inside;
     Eigen::VectorXd gradient;
+    std::optional<std::string> side;
   };
 
   // One iterate: its tool Jacobian and pose miss, its push terms, and the cost that the Gauss-Newton step models.
@@ -134,22 +175,15 @@ class ReachSolver {
 
   struct Descent {
     Eigen::VectorXd q;
+    Iterate last;  // the last iterate: within the step tolerance of q
     bool settled;
   };
 
-  // The weighted tool Jacobian at q (6 x joints, linear rows first), and the tool pose in `pose`.
-  Eigen::MatrixXd tool_jacobian(const Eigen::VectorXd& q, Eigen::Isometry3d& pose) const {
-    const Chain& chain = guard_.model().chain;
-    const Frames f = chain.frames(q);
-    pose = f[tool_link_] * tool_;
-    Eigen::MatrixXd J = Eigen::MatrixXd::Zero(6, chain.joint_count());
-    for (int j : chain.moving_joints(tool_link_)) {
-      const Eigen::Isometry3d& frame = f[chain.joint_link(j)];
-      const Eigen::Vector3d axis = frame.linear() * chain.link(chain.joint_link(j)).axis;
-      J.block<3, 1>(0, j) = axis.cross(pose.translation() - frame.translation());
-      J.block<3, 1>(3, j) = params_.rotation_weight * axis;
-    }
-    return J;
+  // The tool of `model` at q, with the angular rows of its Jacobian in `rotation_weight` m per rad.
+  ToolState weighted(const ToolModel& model, const Eigen::VectorXd& q) const {
+    ToolState at = model(q);
+    at.jacobian.bottomRows<3>() *= params_.rotation_weight;
+    return at;
   }
 
   // Each joint within the window of q_ref and inside its range; a joint of q_ref more than the window past its range
@@ -169,15 +203,11 @@ class ReachSolver {
     p.start = p.q_ref.cwiseMax(p.lower).cwiseMin(p.upper);
   }
 
-  Problem setup(const Eigen::Isometry3d& target, const Eigen::VectorXd& q_ref) const {
-    Problem p;
-    p.t_target = target.translation();
-    p.R_target = target.linear();
-    p.q_ref = q_ref;
+  Problem setup(const Eigen::Isometry3d& target, const Eigen::VectorXd& q_ref, const ToolModel& model) const {
+    Problem p{model, target.translation(), target.linear(), q_ref, {}, {}, {}, 0.0, {}, {}};
     set_joint_box(p);
     const int n = static_cast<int>(q_ref.size());
-    Eigen::Isometry3d pose;
-    const Eigen::MatrixXd J0 = tool_jacobian(q_ref, pose);
+    const Eigen::MatrixXd J0 = weighted(model, q_ref).jacobian;
     // Eigenvalues of J^T J ascend: the first n - 6 span the null space, the next is s_min squared.
     const int null_count = std::max(0, n - 6);
     const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> eig(J0.transpose() * J0);
@@ -199,21 +229,22 @@ class ReachSolver {
     const Distances rows = guard_.distances(q);
     for (std::size_t k = 0; k < rows.pairs.size(); ++k) {
       const double push = guard_.self_pair_limit(static_cast<int>(k)) + params_.self_push_band;
-      if (rows.pairs[k].clearance < push) pushes.push_back({rows.pairs[k].clearance - push, rows.pairs[k].gradient});
+      if (rows.pairs[k].clearance < push)
+        pushes.push_back({rows.pairs[k].clearance - push, rows.pairs[k].gradient, std::nullopt});
     }
     for (const PlaneDistance& plane : rows.planes)
       if (plane.distance < plane.floor + params_.plane_push_band)
-        pushes.push_back({plane.distance - plane.floor - params_.plane_push_band, plane.gradient});
+        pushes.push_back({plane.distance - plane.floor - params_.plane_push_band, plane.gradient, plane.side});
     return pushes;
   }
 
   Iterate iterate_at(const Problem& p, const Eigen::VectorXd& q) const {
     Iterate x{q, {}, {}, pushes_at(q), Eigen::VectorXd::Zero(p.null_directions.cols()), 0.0};
-    Eigen::Isometry3d pose;
-    x.jacobian = tool_jacobian(q, pose);
-    const Eigen::Matrix3d R = pose.linear();
+    ToolState tool = weighted(p.model, q);
+    x.jacobian = std::move(tool.jacobian);
+    const Eigen::Matrix3d R = tool.pose.linear();
     const Eigen::AngleAxisd aa(R.transpose() * p.R_target);
-    x.e << pose.translation() - p.t_target, -R * ((params_.rotation_weight * aa.angle()) * aa.axis());
+    x.e << tool.pose.translation() - p.t_target, -R * ((params_.rotation_weight * aa.angle()) * aa.axis());
     const double w_sq = params_.posture_weight * params_.posture_weight;
     double posture_cost = 0.0;
     for (int c = 0; c < p.null_directions.cols(); ++c) {
@@ -226,8 +257,10 @@ class ReachSolver {
     return x;
   }
 
-  // The Gauss-Newton step of the cost at `at`: its Hessian model H and gradient g.
-  std::pair<Eigen::MatrixXd, Eigen::VectorXd> model_at(const Problem& p, const Iterate& at) const {
+  // The Gauss-Newton step of the cost at `at`: its Hessian model H and gradient g. With `without`, the cost leaves out
+  // the pushes of that side, or those of the self pairs for no side.
+  std::pair<Eigen::MatrixXd, Eigen::VectorXd> model_at(const Problem& p, const Iterate& at,
+                                                       const std::optional<std::string>* without = nullptr) const {
     const Eigen::MatrixXd& J = at.jacobian;
     const int n = static_cast<int>(at.q.size());
     const double w_sq = params_.posture_weight * params_.posture_weight;
@@ -241,10 +274,28 @@ class ReachSolver {
       g += w_sq * at.posture_residual(c) * p.null_directions.col(c);
     }
     for (const Push& push : at.pushes) {
+      if (without && push.side == *without) continue;
       H += push_sq * push.gradient * push.gradient.transpose();
       g += push_sq * push.inside * push.gradient;
     }
     return {H, g};
+  }
+
+  // Names in `result` what holds the tool at `at`, the end of a descent: each side whose pushes, left out, let one more
+  // step move the tool more than kHoldTolerance, and the self pairs by the same rule.
+  void note_holds(const Problem& p, const Iterate& at, ReachResult& result) const {
+    std::vector<std::optional<std::string>> sides;
+    for (const Push& push : at.pushes)
+      if (std::find(sides.begin(), sides.end(), push.side) == sides.end()) sides.push_back(push.side);
+    for (const std::optional<std::string>& side : sides) {
+      const auto [H, g] = model_at(p, at, &side);
+      const Eigen::VectorXd d = minimize_on_box(H, g, p.lower - at.q, p.upper - at.q);
+      if ((at.jacobian * d).norm() <= kHoldTolerance) continue;
+      if (side)
+        result.bound_sides.push_back(*side);
+      else
+        result.self_bound = true;
+    }
   }
 
   // Gauss-Newton from the start, inside the joint box. With `backtrack`, each step is halved until the cost falls
@@ -260,7 +311,10 @@ class ReachSolver {
     for (int it = 0; it < params_.max_iterations; ++it) {
       const auto [H, g] = model_at(p, at);
       const Eigen::VectorXd d = minimize_on_box(H, g, p.lower - at.q, p.upper - at.q);
-      if (d.norm() < kStepTolerance) return {boxed(at.q + d), true};
+      if (d.norm() < kStepTolerance) {
+        Eigen::VectorXd q = boxed(at.q + d);
+        return {std::move(q), std::move(at), true};
+      }
       const double slope = g.dot(d);
       double part = 1.0;
       Iterate next = iterate_at(p, boxed(at.q + d));
@@ -269,10 +323,10 @@ class ReachSolver {
         part *= 0.5;
         next = iterate_at(p, boxed(at.q + part * d));
       }
-      if (too_high()) return {at.q, true};  // no step lowers the cost
+      if (too_high()) return {at.q, at, true};  // no step lowers the cost
       at = std::move(next);
     }
-    return {at.q, false};
+    return {at.q, at, false};
   }
 
   Guard guard_;
