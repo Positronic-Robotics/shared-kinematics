@@ -571,13 +571,18 @@ The C++ side has no URDF parser. Python reads the URDF and builds the chain (`ch
   `link0` is fixed to the mount and stays out of the plane checks. `link1` turns with joint 1, so the box bounds it.
 - **Gripper table** (`grippers/<gripper>.json`): capsules in the flange axes that hold the gripper over its whole grip
   range. `robotiq_2f85`: one rigid capsule for the housing (to 110 mm from the flange), and on each side one pad
-  capsule for the finger linkage and one for the finger, which bend against a desk. `linear_4310` (the YAM gripper): one
+  capsule for the finger linkage, one for its knuckle (the far end of the linkage) and one for the finger, which bend
+  against a desk. The linkage capsule also holds the knuckle mesh, so the knuckle joins no self pair
+  (`in_self_pairs: false`). Each part has a `hull`; the knuckle and finger hulls move on the arc of the fingers. At the
+  opening of the gripper, the lowest hull corner is at the mesh for a tilt of up to 45 degrees, and at most 11 mm below
+  it for each tilt up to 90 degrees. `linear_4310` (the YAM gripper): one
   rigid capsule for the housing and one pad capsule per finger over the whole slide. Each part also has a `hull`
   (`tools/fit_capsules.py` finds it from the same meshes): the housing mesh, and each finger mesh closed. The
-  `hull_offsets` of a finger move it along its slide: 0 closed, and 47.5 mm at opening 1. The 2F-85 and the
-  `wxai_v0_follower` tables have no hull. `wxai_v0_follower` (the Trossen
+  `hull_offsets` of a finger move it along its slide: 0 closed, and 47.5 mm at opening 1. `wxai_v0_follower` (the Trossen
   WidowX AI gripper): one rigid capsule for the housing with both carriages, one for the RealSense D405 mount, one for
-  the D405 (the collision box of the URDF), and one pad capsule per finger over the whole slide. The gripper capsules join the plane
+  the D405 (the collision box of the URDF), and one pad capsule per finger over the whole slide. Each part has a
+  `hull` at its mesh, and a finger hull moves 44 mm along its slide. The hulls of these two grippers leave out each
+  corner that lies less than 0.05 mm past the others. The gripper capsules join the plane
   checks. With `gripper_self_pairs=True`, they also join the self pairs as the group `gripper`, as an attachment
   does: against the groups in `gripper_pairs` of the arm table, or else each link two or more joints from the flange. These pairs keep `GuardParams.gripper_clearance`
   (0.01 m); an attachment pair keeps the clearance of the attachment, and the other self pairs keep the clearance of
