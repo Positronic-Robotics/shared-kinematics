@@ -446,9 +446,11 @@ class Guard {
     return out;
   }
 
-  // check_values into `out`, in the storage of `scratch`.
+  // check_values into `out`, in the storage of `scratch`. A plane distance of `below` or more may be that of the
+  // capsule, a lower bound of the hull distance. So a caller that needs the hull only near a side saves the rest.
   void check_values(const JointsRef& q, Scratch& scratch, std::vector<double>& out,
-                    const std::vector<OtherBody>& others = {}, const Opening& opening = {}) const {
+                    const std::vector<OtherBody>& others = {}, const Opening& opening = {},
+                    double below = std::numeric_limits<double>::infinity()) const {
     model_.chain.check_joints(q);
     Context& ctx = sized(scratch);
     context(ctx, others, opening);
@@ -457,7 +459,7 @@ class Guard {
     out.reserve(check_count(ctx));
     for (const SelfPair& pair : model_.self.pairs) out.push_back(nearest_of(ctx, pair).clearance);
     for (std::size_t p = 0; p < planes_.size(); ++p)
-      for (int i : plane_bodies_) out.push_back(plane_value(ctx, p, i));
+      for (int i : plane_bodies_) out.push_back(plane_value(ctx, p, i, below));
     for (int k = static_cast<int>(out.size()); k < check_count(ctx); ++k) out.push_back(evaluate(ctx, k, nullptr));
   }
 

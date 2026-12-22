@@ -598,7 +598,17 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("q", &sk::ReachResult::q)
       .def_readonly("start", &sk::ReachResult::start)
       .def_readonly("miss_m", &sk::ReachResult::miss_m)
-      .def_readonly("miss_rad", &sk::ReachResult::miss_rad);
+      .def_readonly("miss_rad", &sk::ReachResult::miss_rad)
+      .def_readonly("bound_sides", &sk::ReachResult::bound_sides)
+      .def_readonly("self_bound", &sk::ReachResult::self_bound);
+
+  py::class_<sk::HoldCount>(m, "HoldCount")
+      .def(py::init<const std::vector<std::string>&>(), py::arg("sides"))
+      .def("start_command", &sk::HoldCount::start_command)
+      .def("hold", &sk::HoldCount::hold<sk::ClipResult>, py::arg("result"))
+      .def("hold", &sk::HoldCount::hold<sk::ReachResult>, py::arg("result"))
+      .def_property_readonly("sides", &sk::HoldCount::sides)
+      .def_property_readonly("self_pairs", &sk::HoldCount::self_pairs);
 
   py::class_<sk::ReachSolver>(m, "ReachSolver")
       .def(py::init([](sk::Guard guard, int tool_link, const Eigen::Matrix4d& tool, sk::ReachParams params) {

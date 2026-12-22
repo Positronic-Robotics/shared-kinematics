@@ -66,6 +66,29 @@ def test_a_target_out_of_reach_reports_its_miss(yam_solver):
     assert 1.0 < result.miss_m < 2.0
 
 
+def test_one_command_that_the_desk_holds_counts_once_and_a_free_one_counts_0(yam_solver):
+    count = sk.HoldCount(['desk'])
+
+    def command(down: float) -> sk.ReachResult:
+        target = yam_solver.tool_pose(YAM_HOME)
+        target[2, 3] -= down
+        q = YAM_HOME
+        for _ in range(20):
+            q = yam_solver.solve(target, q).q
+        result = yam_solver.solve(target, q)
+        count.start_command()
+        count.hold(result)
+        count.hold(yam_solver.guard.clip(YAM_HOME, result.q))
+        return result
+
+    height = yam_solver.tool_pose(YAM_HOME)[2, 3]
+    assert command(0.0).bound_sides == []
+    assert (count.sides, count.self_pairs) == ({'desk': 0}, 0)
+    held = command(height + 0.1)
+    assert held.bound_sides == ['desk'] and not held.self_bound and held.miss_m > 0.05
+    assert (count.sides, count.self_pairs) == ({'desk': 1}, 0)
+
+
 def test_the_params_keep_their_values(yam):
     params = sk.ReachParams(window=0.3, max_iterations=8, rotation_weight=0.5)
     solver = sk.ReachSolver(sk.guard(yam), _link(yam, 'link6'), params=params)

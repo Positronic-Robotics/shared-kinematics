@@ -1,5 +1,5 @@
 """Fit the bounded capsules of the arm and gripper tables to their collision meshes, and find the hull corners of the
-linear_4310 parts.
+gripper parts.
 
 Run once when a mesh changes, then review and commit the tables:
 
@@ -7,7 +7,8 @@ Run once when a mesh changes, then review and commit the tables:
 
 Each link or part gets one capsule, or two when two hold it in much less volume; each capsule holds every mesh vertex
 and a dense sample of the mesh surface. A hull holds the convex hull corners, rounded to 1 um; a finger hull holds the
-closed finger, and its offsets move it with the opening.
+closed finger, and its offsets move it with the opening. A part that turns or slides inside one hull has the corners of
+its whole travel.
 """
 
 import json
@@ -165,20 +166,60 @@ def robotiq_2f85_rows(side: str, sign: int, base_yaw: float) -> list[tuple]:
     ]
 
 
+def robotiq_2f85_poses(grip: float) -> dict[str, tuple[str, np.ndarray]]:
+    """The mesh of each 2F-85 part and its pose in the flange frame at `grip` (0 open, 1 closed)."""
+    mount = transform((0, 0, 0.007), (0, 0, HALF_PI))
+    frames = {'mount': mount, 'base': mount @ transform((0, 0, 0.0038), (0, 0, -HALF_PI))}
+    meshes = {'mount': ('base_mount', frames['mount']), 'base': ('base', frames['base'])}
+    for side, sign, yaw in (('right', 1, 0.0), ('left', -1, np.pi)):
+        for link, parent, xyz, rpy, axis, mesh, offset in robotiq_2f85_rows(side, sign, yaw):
+            frame = frames[parent] @ transform(xyz, rpy)
+            if axis is not None:
+                frame = frame @ turn(axis, grip * GRIP_TRAVEL)
+            frames[link] = frame
+            meshes[link] = (mesh, frame @ transform(offset or (0, 0, 0), (0, 0, 0)))
+    return meshes
+
+
 def robotiq_2f85_parts(grip: float) -> dict[str, np.ndarray]:
     """The mesh points of each 2F-85 part in the flange frame at `grip` (0 open, 1 closed)."""
     meshes = {p.stem: trimesh.load(p) for p in (MESHES / 'robotiq_2f85').glob('*.stl')}
-    mount = transform((0, 0, 0.007), (0, 0, HALF_PI))
-    poses = {'mount': mount, 'base': mount @ transform((0, 0, 0.0038), (0, 0, -HALF_PI))}
-    points = {'mount': moved(meshes['base_mount'], poses['mount']), 'base': moved(meshes['base'], poses['base'])}
-    for side, sign, yaw in (('right', 1, 0.0), ('left', -1, np.pi)):
-        for link, parent, xyz, rpy, axis, mesh, offset in robotiq_2f85_rows(side, sign, yaw):
-            pose = poses[parent] @ transform(xyz, rpy)
-            if axis is not None:
-                pose = pose @ turn(axis, grip * GRIP_TRAVEL)
-            poses[link] = pose
-            points[link] = moved(meshes[mesh], pose @ transform(offset or (0, 0, 0), (0, 0, 0)))
-    return points
+    return {part: moved(meshes[mesh], pose) for part, (mesh, pose) in robotiq_2f85_poses(grip).items()}
+
+
+def hull_corners(meshes: list[tuple[trimesh.Trimesh, np.ndarray]]) -> list[list[float]]:
+    """The corners of the convex hull of the vertices of each mesh at its pose, rounded to 1 um."""
+    return corners_of(np.vstack([mesh.vertices @ pose[:3, :3].T + pose[:3, 3] for mesh, pose in meshes]))
+
+
+def corners_of(points: np.ndarray) -> list[list[float]]:
+    """The corners of the convex hull of `points`, rounded to 1 um."""
+    return (np.round(points[ConvexHull(points).vertices], 6) + 0.0).tolist()  # + 0.0 writes -0.0 as 0.0
+
+
+# The guard reads each hull corner on each tick. Without the corners that lie less than this past the hull of the
+# others, the 2F-85 has about a third of its corners.
+HULL_TOLERANCE = 5e-5  # m
+
+
+def fewer_corners(hull: list[list[float]]) -> list[list[float]]:
+    """The corners of `hull` without those that lie at most HULL_TOLERANCE past the hull of the others."""
+    corners = np.array(hull)
+    kept = sorted({*corners.argmin(axis=0).tolist(), *corners.argmax(axis=0).tolist()})
+    while True:
+        planes = ConvexHull(corners[kept]).equations
+        past = (corners @ planes[:, :3].T + planes[:, 3]).max(axis=1)
+        if past.max() <= HULL_TOLERANCE:
+            return corners_of(corners[kept])
+        kept.append(int(past.argmax()))
+
+
+def offset_rows(offsets: list[np.ndarray]) -> list[dict]:
+    """Rows of `hull_offsets` for `offsets` at evenly spaced openings from 0 to 1, rounded to 1 um."""
+    openings = np.linspace(0.0, 1.0, len(offsets))
+    return [
+        {'opening': float(o), 'offset': (np.round(x, 6) + 0.0).tolist()} for o, x in zip(openings, offsets, strict=True)
+    ]
 
 
 def rows(
@@ -217,14 +258,78 @@ def fr3_capsules() -> list[dict]:
     return out
 
 
+# The pads of the 2F-85 stay parallel, so each finger moves on an arc without a turn: 57.5 mm of radius over
+# GRIP_TRAVEL. Between two of these rows, the line lies at most 0.02 mm inside the arc.
+ROBOTIQ_2F85_OFFSETS = 17
+# The far end of the linkage, the knuckle, turns as it moves. It gets a hull that moves this share of the finger offset
+# and holds each turn; the near end gets one hull over the whole travel. The two values give the least gap to the mesh
+# over openings and tilts.
+KNUCKLE_SHARE = 0.78
+KNUCKLE_FROM_PIVOT = 0.040  # m
+
+
+def robotiq_2f85_offsets(side: str) -> list[np.ndarray]:
+    """How far the `side` finger is from closed, at ROBOTIQ_2F85_OFFSETS evenly spaced openings from closed to open."""
+    poses = [robotiq_2f85_poses(grip)[f'{side}_follower'][1] for grip in np.linspace(1.0, 0.0, ROBOTIQ_2F85_OFFSETS)]
+    assert all(np.allclose(pose[:3, :3], poses[0][:3, :3], atol=1e-9) for pose in poses)
+    return [pose[:3, 3] - poses[0][:3, 3] for pose in poses]
+
+
+def robotiq_2f85_vertices(side: str, part: str, grip: float) -> np.ndarray:
+    mesh, pose = robotiq_2f85_poses(grip)[f'{side}_{part}']
+    return trimesh.load(MESHES / 'robotiq_2f85' / f'{mesh}.stl').vertices @ pose[:3, :3].T + pose[:3, 3]
+
+
+def robotiq_2f85_linkage(side: str) -> tuple[np.ndarray, np.ndarray]:
+    """The vertices of the near end of the `side` linkage at each opening, and those of the knuckle at each opening,
+    moved back by its offset there."""
+    near, knuckle = [], []
+    for grip, offset in zip(np.linspace(1.0, 0.0, ROBOTIQ_2F85_OFFSETS), robotiq_2f85_offsets(side), strict=True):
+        poses = robotiq_2f85_poses(grip)
+        for part in ROBOTIQ_2F85_LINKAGE:
+            # The coupler is fixed to the driver, so both turn about the driver joint
+            pivot = poses[f'{side}_{"driver" if part == "coupler" else part}'][1][:3, 3]
+            points = robotiq_2f85_vertices(side, part, grip)
+            far = np.linalg.norm((points - pivot)[:, 1:], axis=1) > KNUCKLE_FROM_PIVOT
+            near.append(points[~far])
+            knuckle.append(points[far] - KNUCKLE_SHARE * offset)
+    return np.vstack(near), np.vstack(knuckle)
+
+
 def robotiq_2f85_capsules() -> list[dict]:
-    """The housing, rigid; and on each side the linkage and the finger, which bend against a desk, as pads."""
+    """The housing, rigid; and on each side the linkage, its knuckle and the finger, which bend against a desk, as pads.
+    Each part also takes its hull; the finger and the knuckle move with the opening."""
     grips = [robotiq_2f85_parts(g) for g in np.linspace(0.0, 1.0, GRIP_STEPS)]
-    out = rows('body', None, fit(np.vstack([g[p] for g in grips for p in ROBOTIQ_2F85_HOUSING])), 'rigid', True)
+    poses = robotiq_2f85_poses(0.0)
+    housing = [
+        (trimesh.load(MESHES / 'robotiq_2f85' / f'{mesh}.stl'), pose)
+        for mesh, pose in (poses[part] for part in ROBOTIQ_2F85_HOUSING)
+    ]
+    points = np.vstack([g[p] for g in grips for p in ROBOTIQ_2F85_HOUSING])
+    out = rows('body', None, fit(points), 'rigid', True, fewer_corners(hull_corners(housing)))
     for side in ('left', 'right'):
-        for name, parts in (('linkage', ROBOTIQ_2F85_LINKAGE), ('finger', ROBOTIQ_2F85_FINGER)):
-            points = np.vstack([g[f'{side}_{p}'] for g in grips for p in parts])
-            out += rows(f'{side}_{name}', None, [covering(fit_one(points), points)], 'pad', True)
+        near, knuckle = robotiq_2f85_linkage(side)
+        offsets = robotiq_2f85_offsets(side)
+        swept = np.vstack([knuckle + KNUCKLE_SHARE * offset for offset in offsets])
+        finger = np.vstack([robotiq_2f85_vertices(side, part, 1.0) for part in ROBOTIQ_2F85_FINGER])
+        capsules = {
+            name: covering(fit_one(points), points)
+            for name, points in (
+                ('linkage', np.vstack([g[f'{side}_{p}'] for g in grips for p in ROBOTIQ_2F85_LINKAGE])),
+                ('knuckle', swept),
+                ('finger', np.vstack([g[f'{side}_{p}'] for g in grips for p in ROBOTIQ_2F85_FINGER])),
+            )
+        }
+        hulls = {
+            'linkage': (near, None),
+            'knuckle': (knuckle, offset_rows([KNUCKLE_SHARE * offset for offset in offsets])),
+            'finger': (finger, offset_rows(offsets)),
+        }
+        for name, (vertices, moves) in hulls.items():
+            hull = fewer_corners(corners_of(vertices))
+            row = rows(f'{side}_{name}', None, [capsules[name]], 'pad', True, hull, moves)[0]
+            # The linkage capsule also holds the knuckle mesh
+            out.append(row if name != 'knuckle' else {**row, 'in_self_pairs': False})
     return out
 
 
@@ -275,19 +380,12 @@ def linear_4310_finger(side: str, opening: float) -> np.ndarray:
     return moved(trimesh.load(MESHES / 'linear_4310' / f'tip_{side}.stl'), linear_4310_finger_pose(side, opening))
 
 
-def hull_corners(meshes: list[tuple[trimesh.Trimesh, np.ndarray]]) -> list[list[float]]:
-    """The corners of the convex hull of the vertices of each mesh at its pose, rounded to 1 um."""
-    points = np.vstack([mesh.vertices @ pose[:3, :3].T + pose[:3, 3] for mesh, pose in meshes])
-    return (np.round(points[ConvexHull(points).vertices], 6) + 0.0).tolist()  # + 0.0 writes -0.0 as 0.0
-
-
 def linear_4310_slide(side: str) -> list[dict]:
     """The hull offsets of one linear_4310 finger: closed at opening 0, and the whole slide at opening 1. The finger
     does not turn, so the line between the two is its slide."""
     closed, opened = linear_4310_finger_pose(side, 0.0), linear_4310_finger_pose(side, LINEAR_4310_TRAVEL)
     assert np.allclose(closed[:3, :3], opened[:3, :3], atol=1e-12)
-    slide = np.round(opened[:3, 3] - closed[:3, 3], 6) + 0.0  # + 0.0 writes -0.0 as 0.0
-    return [{'opening': 0.0, 'offset': [0.0, 0.0, 0.0]}, {'opening': 1.0, 'offset': slide.tolist()}]
+    return offset_rows([np.zeros(3), opened[:3, 3] - closed[:3, 3]])
 
 
 def linear_4310_capsules() -> list[dict]:
@@ -335,12 +433,16 @@ def wxai_capsules() -> list[dict]:
     return out
 
 
+def wxai_slide_pose(side: str, opening: float) -> np.ndarray:
+    """The pose of the `side` slide of the wxai_v0 follower in the link_6 frame, `opening` m from closed."""
+    origin, axis = WXAI_FINGERS[side]
+    return transform(np.add(origin, np.multiply(axis, opening)), (0.0, 0.0, 0.0))
+
+
 def wxai_slid(side: str, part: str, opening: float) -> np.ndarray:
     """The mesh points of `part` on the `side` slide of the wxai_v0 follower in the link_6 frame, `opening` m from
     closed."""
-    origin, axis = WXAI_FINGERS[side]
-    pose = transform(np.add(origin, np.multiply(axis, opening)), (0.0, 0.0, 0.0))
-    return moved(trimesh.load(MESHES / 'wxai' / f'{part}_{side}.stl'), pose)
+    return moved(trimesh.load(MESHES / 'wxai' / f'{part}_{side}.stl'), wxai_slide_pose(side, opening))
 
 
 def wxai_over_slide(part: str) -> dict[str, np.ndarray]:
@@ -358,14 +460,26 @@ def wxai_d405() -> np.ndarray:
 
 
 def wxai_v0_follower_capsules() -> list[dict]:
-    """The housing with both carriages (they slide inside it), the D405 and its mount, and each finger."""
-    housing = mesh_points(trimesh.load(MESHES / 'wxai' / 'link_6.stl'))
-    body = np.vstack([housing, *wxai_over_slide('carriage').values()])
-    out = rows('body', None, fit(body, WXAI_GROW), 'rigid', True)
-    out += rows('d405_mount', None, fit(wxai_d405_mount(), WXAI_GROW), 'rigid', True)
-    out += rows('d405', None, fit(wxai_d405(), WXAI_GROW), 'rigid', True)
+    """The housing with both carriages (they slide inside it), the D405 and its mount, and each finger. Each part also
+    takes its hull; a finger hull holds the finger closed, and its offsets move it along the slide."""
+
+    def mesh(name: str) -> trimesh.Trimesh:
+        return trimesh.load(MESHES / 'wxai' / f'{name}.stl')
+
+    slides = {side: [wxai_slide_pose(side, opening) for opening in (0.0, WXAI_TRAVEL)] for side in WXAI_FINGERS}
+    carriages = [(mesh(f'carriage_{side}'), pose) for side, ends in slides.items() for pose in ends]
+    housing = np.vstack([mesh_points(mesh('link_6')), *wxai_over_slide('carriage').values()])
+    hull = fewer_corners(hull_corners([(mesh('link_6'), np.eye(4)), *carriages]))
+    out = rows('body', None, fit(housing, WXAI_GROW), 'rigid', True, hull)
+    hull = fewer_corners(hull_corners([(mesh('camera_mount_d405'), WXAI_D405_MOUNT)]))
+    out += rows('d405_mount', None, fit(wxai_d405_mount(), WXAI_GROW), 'rigid', True, hull)
+    hull = fewer_corners(hull_corners([(trimesh.creation.box(WXAI_D405_SIZE), WXAI_D405)]))
+    out += rows('d405', None, fit(wxai_d405(), WXAI_GROW), 'rigid', True, hull)
     for side, points in wxai_over_slide('gripper').items():
-        out += rows(f'{side}_finger', None, fit(points, WXAI_GROW), 'pad', True)
+        closed, opened = slides[side]
+        hull = fewer_corners(hull_corners([(mesh(f'gripper_{side}'), closed)]))
+        offsets = offset_rows([np.zeros(3), opened[:3, 3] - closed[:3, 3]])
+        out += rows(f'{side}_finger', None, fit(points, WXAI_GROW), 'pad', True, hull, offsets)
     return out
 
 
