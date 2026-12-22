@@ -37,8 +37,8 @@ class PressScratch {
   template <int Columns>
   using Small =
       Eigen::Matrix<double, Eigen::Dynamic, Columns, 0, kMostPressJoints, Columns == 1 ? 1 : kMostPressJoints>;
-  // The depth past `deepest` that counts as rounding, m.
-  static constexpr double kSlack = 1e-12;
+  // The press past the cap that counts as rounding, N.
+  static constexpr double kSlack = 1e-9;
   // A stiffness under this part of the stiffest counts as none.
   static constexpr double kLeastStiffness = 1e-6;
 
@@ -96,11 +96,12 @@ class PressScratch {
         for (int r = 0; r < n; ++r) x_ += force(r) * lift_.col(rows[r]);
       }
       int worst = -1;
-      double too_deep = kSlack;
+      double too_much = kSlack;
       for (int i = 0; i < contacts; ++i) {
-        const double past = -gradients.row(i).dot(x_) - deepest_(i);
-        if (compliance_(i) > 0.0 && past > too_deep) {
-          too_deep = past;
+        if (!(compliance_(i) > 0.0)) continue;
+        const double past = (-gradients.row(i).dot(x_) - deepest_(i)) / compliance_(i);
+        if (past > too_much) {
+          too_much = past;
           worst = i;
         }
       }

@@ -129,6 +129,30 @@ void a_step_over_the_cap_ends_at_the_cap() {
   check(std::abs(t.press(0, t.capped().q) - kCap) < 1e-9, "the step does not end at the cap");
 }
 
+// Near a singular pose the gradient goes to 0, so a small depth is a large press. One contact and two, by the press
+// past the cap in newtons.
+void at_each_size_of_the_gradient_the_press_ends_at_the_cap() {
+  for (const int zeros : {0, 2, 4, 6, 8}) {
+    Tick t = one_contact(kCap);
+    t.gradients.conservativeResize(2, 7);
+    t.gradients.row(1) = Random(6).vector(7, 0.7);
+    t.gradients *= std::pow(10.0, -zeros);
+    t.ref = t.q - kCap * t.up(0);
+    for (const int contacts : {2, 1}) {
+      t.gradients.conservativeResize(contacts, 7);
+      for (const double deeper : {1e-6, 1e-3, 1.0, 1e3}) {
+        t.next = t.ref - deeper * t.up(0);
+        const VectorXd q = t.capped().q;
+        for (int i = 0; i < contacts; ++i) {
+          const double past = t.press(i, q) - std::max(kCap, t.press(i, t.ref));
+          check(past < 1e-6, "with a gradient of 1e-" + std::to_string(zeros) + ", a press " + std::to_string(deeper) +
+                                 " N deeper goes " + std::to_string(past) + " N past the cap");
+        }
+      }
+    }
+  }
+}
+
 void a_contact_past_the_cap_goes_no_deeper_and_is_not_lifted() {
   Tick t = one_contact(2.5 * kCap);
   t.next = t.ref - t.up(0);
@@ -284,6 +308,8 @@ int main() {
       {"a_step_under_the_cap_or_off_the_side_comes_back_bit_for_bit",
        a_step_under_the_cap_or_off_the_side_comes_back_bit_for_bit},
       {"a_step_over_the_cap_ends_at_the_cap", a_step_over_the_cap_ends_at_the_cap},
+      {"at_each_size_of_the_gradient_the_press_ends_at_the_cap",
+       at_each_size_of_the_gradient_the_press_ends_at_the_cap},
       {"a_contact_past_the_cap_goes_no_deeper_and_is_not_lifted",
        a_contact_past_the_cap_goes_no_deeper_and_is_not_lifted},
       {"of_all_steps_that_keep_the_cap_the_step_is_the_nearest",
