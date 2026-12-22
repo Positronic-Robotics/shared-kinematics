@@ -447,12 +447,21 @@ void a_step_after_the_first_takes_no_heap_memory() {
       guard.slide_step(s.sent, s.read, s.next, s.dt, scratch, out, s.others, s.opening);
       slid += out.slid;
     };
-    call(scenes.front());
-    const long before = heap_allocations;
-    for (const Scene& s : scenes) call(s);
-    const long made = heap_allocations - before;
-    check(slid > 100, "only " + std::to_string(slid) + " steps slide");
-    check(made == 0, "400 steps make " + std::to_string(made) + " heap allocations");
+    // The first step sizes the storage also when it is 0 or free.
+    Scene still = scenes.front(), free = scenes.front();
+    still.next = still.sent;
+    free.sent = free.read = moved(guard, fr3::low(), {0, 0, 0.2});
+    free.next = free.sent + 1e-6 * VectorXd::Ones(7);
+    for (const Scene& first : {scenes.front(), still, free}) {
+      scratch = {};
+      slid = 0;
+      call(first);
+      const long before = heap_allocations;
+      for (const Scene& s : scenes) call(s);
+      const long made = heap_allocations - before;
+      check(slid > 100, "only " + std::to_string(slid) + " steps slide");
+      check(made == 0, "400 steps make " + std::to_string(made) + " heap allocations");
+    }
   }
 }
 

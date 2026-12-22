@@ -69,8 +69,8 @@ that is less. So a part inside the clearance can move back out, and cannot move 
 - `toward_part`: the step loses only its part toward the side. The arm goes on along the side, so its path bends there.
   This rule is for an arm of at most 8 joints.
 
-A driver calls `speed_scale` with the first rule and `slide_step` with the second. `clip` reads the rule itself. With no
-side in reach, both rules give the same step, bit for bit.
+A driver calls `speed_scale` with the first rule and `slide_step` with the second. `clip` reads the rule itself.
+Both rules give the same step, bit for bit, when no side, no other body and no self pair is in reach.
 
 `slide_step` gives the step nearest to `next - sent` that meets all of these at once:
 
@@ -585,11 +585,11 @@ double self_pair_limit(int pair) const;
 const VectorXd& joint_lower() const;  // the joint range of clip: joint_limit_margin inside the chain limits
 const VectorXd& joint_upper() const;
 
-// distances, check_values, speed_scale and slide_step in a Guard::Scratch and into outputs that the caller keeps. After the first
-// call with a guard, a call with that guard takes no heap memory. A Scratch that moves to a guard with another joint
-// count takes heap memory again on that call. One Scratch serves one call at a time; the Guard keeps no work
-// storage, so one Guard serves many threads. JointsRef is Eigen::Ref<const VectorXd>: it reads a VectorXd, a
-// fixed-size vector or a map with no copy.
+// distances, check_values, speed_scale and slide_step in a Guard::Scratch and into outputs that the caller keeps. After
+// the first call with a guard, a call with that guard takes no heap memory; the first slide_step sizes storage of its
+// own. A Scratch that moves to a guard with another joint count takes heap memory again on that call. One Scratch serves
+// one call at a time; the Guard keeps no work storage, so one Guard serves many threads. JointsRef is
+// Eigen::Ref<const VectorXd>: it reads a VectorXd, a fixed-size vector or a map with no copy.
 void distances(const JointsRef& q, Guard::Scratch& scratch, Distances& out,
                const std::vector<OtherBody>& others = {}) const;
 // A plane distance of `below` or more may be that of the capsule, a lower bound of the hull distance.

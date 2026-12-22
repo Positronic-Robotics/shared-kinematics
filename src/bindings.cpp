@@ -59,15 +59,6 @@ struct NamedSideStep {
   double part;
 };
 
-NamedSideStep slide_step(const sk::Guard& guard, const Eigen::VectorXd& sent, const Eigen::VectorXd& read,
-                         const Eigen::VectorXd& next, double dt, const std::vector<sk::OtherBody>& others,
-                         const sk::Opening& opening) {
-  sk::SideStep step = guard.slide_step(sent, read, next, dt, others, opening);
-  std::optional<std::string> slowest;
-  if (step.slowest) slowest = guard.name_of(*step.slowest);
-  return {std::move(step.q), std::move(slowest), step.slid, step.part};
-}
-
 template <int Cols>
 Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Cols, Eigen::RowMajor>> map_rows(
     const py::array_t<double, py::array::c_style | py::array::forcecast>& arr, std::string_view name) {
@@ -302,7 +293,15 @@ PYBIND11_MODULE(_core, m) {
                              const sk::Opening&>(&sk::Guard::speed_scale, py::const_),
            py::arg("q"), py::arg("dq_step"), py::arg("dt"), py::arg("others") = Others{},
            py::arg("opening") = sk::Opening{}, py::call_guard<py::gil_scoped_release>())
-      .def("slide_step", &slide_step, py::arg("sent"), py::arg("read"), py::arg("next"), py::arg("dt"),
+      .def("slide_step",
+           [](const sk::Guard& guard, const Eigen::VectorXd& sent, const Eigen::VectorXd& read,
+              const Eigen::VectorXd& next, double dt, const Others& others, const sk::Opening& opening) {
+             sk::SideStep step = guard.slide_step(sent, read, next, dt, others, opening);
+             std::optional<std::string> slowest;
+             if (step.slowest) slowest = guard.name_of(*step.slowest);
+             return NamedSideStep{std::move(step.q), std::move(slowest), step.slid, step.part};
+           },
+           py::arg("sent"), py::arg("read"), py::arg("next"), py::arg("dt"),
            py::arg("others") = Others{}, py::arg("opening") = sk::Opening{}, py::call_guard<py::gil_scoped_release>())
       .def("distances",
            py::overload_cast<const Eigen::VectorXd&, const Others&, const sk::Opening&>(&sk::Guard::distances,

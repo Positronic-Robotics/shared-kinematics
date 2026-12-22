@@ -233,7 +233,6 @@ inline NearestStep::Hold Guard::hold_the_speeds(Scratch& scratch, const JointsRe
 // The checks that a step of at most `farthest` rad in each joint, from the pose in ctx, can bring below their floors.
 inline void Guard::find_near_checks(Context& ctx, double farthest, std::vector<NearCheck>& near) const {
   near.clear();
-  near.reserve(check_count(ctx));
   for (int k = 0; k < check_count(ctx); ++k) {
     const Location at = locate(ctx, k);
     const Eigen::VectorXd& rate =
@@ -244,13 +243,6 @@ inline void Guard::find_near_checks(Context& ctx, double farthest, std::vector<N
     const double floor = std::min(limit, value - kFloorRounding);
     if (value - floor < most) near.push_back({k, floor});
   }
-}
-
-// Whether each check in `near` is at its floor or over it at the pose in ctx.
-inline bool Guard::clear_at(Context& ctx, const std::vector<NearCheck>& near) const {
-  return std::all_of(near.begin(), near.end(), [&](const NearCheck& check) {
-    return evaluate(ctx, check.check, nullptr, check.floor) >= check.floor;
-  });
 }
 
 // Holds the sides that the line of `step` from `sent` goes below, at each point of the line, for a step that the caller
@@ -290,7 +282,9 @@ inline double Guard::clear_part(Scratch& scratch, const JointsRef& sent, const J
   const auto clear = [&](double part) {
     scratch.on_line_ = sent + part * step;
     pose(ctx, scratch.on_line_);
-    return clear_at(ctx, scratch.near_);
+    return std::all_of(scratch.near_.begin(), scratch.near_.end(), [&](const NearCheck& check) {
+      return evaluate(ctx, check.check, nullptr, check.floor) >= check.floor;
+    });
   };
   if (scratch.near_.empty()) return 1.0;
   const int points = line_samples(step);
@@ -313,10 +307,13 @@ inline void Guard::slide_step(const JointsRef& sent, const JointsRef& read, cons
   require::positive(dt, "dt");
   if (sent.size() > kMostStepJoints)
     throw std::invalid_argument("slide_step takes at most " + std::to_string(kMostStepJoints) + " joints");
-  // The first call sizes the storage of a rare branch too, so that no later call takes heap memory.
-  for (Eigen::VectorXd* v : {&scratch.lowest_, &scratch.highest_, &scratch.gradient_, &scratch.on_line_,
-                             &scratch.ctx_.ga, &scratch.read_.ga})
+  // The first call sizes the storage of each branch, also when its step is 0 or free, so that no later call takes heap
+  // memory.
+  for (Eigen::VectorXd* v : {&scratch.lowest_, &scratch.highest_, &scratch.gradient_, &scratch.on_line_})
     v->resize(sent.size());
+  scratch.hand_.resize(6, sent.size());
+  for (Context* ctx : {&scratch.ctx_, &scratch.read_, &scratch.line_}) context(sized(*ctx), others, opening);
+  scratch.near_.reserve(check_count(scratch.ctx_));
   range_from(sent, joint_lower_, joint_upper_, scratch.lowest_, scratch.highest_);
   out.q = next.cwiseMax(scratch.lowest_).cwiseMin(scratch.highest_);
   out.slowest.reset();
@@ -326,7 +323,6 @@ inline void Guard::slide_step(const JointsRef& sent, const JointsRef& read, cons
   if (!(farthest > 0.0)) return;
   const NearestStep::Vector wish = out.q - sent;
 
-  for (Context* ctx : {&scratch.ctx_, &scratch.read_, &scratch.line_}) context(sized(*ctx), others, opening);
   const bool lags = read != sent;
   Context& at_sent = scratch.ctx_;
   Context* const poses[] = {&at_sent, &scratch.read_};

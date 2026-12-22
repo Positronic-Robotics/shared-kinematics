@@ -163,8 +163,8 @@ struct Distances {
 class Guard {
  public:
   // The work storage of the calls that take a Scratch. The Guard keeps none, so one Guard serves many threads.
-  // After the first call with a guard, a call with that guard takes no heap memory. A Scratch that moves to a guard
-  // with another joint count takes heap memory again on that call.
+  // After the first call with a guard, a call with that guard takes no heap memory; the first slide_step sizes storage
+  // of its own. A Scratch that moves to a guard with another joint count takes heap memory again on that call.
   class Scratch;
 
   explicit Guard(ArmModel model, std::vector<Plane> planes = {}, GuardParams params = {})
@@ -290,6 +290,7 @@ class Guard {
     if (!slide) return result;
     if (params_.side_rule == SideRule::kTowardPart)
       take_slide(ctx, floors, q_from, hand_slide(ctx, floors, q_from, target, lowest, highest), target, result);
+    // Each slide keeps every floor, so the one by the joints is safe where the hand has no nearer move.
     if (!result.slid)
       take_slide(ctx, floors, q_from, joint_slide(ctx, binding, stop, target, lowest, highest), target, result);
     return result;
@@ -625,7 +626,7 @@ class Guard {
   }
 
   // The context of `scratch`, with room for each call of this guard, so that the first call of one kind sizes it for
-  // all kinds.
+  // all kinds but slide_step, which works on more storage.
   Context& sized(Scratch& scratch) const { return sized(scratch.ctx_); }
 
   Context& sized(Context& ctx) const {
@@ -1118,7 +1119,6 @@ class Guard {
   NearestStep::Hold hold_the_speeds(Scratch& scratch, const JointsRef& sent, bool lags, double dt) const;
   NearestStep::Hold hold_the_line(Scratch& scratch, const JointsRef& sent, double growth, LineFind& line) const;
   void find_near_checks(Context& ctx, double farthest, std::vector<NearCheck>& near) const;
-  bool clear_at(Context& ctx, const std::vector<NearCheck>& near) const;
   double clear_part(Scratch& scratch, const JointsRef& sent, const JointsRef& step) const;
   int line_samples(const JointsRef& step) const;
 
@@ -1196,9 +1196,9 @@ class Guard {
  public:
   // One Scratch serves one call at a time. It may pass between guards: a call sizes it to its guard. After the first
   // call with a guard, a call with that guard into the outputs of an earlier call takes no heap memory, unless it has
-  // more other bodies, or more capsules in one, than any call before. A count of rows that falls and rises again takes
-  // no heap memory: the scratch keeps the rows that distances() takes off its Distances. So give one scratch one
-  // Distances.
+  // more other bodies, or more capsules in one, than any call before, or is the first slide_step. A count of rows that
+  // falls and rises again takes no heap memory: the scratch keeps the rows that distances() takes off its Distances. So
+  // give one scratch one Distances.
   class Scratch {
    private:
     friend class Guard;
