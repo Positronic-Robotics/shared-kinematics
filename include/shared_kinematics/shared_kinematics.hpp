@@ -8,6 +8,7 @@
 #include "joint_stream.hpp"
 #include "model.hpp"
 #include "obstacle_check.hpp"
+#include "press_cap.hpp"
 #include "rate_limiter.hpp"
 #include "reach.hpp"
 #include "rest.hpp"

@@ -122,6 +122,15 @@ jobs:
             -I tests -isystem /usr/include/eigen3 tests/test_geometry.cpp -o test_geometry_fma
           ./test_geometry_fma
 
+      - name: Run the press cap tests, also with fused multiply-add
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \
+            tests/test_press_cap.cpp -o test_press_cap
+          ./test_press_cap
+          g++ -std=c++17 -O2 -march=x86-64-v3 -ffp-contract=fast -Wall -Wextra -Werror -I include -I tests \
+            -isystem /usr/include/eigen3 tests/test_press_cap.cpp -o test_press_cap_fma
+          ./test_press_cap_fma
+
       - name: Run the rest wait tests
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -I include -I tests -isystem /usr/include/eigen3 \

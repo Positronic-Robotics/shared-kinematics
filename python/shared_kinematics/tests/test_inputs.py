@@ -43,6 +43,7 @@ OUTPUTS = {
     'ClipResult',
     'ScaleResult',
     'PlaneDistance',
+    'PressStep',
     'PairDistance',
     'OtherDistance',
     'Distances',

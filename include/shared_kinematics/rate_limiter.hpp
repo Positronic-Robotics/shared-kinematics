@@ -233,6 +233,23 @@ class RateLimiter {
     return out;
   }
 
+  // One factor in [0, 1] on a joint step from q at rest, in dt s, that keeps each joint under its speed cap and its
+  // range brake. The step can come from outside the limiter. It counts at most max_dt, and takes no heap memory.
+  double step_scale(const JointsRef& q, const JointsRef& dq_step, double dt) const {
+    check_joints(q, "q");
+    check_joints(dq_step, "dq_step");
+    require::positive(dt, "dt");
+    const double h = std::min(dt, limits_.caps.max_dt);
+    double s = 1.0;
+    for (int j = 0; j < joint_count(); ++j) {
+      if (dq_step(j) == 0.0) continue;
+      const RangeSpeeds range = range_speeds(j, q(j), h);
+      const double most = std::min(limits_.caps.max_speed(j), dq_step(j) > 0.0 ? range.up : -range.down) * h;
+      if (std::abs(dq_step(j)) > most) s = std::min(s, most / std::abs(dq_step(j)));
+    }
+    return s;
+  }
+
   // The goal inside range_from(q, goal_lower, goal_upper).
   Eigen::VectorXd goal_within_range(const Eigen::VectorXd& q, const Eigen::VectorXd& goal) const {
     Eigen::VectorXd out(q.size());
