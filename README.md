@@ -369,7 +369,7 @@ that is too deep goes instead. The press is that of `cap_press`: `g · (q - ref)
 each joint of that arm.
 
 - `read(guard, rows, q, ref, force)` gives each pad that may pass its side, with its press. `force(n)` is the force that
-  the arm measures along `-n`, or none for no data. The larger of the two counts. A reference less than 10 mm over the
+  the arm measures along `-n`, or none for no data, with `n` in the base frame of the arm. The larger of the two counts. A reference less than 10 mm over the
   side does not go down with no data.
 - `most_speed(pad, height, cap, touch_speed)` is how fast the pad may go down. It has no limit from 25 mm over the side.
   Lower, it is the touch speed up to 45% of the cap, and 0 from about 85%.

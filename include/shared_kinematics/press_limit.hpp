@@ -70,7 +70,8 @@ class PressLimit {
   }
 
   // The pads of `rows` that may pass their side. `rows` holds the plane distances of `guard` at the joints `q` of the
-  // arm. `force(n)` gives the measured force of the arm along -n, N, for a normal n in the base frame, or none.
+  // arm. `force(n)` gives the measured force of the arm along -n, N, or none. The normal n is in the base frame of the
+  // arm, not in the rig frame of the sides, so a wrench in the base frame needs no turn.
   template <typename Force>
   const std::vector<PadPress>& read(const Guard& guard, const std::vector<PlaneDistance>& rows, const JointsRef& q,
                                     const JointsRef& ref, const Force& force) {

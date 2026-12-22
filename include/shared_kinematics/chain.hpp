@@ -139,7 +139,8 @@ class Chain {
     for (int j : moving_[link]) {
       const Eigen::Isometry3d& frame = f[joint_link_[j]];
       const Eigen::Vector3d axis = frame.linear() * links_[joint_link_[j]].axis;
-      out.col(j) << axis.cross(p - frame.translation()), axis;
+      out.col(j).head<3>() = axis.cross(p - frame.translation());
+      out.col(j).tail<3>() = axis;
     }
   }
 
