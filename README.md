@@ -746,11 +746,13 @@ The C++ side has no URDF parser. Python reads the URDF and builds the chain (`ch
   the knuckles. `gripper_table(name)` gives the hulls of `linear_4310`, and the capsules alone of the other two.
   `gripper_table(name, hulls=True)` gives the hulls: use them only with a box that was measured with them, because at a
   side that was measured with the capsules the fingers go past the surface. The gripper capsules
-  join the plane checks. With `gripper_self_pairs=True`, they also join the self pairs as the group `gripper`, as an attachment
-  does: against the groups in `gripper_pairs` of the arm table, or else each link two or more joints from the flange. These pairs keep `GuardParams.gripper_clearance`
-  (0.01 m); an attachment pair keeps the clearance of the attachment, and the other self pairs keep the clearance of
-  the arm table. The default is off, so the self pairs stay
-  those of the arm table and its attachments. A rig turns it on in its config.
+  join the plane checks. With `gripper_self_pairs=True`, they also join the self pairs as the group `gripper`, as an
+  attachment does. A gripper table with `self_capsules` gives those in their place. The `linear_4310` has eight, which
+  are closer to its mesh: two for the housing, and three for each finger over the whole slide. The group pairs against
+  the groups in `gripper_pairs` of the arm table, or else each link two or more joints from the flange. These pairs keep
+  `GuardParams.gripper_clearance` (0.01 m); an attachment pair keeps the clearance of the attachment, and the other
+  self pairs keep the clearance of the arm table. The default is off, so the self pairs stay those of the arm table and
+  its attachments. A rig turns it on in its config.
 - **YAM**: the capsules hold the i2rt meshes of `data/meshes/yam`. The self pairs are the link pairs that keep more
   than the clearance (0.01 m) at the park pose (all joints 0) and at the start pose. The other pairs overlap there in
   the capsule model, so a check of them would stop the park. The gripper pairs with `base`, `link1`, `link2` and

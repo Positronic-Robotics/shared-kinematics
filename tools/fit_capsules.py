@@ -5,10 +5,11 @@ Run once when a mesh changes, then review and commit the tables:
 
     uv run --group dev python tools/fit_capsules.py
 
-Each link or part gets one capsule, or two when two hold it in much less volume; each capsule holds every mesh vertex
-and a dense sample of the mesh surface. A hull holds the convex hull corners, rounded to 1 um; a finger hull holds the
-closed finger, and its offsets move it with the opening. A part that turns or slides inside one hull has the corners of
-its whole travel.
+Each link or part gets one capsule, or two when two hold it in much less volume; the YAM base and the self capsules of
+the linear_4310 get one for each piece of a cut mesh. The capsules of a mesh hold every vertex and a dense sample of its
+surface; the capsule of a cut piece holds every vertex of it. A hull holds the convex hull corners, rounded to 1 um; a
+finger hull holds the closed finger, and its offsets move it with the opening. A part that turns or slides inside one
+hull has the corners of its whole travel.
 """
 
 import json
@@ -20,6 +21,7 @@ import trimesh
 from scipy.optimize import minimize, minimize_scalar
 from scipy.spatial import ConvexHull
 from scipy.spatial.transform import Rotation
+from trimesh.intersections import slice_faces_plane
 
 ROOT = Path(__file__).resolve().parents[1]
 MESHES = ROOT / 'data' / 'meshes'
@@ -69,12 +71,13 @@ def capsule_on_line(points: np.ndarray, origin: np.ndarray, axis: np.ndarray) ->
     return Fit(origin + lo * axis, origin + hi * axis, radius)
 
 
-def fit_one(points: np.ndarray) -> Fit:
+def fit_one(points: np.ndarray, main: int = 0) -> Fit:
+    """The least capsule from a search that starts along principal axis `main`, 0 for the longest."""
     # A capsule is convex: it holds the points when it holds the corners of their hull.
     points = points[ConvexHull(points).vertices]
     center = points.mean(axis=0)
     _, _, vt = np.linalg.svd(points - center, full_matrices=False)
-    basis = vt  # rows: main axis, then two across it
+    basis = np.roll(vt, -main, axis=0)  # rows: main axis, then two across it
 
     def unpack(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         axis = basis[0] + x[0] * basis[1] + x[1] * basis[2]
@@ -110,6 +113,21 @@ def fit(points: np.ndarray, grow: float = GROW) -> list[Fit]:
         if sum(f.volume for f in two) < min(TWO_CAPSULES_IF_BELOW * one.volume, sum(f.volume for f in best)):
             best = two
     return best
+
+
+def fit_parts(parts: list[np.ndarray]) -> list[Fit]:
+    """One capsule for each part. The sides of a part can be near in length, so each axis starts one search."""
+    return [
+        min((covering(fit_one(points, main), points, YAM_GROW) for main in range(3)), key=lambda f: f.volume)
+        for points in parts
+    ]
+
+
+def cut(mesh: trimesh.Trimesh, axis: int, at: float) -> list[trimesh.Trimesh]:
+    """The pieces of `mesh` below and above `at` on `axis`. Each piece has a vertex where an edge crosses the cut."""
+    normal = np.eye(3)[axis]
+    pieces = [slice_faces_plane(mesh.vertices, mesh.faces, way * normal, at * normal) for way in (-1, 1)]
+    return [trimesh.Trimesh(vertices, faces) for vertices, faces, *_ in pieces]
 
 
 def mesh_points(mesh: trimesh.Trimesh) -> np.ndarray:
@@ -362,12 +380,23 @@ LINEAR_4310_TRAVEL = 0.0475
 # The YAM grow: on a link of two capsules, the surface between the samples at the cut stays inside
 YAM_GROW = 0.001
 
+# Where the fit cuts a mesh, m in the axes of its table: the YAM base between its plate and its column, the housing
+# between its wide and its round part, and each finger between its tip and its carriage
+YAM_BASE_CUT = 0.02
+LINEAR_4310_HOUSING_CUT = -0.027
+LINEAR_4310_FINGER_CUT = -0.104
+
 
 def yam_capsules() -> list[dict]:
     out = []
     for link, (xyz, rpy) in YAM_LINKS.items():
-        points = moved(trimesh.load(MESHES / 'yam' / f'{link}.stl'), transform(xyz, rpy))
-        out += rows(link, link, fit(points, YAM_GROW), 'rigid', in_planes=link != 'base')
+        mesh = trimesh.load(MESHES / 'yam' / f'{link}.stl')
+        if link == 'base':
+            plate, column = cut(mesh.apply_transform(transform(xyz, rpy)), 2, YAM_BASE_CUT)
+            fits = fit_parts([piece.vertices for piece in (*cut(plate, 0, 0.0), column)])
+        else:
+            fits = fit(moved(mesh, transform(xyz, rpy)), YAM_GROW)
+        out += rows(link, link, fits, 'rigid', in_planes=link != 'base')
     return out
 
 
@@ -406,6 +435,22 @@ def linear_4310_capsules() -> list[dict]:
             f'{side}_finger', None, [covering(fit_one(points), points)], 'pad', True, hull, linear_4310_slide(side)
         )
     return out
+
+
+def linear_4310_self_capsules() -> list[dict]:
+    """The capsules of the self pairs: two for the housing, and three for each finger over the whole slide."""
+    housing = trimesh.load(MESHES / 'linear_4310' / 'gripper.stl').apply_transform(transform(*LINEAR_4310_HOUSING))
+    parts = [piece.vertices for piece in cut(housing, 2, LINEAR_4310_HOUSING_CUT)]
+    for side in LINEAR_4310_FINGERS:
+        mesh = trimesh.load(MESHES / 'linear_4310' / f'tip_{side}.stl')
+        ends = []
+        for opening in (0.0, LINEAR_4310_TRAVEL):
+            tip, carriage = cut(
+                mesh.copy().apply_transform(linear_4310_finger_pose(side, opening)), 2, LINEAR_4310_FINGER_CUT
+            )
+            ends.append([tip, *cut(carriage, 0, 0.0)])
+        parts += [np.vstack([closed.vertices, opened.vertices]) for closed, opened in zip(*ends, strict=True)]
+    return [{'a': f.a.tolist(), 'b': f.b.tolist(), 'radius': f.radius} for f in fit_parts(parts)]
 
 
 # The Trossen WidowX AI (data/wxai_follower.urdf): each link mesh sits at the origin of its link. The base is fixed to
@@ -501,9 +546,11 @@ def table_text(table: dict) -> str:
     return text + '\n'
 
 
-def update(path: Path, capsules: list[dict]) -> None:
+def update(path: Path, capsules: list[dict], self_capsules: list[dict] | None = None) -> None:
     table = json.loads(path.read_text())
     table['capsules'] = capsules
+    if self_capsules is not None:
+        table['self_capsules'] = self_capsules
     path.write_text(table_text(table))
     print(f'{path.relative_to(ROOT)}: {len(capsules)} capsules')
     for c in capsules:
@@ -514,7 +561,7 @@ def main() -> None:
     update(TABLES / 'arms' / 'fr3.json', fr3_capsules())
     update(TABLES / 'grippers' / 'robotiq_2f85.json', robotiq_2f85_capsules())
     update(TABLES / 'arms' / 'yam.json', yam_capsules())
-    update(TABLES / 'grippers' / 'linear_4310.json', linear_4310_capsules())
+    update(TABLES / 'grippers' / 'linear_4310.json', linear_4310_capsules(), linear_4310_self_capsules())
     update(TABLES / 'arms' / 'wxai.json', wxai_capsules())
     update(TABLES / 'grippers' / 'wxai_v0_follower.json', wxai_v0_follower_capsules())
     for grip in (0.0, 1.0):

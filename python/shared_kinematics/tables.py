@@ -48,11 +48,14 @@ class LinkCapsule(MountedCapsule):
     link: str
 
 
-class SelfCapsule(_Frozen):
-    link: str
+class FlangeCapsule(_Frozen):
     a: Vec3
     b: Vec3
     radius: Length
+
+
+class SelfCapsule(FlangeCapsule):
+    link: str
 
 
 class SelfCollisionTable(_Frozen):
@@ -115,6 +118,8 @@ class GripperTable(_Frozen):
     gripper: str
     mount: str
     capsules: list[MountedCapsule]
+    # Capsules for the self pairs only, closer to the mesh. None: the `capsules` with `in_self_pairs`.
+    self_capsules: list[FlangeCapsule] | None = None
 
     def without_hulls(self) -> 'GripperTable':
         """This table with no hull, so a side meets each part at its capsule, with its `role_without_hull`. A part with
@@ -126,7 +131,7 @@ class GripperTable(_Frozen):
             for c in self.capsules
             if c.in_self_pairs
         ]
-        return GripperTable(gripper=self.gripper, mount=self.mount, capsules=capsules)
+        return GripperTable(gripper=self.gripper, mount=self.mount, capsules=capsules, self_capsules=self.self_capsules)
 
 
 class Attachment(_Frozen):

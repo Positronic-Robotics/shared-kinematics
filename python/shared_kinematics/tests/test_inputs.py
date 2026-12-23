@@ -238,6 +238,7 @@ VALID = {
     'HullOffset': {'opening': 0.0, 'offset': (0.0, 0.0, 0.0)},
     'MountedCapsule': {'name': 'c', 'a': (0.0, 0.0, 0.0), 'b': (0.0, 0.0, 0.1), 'radius': 0.02},
     'LinkCapsule': {'name': 'c', 'link': 'l', 'a': (0.0, 0.0, 0.0), 'b': (0.0, 0.0, 0.1), 'radius': 0.02},
+    'FlangeCapsule': {'a': (0.0, 0.0, 0.0), 'b': (0.0, 0.0, 0.1), 'radius': 0.02},
     'SelfCapsule': {'link': 'l', 'a': (0.0, 0.0, 0.0), 'b': (0.0, 0.0, 0.1), 'radius': 0.02},
     'SelfCollisionTable': {'source': 's', 'clearance': 0.05},
     'JointSpeed': {'max_speed': 2.62, 'accel': 6.0, 'offset': 0.3, 'lower': -2.75, 'upper': 2.75},
