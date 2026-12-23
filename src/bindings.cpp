@@ -51,6 +51,14 @@ struct LockedObstacleCheck {
   std::mutex lock;
 };
 
+// A SideStep that names its slowest side or body as a ScaleResult does.
+struct NamedSideStep {
+  Eigen::VectorXd q;
+  std::optional<std::string> slowest;
+  bool slid;
+  double part;
+};
+
 template <int Cols>
 Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Cols, Eigen::RowMajor>> map_rows(
     const py::array_t<double, py::array::c_style | py::array::forcecast>& arr, std::string_view name) {
@@ -180,18 +188,23 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("pad_allowance", &sk::Plane::pad_allowance)
       .def_readonly("rigid_allowance", &sk::Plane::rigid_allowance);
 
+  py::enum_<sk::SideRule>(m, "SideRule")
+      .value("WHOLE_STEP", sk::SideRule::kWholeStep)
+      .value("TOWARD_PART", sk::SideRule::kTowardPart);
+
   py::class_<sk::GuardParams>(m, "GuardParams")
       .def(py::init([](double path_tolerance, int least_samples, int bisections, double approach_gain,
                        double touch_speed, double other_clearance, double swept_spacing, int max_swept_samples,
-                       double gripper_clearance, double joint_limit_margin) {
-             return sk::GuardParams{path_tolerance,  least_samples, bisections,        approach_gain,    touch_speed,
-                                    other_clearance, swept_spacing, max_swept_samples, gripper_clearance, joint_limit_margin};
+                       double gripper_clearance, double joint_limit_margin, sk::SideRule side_rule) {
+             return sk::GuardParams{path_tolerance,  least_samples, bisections,        approach_gain,     touch_speed,
+                                    other_clearance, swept_spacing, max_swept_samples, gripper_clearance,
+                                    joint_limit_margin, side_rule};
            }),
            py::kw_only(), py::arg("path_tolerance") = 0.001, py::arg("least_samples") = 16,
            py::arg("bisections") = 8, py::arg("approach_gain") = 2.0, py::arg("touch_speed") = 0.05,
            py::arg("other_clearance") = 0.05, py::arg("swept_spacing") = 0.01, py::arg("max_swept_samples") = 64,
            py::arg("gripper_clearance") = sk::GuardParams{}.gripper_clearance,
-           py::arg("joint_limit_margin") = 0.0)
+           py::arg("joint_limit_margin") = 0.0, py::arg("side_rule") = sk::GuardParams{}.side_rule)
       .def_readonly("path_tolerance", &sk::GuardParams::path_tolerance)
       .def_readonly("least_samples", &sk::GuardParams::least_samples)
       .def_readonly("bisections", &sk::GuardParams::bisections)
@@ -201,7 +214,8 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("swept_spacing", &sk::GuardParams::swept_spacing)
       .def_readonly("max_swept_samples", &sk::GuardParams::max_swept_samples)
       .def_readonly("gripper_clearance", &sk::GuardParams::gripper_clearance)
-      .def_readonly("joint_limit_margin", &sk::GuardParams::joint_limit_margin);
+      .def_readonly("joint_limit_margin", &sk::GuardParams::joint_limit_margin)
+      .def_readonly("side_rule", &sk::GuardParams::side_rule);
 
   py::class_<sk::WorldCapsule>(m, "WorldCapsule")
       .def(py::init<Eigen::Vector3d, Eigen::Vector3d, double>(), py::arg("a"), py::arg("b"), py::arg("radius"))
@@ -246,6 +260,12 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("s", &sk::ScaleResult::s)
       .def_readonly("slowest", &sk::ScaleResult::slowest);
 
+  py::class_<NamedSideStep>(m, "SideStep")
+      .def_readonly("q", &NamedSideStep::q)
+      .def_readonly("slowest", &NamedSideStep::slowest)
+      .def_readonly("slid", &NamedSideStep::slid)
+      .def_readonly("part", &NamedSideStep::part);
+
   py::class_<sk::PlaneDistance>(m, "PlaneDistance")
       .def_readonly("side", &sk::PlaneDistance::side)
       .def_readonly("body", &sk::PlaneDistance::body)
@@ -286,6 +306,16 @@ PYBIND11_MODULE(_core, m) {
                              const sk::Opening&>(&sk::Guard::speed_scale, py::const_),
            py::arg("q"), py::arg("dq_step"), py::arg("dt"), py::arg("others") = Others{},
            py::arg("opening") = sk::Opening{}, py::call_guard<py::gil_scoped_release>())
+      .def("slide_step",
+           [](const sk::Guard& guard, const Eigen::VectorXd& sent, const Eigen::VectorXd& read,
+              const Eigen::VectorXd& next, double dt, const Others& others, const sk::Opening& opening) {
+             sk::SideStep step = guard.slide_step(sent, read, next, dt, others, opening);
+             std::optional<std::string> slowest;
+             if (step.slowest) slowest = guard.name_of(*step.slowest);
+             return NamedSideStep{std::move(step.q), std::move(slowest), step.slid, step.part};
+           },
+           py::arg("sent"), py::arg("read"), py::arg("next"), py::arg("dt"),
+           py::arg("others") = Others{}, py::arg("opening") = sk::Opening{}, py::call_guard<py::gil_scoped_release>())
       .def("distances",
            py::overload_cast<const Eigen::VectorXd&, const Others&, const sk::Opening&>(&sk::Guard::distances,
                                                                                         py::const_),

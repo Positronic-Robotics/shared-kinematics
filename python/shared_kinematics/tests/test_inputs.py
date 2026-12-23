@@ -42,6 +42,7 @@ DERIVED = {'joint_count', 'self_rate_bounds', 'plane_rate_bounds', 'started', 's
 OUTPUTS = {
     'ClipResult',
     'ScaleResult',
+    'SideStep',
     'PlaneDistance',
     'PressStep',
     'PairDistance',

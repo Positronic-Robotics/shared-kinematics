@@ -17,6 +17,7 @@
 #include "checks.hpp"
 #include "geometry.hpp"
 #include "model.hpp"
+#include "nearest_step.hpp"
 #include "rate_limiter.hpp"
 
 namespace shared_kinematics {
@@ -33,6 +34,16 @@ struct Plane {
   double d = 0.0;
   double pad_allowance = 0.0;
   double rigid_allowance = 0.0;
+};
+
+// What a side takes from a move that goes toward it.
+enum class SideRule {
+  // A step slows as a whole, so it keeps its direction and stops at the side. A clip slides once, by the least change
+  // of the joints.
+  kWholeStep,
+  // Only the part toward the side goes, by the least motion of the hand: the hand keeps its motion along the side. For
+  // an arm of at most kMostStepJoints joints.
+  kTowardPart,
 };
 
 struct GuardParams {
@@ -54,6 +65,8 @@ struct GuardParams {
   double gripper_clearance = 0.01;
   // Clip keeps a target this far inside each joint limit, rad.
   double joint_limit_margin = 0.0;
+  // What a side takes from a move in clip. slide_step always takes only the part toward the side.
+  SideRule side_rule = SideRule::kWholeStep;
 };
 
 // A capsule in the rig frame, for example a part of the other arm.
@@ -109,6 +122,16 @@ struct ScaleBound {
   std::optional<Slowest> slowest;  // none when s is 1
 };
 
+// The step of a Guard::slide_step.
+struct SideStep {
+  Eigen::VectorXd q;               // the joints after the step
+  std::optional<Slowest> slowest;  // the side or the other body that takes the most of the step; none for neither
+  // A side took the part toward it out of the step. False with a side in `slowest` when no step keeps every bound: then
+  // the step slows as a whole, as with speed_scale.
+  bool slid = false;
+  double part = 1.0;  // the part that the step keeps on its line at a self pair, another body or its fastest joint
+};
+
 struct PlaneDistance {
   std::string side;
   std::string body;
@@ -140,8 +163,8 @@ struct Distances {
 class Guard {
  public:
   // The work storage of the calls that take a Scratch. The Guard keeps none, so one Guard serves many threads.
-  // After the first call with a guard, a call with that guard takes no heap memory. A Scratch that moves to a guard
-  // with another joint count takes heap memory again on that call.
+  // After the first call with a guard, a call with that guard takes no heap memory; the first slide_step sizes storage
+  // of its own. A Scratch that moves to a guard with another joint count takes heap memory again on that call.
   class Scratch;
 
   explicit Guard(ArmModel model, std::vector<Plane> planes = {}, GuardParams params = {})
@@ -177,6 +200,10 @@ class Guard {
       base_planes_.push_back(
           {base_in_rig.linear().transpose() * plane.n, plane.n.dot(base_in_rig.translation()) + plane.d});
     }
+    if (params_.side_rule == SideRule::kTowardPart && model_.chain.joint_count() > kMostStepJoints)
+      throw std::invalid_argument("the side rule kTowardPart takes at most " + std::to_string(kMostStepJoints) +
+                                  " joints");
+    place_hand();
     const int nj = model_.chain.joint_count();
     for (std::size_t i = 0; i < model_.bodies.size(); ++i)
       if (model_.bodies[i].in_planes) plane_bodies_.push_back(static_cast<int>(i));
@@ -261,7 +288,11 @@ class Guard {
     const bool slide =
         std::any_of(binding.begin(), binding.end(), [&](int k) { return locate(ctx, k).kind != kSelf; });
     if (!slide) return result;
-    take_slide(ctx, floors, q_from, joint_slide(ctx, binding, stop, target, lowest, highest), target, result);
+    if (params_.side_rule == SideRule::kTowardPart)
+      take_slide(ctx, floors, q_from, hand_slide(ctx, floors, q_from, target, lowest, highest), target, result);
+    // Each slide keeps every floor, so the one by the joints is safe where the hand has no nearer move.
+    if (!result.slid)
+      take_slide(ctx, floors, q_from, joint_slide(ctx, binding, stop, target, lowest, highest), target, result);
     return result;
   }
 
@@ -313,6 +344,26 @@ class Guard {
     slow_near_sides(ctx, dq_step, dt, result);
     slow_near_others(ctx, dq_step, dt, result);
     return result;
+  }
+
+  // The step of a tick of dt seconds from the joints `sent` toward `next`, for the joints `read` of the arm: `next`
+  // with each joint in the joint range of clip, less only the part of the step that goes toward a side faster than
+  // speed_scale lets it, at `sent` and at `read`. So an arm at a side goes on along it. Over the straight step no part
+  // falls below its floor of clip, by more than path_tolerance between two checked points. The part that goes is the
+  // least motion of the hand, so a step straight into a side leaves no motion along it. No joint turns farther than the
+  // farthest joint of the whole step; the caller applies its joint speed caps again. A self pair and another body cut
+  // the step on its line. A step that nothing cuts comes back bit for bit. The arm has at most
+  // kMostStepJoints joints.
+  void slide_step(const JointsRef& sent, const JointsRef& read, const JointsRef& next, double dt, Scratch& scratch,
+                  SideStep& out, const std::vector<OtherBody>& others = {}, const Opening& opening = {}) const;
+
+  // slide_step with its own storage.
+  SideStep slide_step(const JointsRef& sent, const JointsRef& read, const JointsRef& next, double dt,
+                      const std::vector<OtherBody>& others = {}, const Opening& opening = {}) const {
+    Scratch scratch;
+    SideStep out;
+    slide_step(sent, read, next, dt, scratch, out, others, opening);
+    return out;
   }
 
   // Each plane distance of each bounded part, each self-pair clearance, and each clearance to another body, with
@@ -575,7 +626,7 @@ class Guard {
   }
 
   // The context of `scratch`, with room for each call of this guard, so that the first call of one kind sizes it for
-  // all kinds.
+  // all kinds but slide_step, which works on more storage.
   Context& sized(Scratch& scratch) const { return sized(scratch.ctx_); }
 
   Context& sized(Context& ctx) const {
@@ -998,14 +1049,14 @@ class Guard {
     // The fast loop plays the straight move from `from`, so the walk checks that move to the slid target.
     const Walk line = walk(ctx, floors, from, *end);
     const Eigen::VectorXd slid = line.stopped ? Eigen::VectorXd(from + line.safe * (*end - from)) : *end;
-    if ((slid - target).norm() >= (result.q - target).norm()) return;
+    if (miss(ctx, slid, target) >= miss(ctx, result.q, target)) return;
     result.q = slid;
     result.slid = true;
     if (line.stopped) note_binding(ctx, failing(ctx, floors, from + line.blocked * (*end - from)), result);
   }
 
-  // The end of the slide of clip: from `stop`, the part of the rest of the move that lowers no check in `binding`, by
-  // the least change of the joints. None when no part is left.
+  // The end of the clip slide of SideRule::kWholeStep: from `stop`, the part of the rest of the move that lowers no
+  // check in `binding`, by the least change of the joints. None when no part is left.
   std::optional<Eigen::VectorXd> joint_slide(Context& ctx, const std::vector<int>& binding, const Eigen::VectorXd& stop,
                                              const Eigen::VectorXd& target, const Eigen::VectorXd& lowest,
                                              const Eigen::VectorXd& highest) const {
@@ -1020,6 +1071,56 @@ class Guard {
     if (rest.norm() < 1e-12) return std::nullopt;
     return (stop + rest).cwiseMax(lowest).cwiseMin(highest).eval();
   }
+
+  // How far `q` is from the target of a clip: over the joints, or by the pose of the hand with SideRule::kTowardPart.
+  double miss(Context& ctx, const Eigen::VectorXd& q, const Eigen::VectorXd& target) const {
+    return params_.side_rule == SideRule::kWholeStep ? (q - target).norm() : hand_miss(ctx, q, target);
+  }
+
+  // The Jacobian of the hand point: its motion, then the turn of its link.
+  using HandJacobian = Eigen::Matrix<double, 6, Eigen::Dynamic>;
+
+  // A check that a step can bring below its floor.
+  struct NearCheck {
+    int check;
+    double floor;
+  };
+
+  // The rest of a slide, in guard_slide.hpp.
+  void place_hand();
+  double hand_miss(Context& ctx, const Eigen::VectorXd& q, const Eigen::VectorXd& target) const;
+  NearestStep::Matrix hand_metric(const Context& ctx, HandJacobian& hand) const;
+  // A check that the line of a move goes below its floor.
+  struct Shortfall {
+    int check;
+    double by;    // the most that the end of the move must rise for it, m
+    double part;  // where on the line, and 0 for the way that the move leaves its start
+  };
+  std::vector<Shortfall> line_shortfalls(Context& ctx, const std::vector<double>& floors, const Eigen::VectorXd& from,
+                                         const Eigen::VectorXd& step, int points) const;
+  std::optional<Eigen::VectorXd> hand_slide(Context& ctx, const std::vector<double>& floors,
+                                            const Eigen::VectorXd& from, const Eigen::VectorXd& target,
+                                            const Eigen::VectorXd& lowest, const Eigen::VectorXd& highest) const;
+  // What the points of the line of a step find: a side that the line goes below, and whether a self pair or another
+  // body cuts it.
+  struct LineFind {
+    std::optional<int> below_side;
+    bool cut = false;
+  };
+  void side_gradient(const Context& ctx, const SidePoint& at, Eigen::VectorXd& gradient) const;
+  NearestStep::Hold hold_the_range(const JointsRef& from, const Eigen::VectorXd& lowest, const Eigen::VectorXd& highest,
+                                   NearestStep& nearest) const;
+  // A point that a step takes toward its side too fast, and how far the step may take it, m.
+  struct TooFast {
+    SidePoint at;
+    double room;
+  };
+  std::optional<TooFast> fastest_past(Context& ctx, const JointsRef& step, double dt) const;
+  NearestStep::Hold hold_the_speeds(Scratch& scratch, const JointsRef& sent, bool lags, double dt) const;
+  NearestStep::Hold hold_the_line(Scratch& scratch, const JointsRef& sent, double growth, LineFind& line) const;
+  void find_near_checks(Context& ctx, double farthest, std::vector<NearCheck>& near) const;
+  double clear_part(Scratch& scratch, const JointsRef& sent, const JointsRef& step) const;
+  int line_samples(const JointsRef& step) const;
 
   // The move nearest to `move` that lowers no check whose gradient is a row of g: min |x - move| subject to
   // g x >= 0, by an active set.
@@ -1088,17 +1189,27 @@ class Guard {
   // For each body, the most that its distance to a side changes per radian of each joint.
   std::vector<Eigen::VectorXd> plane_reach_;
   Eigen::VectorXd self_rate_, plane_rate_, body_rate_;
+  // The point that a slide keeps on its way: the middle of the pads, or the origin of the last link that moves.
+  int hand_link_ = 0;
+  Eigen::Vector3d hand_point_ = Eigen::Vector3d::Zero();
 
  public:
   // One Scratch serves one call at a time. It may pass between guards: a call sizes it to its guard. After the first
   // call with a guard, a call with that guard into the outputs of an earlier call takes no heap memory, unless it has
-  // more other bodies, or more capsules in one, than any call before. A count of rows that falls and rises again takes
-  // no heap memory: the scratch keeps the rows that distances() takes off its Distances. So give one scratch one
-  // Distances.
+  // more other bodies, or more capsules in one, than any call before, or is the first slide_step. A count of rows that
+  // falls and rises again takes no heap memory: the scratch keeps the rows that distances() takes off its Distances. So
+  // give one scratch one Distances.
   class Scratch {
    private:
     friend class Guard;
     Context ctx_;
+    // slide_step works on ctx_ at the joints sent, on read_ at the joints read, and on line_ along the step.
+    Context read_, line_;
+    Eigen::VectorXd lowest_, highest_;
+    std::vector<NearCheck> near_;
+    HandJacobian hand_;
+    NearestStep nearest_;
+    Eigen::VectorXd on_line_, gradient_;
     // The rows that distances() took off its Distances, for a later call.
     std::vector<PairDistance> spare_pairs_;
     std::vector<PlaneDistance> spare_planes_;
@@ -1107,3 +1218,5 @@ class Guard {
 };
 
 }  // namespace shared_kinematics
+
+#include "guard_slide.hpp"
