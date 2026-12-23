@@ -1,5 +1,7 @@
+import hashlib
 import importlib.util
 import itertools
+import json
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -51,22 +53,30 @@ def test_the_robotiq_2f85_capsules_cover_its_meshes_over_the_grip_range(grip):
     table = sk.gripper_table('robotiq_2f85', hulls=True)
     tool = fit_tool()
     parts = tool.robotiq_2f85_parts(grip)
-    housing = [c for c in table.capsules if c.role == 'rigid']
+    housing = [c for c in table.capsules if c.name == 'body']
     for side in ('left', 'right'):
         for name, held in (('linkage', tool.ROBOTIQ_2F85_LINKAGE), ('finger', tool.ROBOTIQ_2F85_FINGER)):
             capsule = [c for c in table.capsules if c.name == f'{side}_{name}']
-            assert [c.role for c in capsule] == ['pad']
+            assert len(capsule) == 1
             for part in held:
                 assert outside(parts[f'{side}_{part}'], capsule).max() <= 0.0, f'{side}_{part}'
     for part in tool.ROBOTIQ_2F85_HOUSING:
         assert outside(parts[part], housing).max() <= 0.0, part
 
 
-def test_the_robotiq_2f85_housing_is_the_one_rigid_part_and_ends_before_the_fingers():
-    rigid = [c for c in sk.gripper_table('robotiq_2f85', hulls=True).capsules if c.role == 'rigid']
+def test_the_robotiq_2f85_housing_is_the_one_rigid_capsule_and_ends_before_the_fingers():
+    rigid = [c for c in sk.gripper_table('robotiq_2f85').capsules if c.role == 'rigid']
     assert [c.name for c in rigid] == ['body']
     # the housing mesh ends 101.8 mm from the flange; the pads reach 179.6 mm
     assert max(max(c.a[2], c.b[2]) + c.radius for c in rigid) < 0.111
+
+
+def test_with_its_hulls_a_robotiq_2f85_in_line_with_a_side_passes_it_by_30_mm_before_a_rigid_part_is_at_5_mm():
+    reach = {c.name: max(z for _, _, z in c.hull) for c in sk.gripper_table('robotiq_2f85', hulls=True).capsules}
+    rigid = {c.name for c in sk.gripper_table('robotiq_2f85', hulls=True).capsules if c.role == 'rigid'}
+    assert rigid == {'body', 'left_linkage', 'right_linkage'}
+    open_finger = robotiq_2f85_mesh(1.0)[:, 2].max()  # an open finger reaches less far than a closed one
+    assert open_finger - max(reach[name] for name in rigid) > 0.030 + 0.005
 
 
 def fr3_with_robotiq_2f85() -> sk.ArmModel:
@@ -132,6 +142,30 @@ def test_with_no_opening_a_side_meets_no_robotiq_2f85_finger_past_the_side(openi
     mesh = robotiq_2f85_mesh(opening)
     past = gripper_past_its_mesh(model, FR3_DOWN, 'link8', toward, mesh, sk.Opening())
     assert past.min() >= -ABOVE_THE_MESH
+
+
+def test_a_desk_keeps_its_margin_from_the_robotiq_2f85_coupler_of_a_tilted_hand():
+    """The linkage hull holds the near end of the coupler, which at a tilt of 69 degrees is lower than the fingers."""
+    model = fr3_with_robotiq_2f85()
+    tilted = np.array([0.0, 0.6, 0.0, -2.2, 0.0, 1.6, np.pi / 4])
+    coupler = fit_tool().robotiq_2f85_parts(1.0)['left_coupler']
+
+    def coupler_height(q):
+        pose = model.chain.frames(q)[model.chain.find('link8')]
+        return (coupler @ pose[:3, :3].T + pose[:3, 3])[:, 2].min()
+
+    desk = coupler_height(tilted) - 0.002
+    side = sk.Side(name='desk', kind='surface', n=(0.0, 0.0, 1.0), d=-desk)
+    box = sk.Box(sides=[side], finger_bend_travel=0.03)
+    guard = sk.guard(model, box)
+    parts = {r.body: r for r in guard.distances(tilted, opening=0.0).planes}
+    assert parts['left_linkage'].distance < box.margin
+    assert all(parts[f'left_{pad}'].distance > 0.003 for pad in ('finger', 'knuckle'))  # the pads are over the desk
+
+    above = tilted - [0.0, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0]
+    result = guard.clip(above, tilted, opening=0.0)
+    assert result.bound_sides == ['desk']
+    assert coupler_height(result.q) - desk == pytest.approx(box.margin, abs=sk.GuardParams().path_tolerance)
 
 
 def test_the_robotiq_2f85_knuckles_join_no_self_pair():
@@ -511,6 +545,11 @@ CAPSULES_ALONE = {
 }
 
 
+SHAPE_FIELDS = {'name', 'a', 'b', 'radius', 'role', 'in_planes', 'hull', 'hull_offsets'}
+# The sha256 of these fields of the linear_4310 table of release 0.1.12
+LINEAR_4310_DIGEST = '2ebe5550a8f33707d326a6038d899323c0656dfbc55ddbaf7a31ba0b581d2704'
+
+
 def arm_with(gripper: sk.GripperTable) -> sk.ArmModel:
     """The arm that carries `gripper`, with the gripper in its self pairs."""
     urdf, arm = {
@@ -528,8 +567,11 @@ def test_a_caller_that_names_no_shape_gets_the_capsules_of_release_0_1_12(name):
     assert all(c.hull is None and c.hull_offsets is None for c in table.capsules)
 
 
-def test_the_linear_4310_table_keeps_its_hulls_as_in_release_0_1_12():
-    assert all(c.hull is not None for c in sk.gripper_table('linear_4310').capsules)
+def test_the_linear_4310_table_is_that_of_release_0_1_12():
+    table = sk.gripper_table('linear_4310')
+    assert all(c.hull is not None for c in table.capsules)
+    text = json.dumps([c.model_dump(include=SHAPE_FIELDS) for c in table.capsules], sort_keys=True)
+    assert hashlib.sha256(text.encode()).hexdigest() == LINEAR_4310_DIGEST
 
 
 @pytest.mark.parametrize('name', CAPSULES_ALONE)

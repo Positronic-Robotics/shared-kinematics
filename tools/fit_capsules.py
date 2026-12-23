@@ -141,7 +141,7 @@ GRIP_STEPS = 11
 HALF_PI = 1.5707963268
 
 
-# The 2F-85 parts by role: the housing keeps the margin; the linkage and the finger of each side may pass a desk.
+# The 2F-85 parts: the housing, and on each side the linkage and the finger.
 ROBOTIQ_2F85_HOUSING = ('mount', 'base')
 ROBOTIQ_2F85_LINKAGE = ('driver', 'coupler', 'spring_link')
 ROBOTIQ_2F85_FINGER = ('follower', 'pad', 'silicone_pad')
@@ -297,8 +297,9 @@ def robotiq_2f85_linkage(side: str) -> tuple[np.ndarray, np.ndarray]:
 
 
 def robotiq_2f85_capsules() -> list[dict]:
-    """The housing, rigid; and on each side the linkage, its knuckle and the finger, which bend against a desk, as pads.
-    Each part also takes its hull; the finger and the knuckle move with the opening."""
+    """The housing, and on each side the linkage, its knuckle and the finger, each with its hull. The knuckle and the
+    finger move with the opening. They are pads: at a tilt a rigid knuckle would keep the fingers off a desk. The
+    linkage is rigid at its hull; its capsule reaches 42 mm past the hull, and as a rigid part it would do the same."""
     grips = [robotiq_2f85_parts(g) for g in np.linspace(0.0, 1.0, GRIP_STEPS)]
     poses = robotiq_2f85_poses(0.0)
     housing = [
@@ -325,11 +326,12 @@ def robotiq_2f85_capsules() -> list[dict]:
             'knuckle': (knuckle, offset_rows([KNUCKLE_SHARE * offset for offset in offsets])),
             'finger': (finger, offset_rows(offsets)),
         }
+        # The linkage capsule also holds the knuckle mesh
+        more = {'linkage': {'role_without_hull': 'pad'}, 'knuckle': {'in_self_pairs': False}, 'finger': {}}
         for name, (vertices, moves) in hulls.items():
             hull = fewer_corners(corners_of(vertices))
-            row = rows(f'{side}_{name}', None, [capsules[name]], 'pad', True, hull, moves)[0]
-            # The linkage capsule also holds the knuckle mesh
-            out.append(row if name != 'knuckle' else {**row, 'in_self_pairs': False})
+            role = 'rigid' if name == 'linkage' else 'pad'
+            out.append({**rows(f'{side}_{name}', None, [capsules[name]], role, True, hull, moves)[0], **more[name]})
     return out
 
 
