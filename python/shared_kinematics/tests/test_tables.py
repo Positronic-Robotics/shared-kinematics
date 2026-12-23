@@ -545,11 +545,6 @@ CAPSULES_ALONE = {
 }
 
 
-SHAPE_FIELDS = {'name', 'a', 'b', 'radius', 'role', 'in_planes', 'hull', 'hull_offsets'}
-# The sha256 of these fields of the linear_4310 table of release 0.1.12
-LINEAR_4310_DIGEST = '2ebe5550a8f33707d326a6038d899323c0656dfbc55ddbaf7a31ba0b581d2704'
-
-
 def arm_with(gripper: sk.GripperTable) -> sk.ArmModel:
     """The arm that carries `gripper`, with the gripper in its self pairs."""
     urdf, arm = {
@@ -565,6 +560,11 @@ def test_a_caller_that_names_no_shape_gets_the_capsules_of_release_0_1_12(name):
     table = sk.gripper_table(name)
     assert [(c.name, c.a, c.b, c.radius, c.role) for c in table.capsules] == CAPSULES_ALONE[name]
     assert all(c.hull is None and c.hull_offsets is None for c in table.capsules)
+
+
+SHAPE_FIELDS = {'name', 'a', 'b', 'radius', 'role', 'in_planes', 'hull', 'hull_offsets'}
+# The sha256 of these fields of the linear_4310 table of release 0.1.12
+LINEAR_4310_DIGEST = '2ebe5550a8f33707d326a6038d899323c0656dfbc55ddbaf7a31ba0b581d2704'
 
 
 def test_the_linear_4310_table_is_that_of_release_0_1_12():
