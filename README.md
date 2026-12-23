@@ -727,9 +727,12 @@ The C++ side has no URDF parser. Python reads the URDF and builds the chain (`ch
   the box, the other bodies and the attachment pairs.
   `link0` is fixed to the mount and stays out of the plane checks. `link1` turns with joint 1, so the box bounds it.
 - **Gripper table** (`grippers/<gripper>.json`): capsules in the flange axes that hold the gripper over its whole grip
-  range. `robotiq_2f85`: one rigid capsule for the housing (to 110 mm from the flange), and on each side one pad
-  capsule for the finger linkage, one for its knuckle (the far end of the linkage) and one for the finger, which bend
-  against a desk. The linkage capsule also holds the knuckle mesh, so the knuckle joins no self pair
+  range. `robotiq_2f85`: one rigid capsule for the housing (to 110 mm from the flange), and on each side one capsule for
+  the finger linkage, one for its knuckle (the far end of the linkage) and one for the finger. The finger bends against
+  a desk, so it is a pad. The knuckle is a pad too: at a tilt it is almost as low as the fingertip, and a rigid knuckle
+  would keep the fingers off a desk. The linkage is rigid at its hull, and keeps the margin of the housing. Its capsule
+  reaches 42 mm past the hull, so without the hulls it is a pad (`role_without_hull`). The linkage capsule also holds
+  the knuckle mesh, so the knuckle joins no self pair
   (`in_self_pairs: false`). Each part has a `hull`; the knuckle and finger hulls move on the arc of the fingers. At the
   opening of the gripper, the lowest hull corner is at the mesh for a tilt of up to 45 degrees, and at most 11 mm below
   it for each tilt up to 90 degrees. `linear_4310` (the YAM gripper): one

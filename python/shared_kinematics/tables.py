@@ -40,6 +40,8 @@ class MountedCapsule(_Frozen):
     hull: list[Vec3] | None = None
     # The offset of the hull by rising opening, from 0 to 1, linear between two rows. None: the hull does not move.
     hull_offsets: list[HullOffset] | None = None
+    # The role in `GripperTable.without_hulls`, where a capsule reaches far past its mesh. None: `role`.
+    role_without_hull: Literal['pad', 'rigid'] | None = None
 
 
 class LinkCapsule(MountedCapsule):
@@ -115,10 +117,12 @@ class GripperTable(_Frozen):
     capsules: list[MountedCapsule]
 
     def without_hulls(self) -> 'GripperTable':
-        """This table with no hull, so a side meets each part at its capsule. A part with `in_self_pairs` false is
-        dropped: another capsule holds its mesh."""
+        """This table with no hull, so a side meets each part at its capsule, with its `role_without_hull`. A part with
+        `in_self_pairs` false is dropped: another capsule holds its mesh."""
         capsules = [
-            MountedCapsule(name=c.name, a=c.a, b=c.b, radius=c.radius, role=c.role, in_planes=c.in_planes)
+            MountedCapsule(
+                name=c.name, a=c.a, b=c.b, radius=c.radius, role=c.role_without_hull or c.role, in_planes=c.in_planes
+            )
             for c in self.capsules
             if c.in_self_pairs
         ]
