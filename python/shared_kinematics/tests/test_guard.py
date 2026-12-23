@@ -121,7 +121,7 @@ def test_a_box_refuses_a_negative_travel_or_margin():
 def test_the_planes_stay_in_the_rig_frame_and_each_arm_reads_them_through_its_base_pose(fr3, low):
     raised = np.eye(4)
     raised[2, 3] = 0.1
-    lifted = sk.load_arm(FR3_URDF, sk.arm_table('fr3'), sk.gripper_table('robotiq_2f85'), base_pose=raised)
+    lifted = sk.load_arm(FR3_URDF, sk.arm_table('fr3'), sk.gripper_table('robotiq_2f85', hulls=True), base_pose=raised)
     box = desk_and_walls(z=0.0)
     at_origin = {r.body: r.distance for r in sk.guard(fr3, box).distances(low).planes if r.side == 'desk'}
     at_lift = {r.body: r.distance for r in sk.guard(lifted, box).distances(low).planes if r.side == 'desk'}
@@ -155,7 +155,9 @@ def test_two_arms_keep_their_clearance_across_the_other_arms_committed_move(fr3,
     facing[0, 3] = 1.4
     a, b = (
         sk.guard(fr3),
-        sk.guard(sk.load_arm(FR3_URDF, sk.arm_table('fr3'), sk.gripper_table('robotiq_2f85'), base_pose=facing)),
+        sk.guard(
+            sk.load_arm(FR3_URDF, sk.arm_table('fr3'), sk.gripper_table('robotiq_2f85', hulls=True), base_pose=facing)
+        ),
     )
     reach = low.copy()
     reach[1] += 0.5
@@ -235,7 +237,9 @@ def gripper_clearance(guard: sk.Guard, q: np.ndarray) -> float:
 
 @pytest.fixture(scope='module')
 def gripper_guard() -> sk.Guard:
-    model = sk.load_arm(FR3_URDF, sk.arm_table('fr3'), sk.gripper_table('robotiq_2f85'), gripper_self_pairs=True)
+    model = sk.load_arm(
+        FR3_URDF, sk.arm_table('fr3'), sk.gripper_table('robotiq_2f85', hulls=True), gripper_self_pairs=True
+    )
     return sk.guard(model)
 
 
@@ -274,7 +278,7 @@ CAMERA_IN_LINK5 = np.array([0.2101, 0.5662, 0.0375, -2.315, 2.5826, 0.5833, -2.3
 
 def camera_guard(self_clearance: float | None) -> sk.Guard:
     camera = sk.Attachment(**ZED_MINI, **ZED_MINI_AXIS, self_clearance=self_clearance)
-    tables = sk.arm_table('fr3'), sk.gripper_table('robotiq_2f85')
+    tables = sk.arm_table('fr3'), sk.gripper_table('robotiq_2f85', hulls=True)
     return sk.guard(sk.load_arm(FR3_URDF, *tables, [camera], gripper_self_pairs=True))
 
 
