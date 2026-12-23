@@ -65,7 +65,7 @@ struct GuardParams {
   double gripper_clearance = 0.01;
   // Clip keeps a target this far inside each joint limit, rad.
   double joint_limit_margin = 0.0;
-  // What a side takes from a move in clip. slide_step always takes only the part toward the side.
+  // What a side takes from a move in clip and in GuardedStream. slide_step always takes only the part toward the side.
   SideRule side_rule = SideRule::kWholeStep;
 };
 
@@ -351,18 +351,21 @@ class Guard {
   // speed_scale lets it, at `sent` and at `read`. So an arm at a side goes on along it. Over the straight step no part
   // falls below its floor of clip, by more than path_tolerance between two checked points. The part that goes is the
   // least motion of the hand, so a step straight into a side leaves no motion along it. No joint turns farther than the
-  // farthest joint of the whole step; the caller applies its joint speed caps again. A self pair and another body cut
-  // the step on its line. A step that nothing cuts comes back bit for bit. The arm has at most
-  // kMostStepJoints joints.
+  // farthest joint of the whole step. A slide gives a joint motion of another, so with `bounds`, the step_bounds of a
+  // RateLimiter, each joint also turns between its bound and rest, or as far as the step to `next` turns it. With none,
+  // the caller applies its joint speed caps again. A self pair and another body cut the step on its line. A step that
+  // nothing cuts comes back bit for bit. The arm has at most kMostStepJoints joints.
   void slide_step(const JointsRef& sent, const JointsRef& read, const JointsRef& next, double dt, Scratch& scratch,
-                  SideStep& out, const std::vector<OtherBody>& others = {}, const Opening& opening = {}) const;
+                  SideStep& out, const std::vector<OtherBody>& others = {}, const Opening& opening = {},
+                  const StepBounds* bounds = nullptr) const;
 
   // slide_step with its own storage.
   SideStep slide_step(const JointsRef& sent, const JointsRef& read, const JointsRef& next, double dt,
-                      const std::vector<OtherBody>& others = {}, const Opening& opening = {}) const {
+                      const std::vector<OtherBody>& others = {}, const Opening& opening = {},
+                      const StepBounds* bounds = nullptr) const {
     Scratch scratch;
     SideStep out;
-    slide_step(sent, read, next, dt, scratch, out, others, opening);
+    slide_step(sent, read, next, dt, scratch, out, others, opening, bounds);
     return out;
   }
 

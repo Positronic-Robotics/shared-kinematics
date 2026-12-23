@@ -302,7 +302,7 @@ inline double Guard::clear_part(Scratch& scratch, const JointsRef& sent, const J
 
 inline void Guard::slide_step(const JointsRef& sent, const JointsRef& read, const JointsRef& next, double dt,
                               Scratch& scratch, SideStep& out, const std::vector<OtherBody>& others,
-                              const Opening& opening) const {
+                              const Opening& opening, const StepBounds* bounds) const {
   for (const JointsRef* q : {&sent, &read, &next}) model_.chain.check_joints(*q);
   require::positive(dt, "dt");
   if (sent.size() > kMostStepJoints)
@@ -315,6 +315,12 @@ inline void Guard::slide_step(const JointsRef& sent, const JointsRef& read, cons
   for (Context* ctx : {&scratch.ctx_, &scratch.read_, &scratch.line_}) context(sized(*ctx), others, opening);
   scratch.near_.reserve(check_count(scratch.ctx_));
   range_from(sent, joint_lower_, joint_upper_, scratch.lowest_, scratch.highest_);
+  if (bounds) {
+    model_.chain.check_joints(bounds->least);
+    model_.chain.check_joints(bounds->most);
+    scratch.lowest_ = scratch.lowest_.cwiseMax((sent + bounds->least).cwiseMin(sent).cwiseMin(next));
+    scratch.highest_ = scratch.highest_.cwiseMin((sent + bounds->most).cwiseMax(sent).cwiseMax(next));
+  }
   out.q = next.cwiseMax(scratch.lowest_).cwiseMin(scratch.highest_);
   out.slowest.reset();
   out.slid = false;

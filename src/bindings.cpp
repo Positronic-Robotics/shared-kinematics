@@ -308,14 +308,16 @@ PYBIND11_MODULE(_core, m) {
            py::arg("opening") = sk::Opening{}, py::call_guard<py::gil_scoped_release>())
       .def("slide_step",
            [](const sk::Guard& guard, const Eigen::VectorXd& sent, const Eigen::VectorXd& read,
-              const Eigen::VectorXd& next, double dt, const Others& others, const sk::Opening& opening) {
-             sk::SideStep step = guard.slide_step(sent, read, next, dt, others, opening);
+              const Eigen::VectorXd& next, double dt, const Others& others, const sk::Opening& opening,
+              const sk::StepBounds* bounds) {
+             sk::SideStep step = guard.slide_step(sent, read, next, dt, others, opening, bounds);
              std::optional<std::string> slowest;
              if (step.slowest) slowest = guard.name_of(*step.slowest);
              return NamedSideStep{std::move(step.q), std::move(slowest), step.slid, step.part};
            },
            py::arg("sent"), py::arg("read"), py::arg("next"), py::arg("dt"),
-           py::arg("others") = Others{}, py::arg("opening") = sk::Opening{}, py::call_guard<py::gil_scoped_release>())
+           py::arg("others") = Others{}, py::arg("opening") = sk::Opening{},
+           py::arg("bounds").none(true) = nullptr, py::call_guard<py::gil_scoped_release>())
       .def("distances",
            py::overload_cast<const Eigen::VectorXd&, const Others&, const sk::Opening&>(&sk::Guard::distances,
                                                                                         py::const_),

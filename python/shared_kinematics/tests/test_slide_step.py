@@ -69,6 +69,21 @@ def test_a_step_into_a_side_keeps_its_part_along_the_side(arm):
     assert out.q[0] - q[0] == pytest.approx(turn[0] + into[0], rel=0.05)
 
 
+def test_a_slide_keeps_the_step_bounds_of_a_limiter(arm):
+    model, q = arm
+    n = len(q)
+    guard = sk.guard(model, sk.Box(sides=[side_that_touches(model, q, FRONT, 0.0, 0.5)]))
+    caps = {'max_speed': np.full(n, 1.0), 'max_accel': np.full(n, 5.0), 'max_dt': 0.01}
+    limiter = sk.RateLimiter(sk.RateLimits(**caps, lower=np.full(n, -4.0), upper=np.full(n, 4.0)))
+    bounds = limiter.step_bounds(q, np.zeros(n), 0.01)
+    near = min(guard.distances(q, opening=0.5).planes, key=lambda row: row.distance)
+    goal = q - 0.1 * np.array(near.gradient) / np.abs(near.gradient).max() + 0.1 * np.eye(n)[0]
+    wish = limiter.step(q, np.zeros(n), goal, 0.01).q
+    out = guard.slide_step(q, q, wish, 0.01, opening=0.5, bounds=bounds)
+    assert out.slid
+    assert np.all(out.q - q <= bounds.most + 1e-10) and np.all(out.q - q >= bounds.least - 1e-10)
+
+
 def hand(model: sk.ArmModel, q: np.ndarray) -> np.ndarray:
     pads = [body.capsule for body in model.bodies if body.role == sk.Role.PAD]
     on_one_link = [pad for pad in pads if pad.link == pads[0].link]
