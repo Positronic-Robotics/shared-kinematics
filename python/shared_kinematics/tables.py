@@ -147,7 +147,15 @@ def arm_table(arm: str) -> ArmTable:
     return ArmTable.model_validate(json.loads(text))
 
 
-def gripper_table(gripper: str) -> GripperTable:
-    """The table of a bundled gripper, for example `robotiq_2f85`."""
+# At a side that was measured with the capsules, a gripper with hulls goes past the surface. So the caller asks for the
+# hulls of each gripper that is not here.
+_HULLS_BY_DEFAULT = frozenset({'linear_4310'})
+
+
+def gripper_table(gripper: str, *, hulls: bool | None = None) -> GripperTable:
+    """The table of a bundled gripper, for example `robotiq_2f85`: with its mesh hulls, or, where `hulls` is false, the
+    table of `without_hulls`. None gives the hulls of `linear_4310` and the capsules alone of each other gripper."""
     text = resources.files(__package__).joinpath('grippers', f'{gripper}.json').read_text()
-    return GripperTable.model_validate(json.loads(text))
+    table = GripperTable.model_validate(json.loads(text))
+    with_hulls = gripper in _HULLS_BY_DEFAULT if hulls is None else hulls
+    return table if with_hulls else table.without_hulls()
