@@ -649,6 +649,20 @@ void a_guard_of_nine_joints_refuses_a_slide() {
   check(refused([&] { Guard(model, {}, toward_part()); }), "a guard with the rule toward_part takes 9 joints");
 }
 
+// The line to the target stops at the side between two points of the check of the move. The slide starts from that stop.
+void a_clip_that_stops_between_two_points_of_its_check_slides_from_the_stop() {
+  const Plane side{"side", SideKind::kSurface, Vector3d::UnitZ(), 0.068835486149817382, 0.0, -0.005};
+  const Guard guard(fr3::model(), {side}, toward_part());
+  VectorXd from(7), to(7);
+  from << 0.63815688015263161, 0.91528105530533099, 0.13025871661795441, -2.8933776039551895, 0.059383611290841867,
+      2.4325172083428592, 0.46744407422908257;
+  to << 0.63704268325952074, 0.79805944842791077, 0.52232332820665628, -1.8977399942105617, 0.10319839706455178,
+      2.4507315516195192, 0.32606502705402085;
+  const ClipResult r = guard.clip(from, to, {}, Opening(1.0));
+  check(r.slid && r.bound_sides == std::vector<std::string>{"side"}, "the clip does not slide along the side");
+  check(most_below(guard, from, r.q, {}, Opening(1.0)) < 1e-6, "the slide goes past the floor of the side");
+}
+
 }  // namespace
 
 int main() {
@@ -668,6 +682,8 @@ int main() {
       {"a_push_into_the_desk_does_not_swing_the_elbow", a_push_into_the_desk_does_not_swing_the_elbow},
       {"a_corner_of_two_sides_leaves_the_way_along_both", a_corner_of_two_sides_leaves_the_way_along_both},
       {"a_turn_at_the_desk_lifts_the_hand", a_turn_at_the_desk_lifts_the_hand},
+      {"a_clip_that_stops_between_two_points_of_its_check_slides_from_the_stop",
+       a_clip_that_stops_between_two_points_of_its_check_slides_from_the_stop},
       {"a_slide_keeps_the_joint_range", a_slide_keeps_the_joint_range},
       {"a_slide_keeps_the_step_bounds", a_slide_keeps_the_step_bounds},
       {"a_self_pair_cuts_the_step_on_its_line", a_self_pair_cuts_the_step_on_its_line},

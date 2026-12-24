@@ -1017,6 +1017,59 @@ class Guard {
     return std::max(1, static_cast<int>(needed));
   }
 
+  // The checks that can be at their floors at a point of a straight move. A plane distance changes by at most
+  // plane_reach_ times the joint motion, so a check that was over its floor at one point needs no look for the part of
+  // the move that this bound gives. A self pair and another body need a look at each point. The looks go forward along
+  // the move.
+  class DueChecks {
+   public:
+    DueChecks(const Guard& guard, const Context& ctx, const std::vector<double>& floors, const Eigen::VectorXd& moved)
+        : floors_(&floors), first_(static_cast<int>(guard.model_.self.pairs.size())) {
+      const int planes = static_cast<int>(guard.planes_.size() * guard.plane_bodies_.size());
+      always_ = first_ > 0 || guard.check_count(ctx) > first_ + planes;
+      from_.assign(planes, 0.0);
+      change_.resize(planes);
+      for (int k = 0; k < planes; ++k)
+        change_[k] = guard.plane_reach_[guard.locate(ctx, first_ + k).body].dot(moved);
+    }
+
+    // Whether check `k` can be below its floor at `part` of the move.
+    bool due(int k, double part) const { return !is_plane(k) || part >= from_[k - first_]; }
+    // Whether a check can be below its floor at `part` of the move.
+    bool any(double part) const {
+      return always_ || std::any_of(from_.begin(), from_.end(), [&](double from) { return part >= from; });
+    }
+    // Take the value of check `k` at `part` of the move, or a lower bound of it.
+    void saw(int k, double part, double value) {
+      if (!is_plane(k)) return;
+      const double over = value - (*floors_)[k] - kFloorRounding;
+      if (over > 0.0) from_[k - first_] = part + over / std::max(change_[k - first_], kFloorRounding);
+    }
+
+   private:
+    bool is_plane(int k) const { return k >= first_ && k < first_ + static_cast<int>(from_.size()); }
+
+    const std::vector<double>* floors_;
+    int first_;                   // the first plane check
+    bool always_;                 // whether a check needs a look at each point
+    std::vector<double> from_;    // per plane check, the part of the move from which it is due
+    std::vector<double> change_;  // per plane check, the most that its distance changes over the move, m
+  };
+
+  // `clear` at `part` of the straight move from `from` to `to`, with a look only at the checks that are due.
+  bool clear_at(Context& ctx, const std::vector<double>& floors, const Eigen::VectorXd& from, const Eigen::VectorXd& to,
+                double part, const Near& near, DueChecks& checks) const {
+    if (!checks.any(part)) return true;
+    pose(ctx, from + part * (to - from));
+    for (int k = 0; k < check_count(ctx); ++k) {
+      if (!checks.due(k, part)) continue;
+      const double value = evaluate(ctx, k, nullptr, floors[k], near);
+      if (value < floors[k]) return false;
+      checks.saw(k, part, value);
+    }
+    return true;
+  }
+
   // The walk of positronic-franka#32: enough samples that a check falls at most path_tolerance below its floor
   // between two of them, at least least_samples, then bisections at the first blocked sample.
   Walk walk(Context& ctx, const std::vector<double>& floors, const Eigen::VectorXd& from,
@@ -1027,10 +1080,11 @@ class Guard {
     if (ctx.other_count > 0) change_over_move = std::max(change_over_move, body_rate_.dot(moved));
     const int samples = std::max(params_.least_samples, samples_for(change_over_move));
     const Near near = near_on_move(ctx, floors, from, moved);
+    DueChecks checks(*this, ctx, floors, moved);
     double safe = 0.0;
     for (int i = 1; i <= samples; ++i) {
       const double s = static_cast<double>(i) / samples;
-      if (clear(ctx, floors, from + s * (to - from), near)) {
+      if (clear_at(ctx, floors, from, to, s, near, checks)) {
         safe = s;
         continue;
       }
