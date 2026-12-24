@@ -85,10 +85,16 @@ inline std::vector<Guard::Shortfall> Guard::line_shortfalls(Context& ctx, const 
   std::vector<Shortfall> worst;
   for (int k = 0; k < static_cast<int>(floors.size()); ++k) worst.push_back({k, 0.0, 1.0});
   bool clear = true;
+  const Eigen::VectorXd moved = step.cwiseAbs();
+  DueChecks checks(*this, ctx, floors, moved);
   const auto look_at = [&](double part) {
+    if (!checks.any(part)) return;
     pose(ctx, from + part * step, false);
     for (int k = static_cast<int>(model_.self.pairs.size()); k < check_count(ctx); ++k) {
-      const double by = (floors[k] - evaluate(ctx, k, nullptr, floors[k])) / part;
+      if (!checks.due(k, part)) continue;
+      const double value = evaluate(ctx, k, nullptr, floors[k]);
+      checks.saw(k, part, value);
+      const double by = (floors[k] - value) / part;
       if (by <= worst[k].by) continue;
       // A move from a floor can dip below it before the first point: then it must not leave toward the side.
       worst[k] = {k, by, part * points < 1.0 ? 0.0 : part};
@@ -98,7 +104,10 @@ inline std::vector<Guard::Shortfall> Guard::line_shortfalls(Context& ctx, const 
   for (int i = 1; i <= points; ++i) look_at(static_cast<double>(i) / points);
   if (clear) {
     const Walk line = walk(ctx, floors, from, from + step);
-    if (line.stopped) look_at(line.blocked);
+    if (line.stopped) {
+      checks = DueChecks(*this, ctx, floors, moved);  // the stop is before the last point
+      look_at(line.blocked);
+    }
   }
   worst.erase(std::remove_if(worst.begin(), worst.end(), [](const Shortfall& at) { return !(at.by > 0.0); }),
               worst.end());
