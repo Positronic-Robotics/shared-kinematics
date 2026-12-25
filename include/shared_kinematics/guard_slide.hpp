@@ -89,8 +89,8 @@ inline std::vector<Guard::Shortfall> Guard::line_shortfalls(Context& ctx, const 
   DueChecks checks(*this, ctx, floors, moved);
   const auto look_at = [&](double part) {
     if (!checks.any(part)) return;
-    pose(ctx, from + part * step, false);
-    for (int k = static_cast<int>(model_.self.pairs.size()); k < check_count(ctx); ++k) {
+    pose(ctx, from + part * step, params_.self_slides);
+    for (int k = params_.self_slides ? 0 : static_cast<int>(model_.self.pairs.size()); k < check_count(ctx); ++k) {
       if (!checks.due(k, part)) continue;
       const double value = evaluate(ctx, k, nullptr, floors[k]);
       checks.saw(k, part, value);
@@ -136,7 +136,7 @@ inline std::optional<Eigen::VectorXd> Guard::hand_slide(Context& ctx, const std:
     const std::vector<Shortfall> shortfalls = line_shortfalls(ctx, floors, from, step, points);
     if (shortfalls.empty()) return from + step;
     for (const Shortfall& at : shortfalls) {
-      pose(ctx, from + at.part * step, false);
+      pose(ctx, from + at.part * step, params_.self_slides);
       const double value = evaluate(ctx, at.check, &gradient);
       const double least = at.part > 0.0 ? gradient.dot(step) + (floors[at.check] - value) / at.part : 0.0;
       rows.push_back({gradient, least + kLift});
@@ -254,8 +254,9 @@ inline void Guard::find_near_checks(Context& ctx, double farthest, std::vector<N
   }
 }
 
-// Holds the sides that the line of `step` from `sent` goes below, at each point of the line, for a step that the caller
-// takes `growth` times. kNoStep when no step keeps the held rows. `line` says what the points of the line find.
+// Holds the sides and the sliding self pairs that the line of `step` from `sent` goes below, at each point of the line,
+// for a step that the caller takes `growth` times. kNoStep when no step keeps the held rows. `line` says what the points
+// of the line find.
 inline NearestStep::Hold Guard::hold_the_line(Scratch& scratch, const JointsRef& sent, double growth,
                                               LineFind& line) const {
   constexpr double kLift = 1e-8;  // aims this far over a floor, m, so that the next pass finds the line clear
@@ -270,11 +271,15 @@ inline NearestStep::Hold Guard::hold_the_line(Scratch& scratch, const JointsRef&
     pose(ctx, scratch.on_line_);
     for (const NearCheck& check : scratch.near_) {
       if (evaluate(ctx, check.check, nullptr, check.floor) >= check.floor) continue;
-      if (locate(ctx, check.check).kind != kPlane) {
+      const Location at = locate(ctx, check.check);
+      if (at.kind == kOther || !slides(at)) {
         line.cut = true;
         continue;
       }
-      line.below_side = locate(ctx, check.check).index;
+      if (at.kind == kPlane)
+        line.below_side = at.index;
+      else
+        line.below_pair = true;
       const double value = evaluate(ctx, check.check, &scratch.gradient_);
       const double rise = (check.floor - value + kLift) / part;
       const double need = (scratch.gradient_.dot(step) + rise) / growth;
@@ -364,10 +369,10 @@ inline void Guard::slide_step(const JointsRef& sent, const JointsRef& read, cons
       if (hold_the_speeds(scratch, sent, lags, dt) == NearestStep::Hold::kNoStep) break;
     }
     const NearestStep::Hold held = hold_the_line(scratch, sent, growth(), line);
-    solved = !line.below_side;
+    solved = !line.below();
     if (solved) break;
     out.slid = true;
-    if (!whole.slowest) whole.slowest = Slowest{Slowest::Kind::kSide, *line.below_side};
+    if (!whole.slowest && line.below_side) whole.slowest = Slowest{Slowest::Kind::kSide, *line.below_side};
     if (held == NearestStep::Hold::kNoStep) break;
   }
 
@@ -377,7 +382,7 @@ inline void Guard::slide_step(const JointsRef& sent, const JointsRef& read, cons
   out.part = out.slid ? growth() : whole.s;
   NearestStep::Vector step = out.slid ? nearest.step() : wish;
   step *= out.part;
-  if (!solved || line.below_side || line.cut) {
+  if (!solved || line.below() || line.cut) {
     const double clear = clear_part(scratch, sent, step);
     out.part *= clear;
     step *= clear;
