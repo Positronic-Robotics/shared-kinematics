@@ -49,6 +49,29 @@ void test_segment_distances() {
   check(cross_sq < 1e-20, "nearly-parallel crossing segments have ~0 distance");
 }
 
+// closest_points_of_segments takes one end for axes that count as parallel. Its distance stays within
+// closest_points_excess of the least distance.
+void test_closest_points_excess() {
+  std::mt19937 rng(5);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  const auto vector = [&] { return Vector3d(u(rng), u(rng), u(rng)); };
+  for (sk::ParallelTest parallel : {sk::ParallelTest::kAngle, sk::ParallelTest::kFranka32}) {
+    double most = 0.0;
+    for (int trial = 0; trial < 200000; ++trial) {
+      const double length1 = 0.3 * std::pow(10.0, u(rng) - 1.0), length2 = 0.3 * std::pow(10.0, u(rng) - 1.0);
+      const Vector3d p1 = 0.2 * vector(), p2 = 0.2 * vector(), way = vector().normalized();
+      const Vector3d turned = (way + std::pow(10.0, 4.0 * u(rng) - 5.0) * vector()).normalized();
+      const Vector3d q1 = p1 + length1 * way, q2 = p2 + (trial % 2 ? length2 : -length2) * turned;
+      const auto [a, b] = sk::closest_points_of_segments(p1, q1, p2, q2, parallel);
+      const double over = (a - b).norm() - std::sqrt(sk::segment_distance_sq(p1, q1, p2, q2));
+      const double bound = sk::closest_points_excess(length1, length2, parallel);
+      check(over > -1e-9 && over < bound + 1e-9, "closest_points_of_segments stays within its excess");
+      most = std::max(most, over / bound);
+    }
+    check(most > 0.1, "the axes seldom count as parallel");
+  }
+}
+
 void test_capsule_overlap_and_touching() {
   const auto rod = one_capsule({0, 0, 0}, {1, 0, 0}, 0.05);
   check(sk::capsules_overlap(rod, one_capsule({0.5, 0.09, 0}, {0.5, 0.09, 0}, 0.05)), "close point overlaps rod");
@@ -297,6 +320,7 @@ void test_input_validation() {
 int main() {
   try {
     test_segment_distances();
+    test_closest_points_excess();
     test_capsule_overlap_and_touching();
     test_capsules_lie_inside();
     test_hull_distance();
