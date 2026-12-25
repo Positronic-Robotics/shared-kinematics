@@ -1022,10 +1022,9 @@ class Guard {
     return std::max(1, static_cast<int>(needed));
   }
 
-  // The checks that can be at their floors at a point of a straight move. A self clearance changes by at most self_rate_
-  // times the joint motion, and a plane distance by plane_reach_ times it. So a check that was over its floor at one
-  // point needs no look for the part of the move that this bound gives. Another body needs a look at each point. The
-  // looks go forward along the move.
+  // The checks that can be at their floors at a point of a straight move. A self clearance changes by at most
+  // self_rate_ times the joint motion, and a plane distance by plane_reach_ times it, so a check over its floor needs
+  // no look for the part of the move that this bound gives. The looks go forward along the move.
   class DueChecks {
    public:
     DueChecks(const Guard& guard, const Context& ctx, const std::vector<double>& floors, const Eigen::VectorXd& moved)

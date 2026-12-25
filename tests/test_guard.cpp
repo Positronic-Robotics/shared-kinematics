@@ -166,26 +166,9 @@ void the_self_clearances_and_rate_bounds_equal_those_of_32() {
   }
 }
 
-// The FR3 with a gripper and a camera on the flange, each in self pairs with two links of the arm.
-shared_kinematics::ArmModel model_with_gripper_and_camera_pairs() {
-  shared_kinematics::ArmModel m = fr3::model();
-  const int gripper = static_cast<int>(m.self.capsules.size()), camera = gripper + 1;
-  m.self.capsules.push_back({"gripper", fr3::kFlange, {0, 0, 0.01}, {0, 0, 0.11}, 0.045});
-  m.self.capsules.push_back({"camera", fr3::kFlange, {0.05, -0.065, 0}, {0.05, 0.065, 0}, 0.023});
-  for (const auto& [link, k] : std::vector<std::pair<int, int>>{{1, 1}, {5, 5}}) {
-    shared_kinematics::SelfPair pair{"link" + std::to_string(link) + "-gripper", {k}, {gripper}};
-    pair.gripper = true;
-    m.self.pairs.push_back(pair);
-    pair = {"link" + std::to_string(link) + "-camera", {k}, {camera}};
-    pair.clearance = 0.02;
-    m.self.pairs.push_back(pair);
-  }
-  return m;
-}
-
 // DueChecks skips a self pair by this bound, at each opening of the gripper.
 void a_self_clearance_changes_by_at_most_the_rate_bounds_times_the_joint_motion() {
-  const Guard guard(model_with_gripper_and_camera_pairs());
+  const Guard guard(fr3::model_with_flange_pairs());
   const std::size_t pairs = guard.model().self.pairs.size();
   std::mt19937 rng(23);
   std::uniform_real_distribution<double> u(0.0, 1.0);
@@ -206,7 +189,7 @@ void a_self_clearance_changes_by_at_most_the_rate_bounds_times_the_joint_motion(
 
 // A clip looks only at the checks that are due. It ends where the walk that looks at each check of each sample ends.
 void a_clip_at_the_self_pairs_ends_where_the_walk_with_every_look_ends() {
-  const Guard guard(model_with_gripper_and_camera_pairs(), {}, joint_margin(0.0));
+  const Guard guard(fr3::model_with_flange_pairs(), {}, joint_margin(0.0));
   const GuardParams& p = guard.params();
   const int pairs = static_cast<int>(guard.model().self.pairs.size());
   std::mt19937 rng(29);
@@ -249,8 +232,8 @@ void a_clip_at_the_self_pairs_ends_where_the_walk_with_every_look_ends() {
   check(stopped > 600, "the moves seldom meet a self pair");
 }
 
-// The axes of the pair count as parallel at first, so its clearance does not show how near the bar comes. The clearance
-// falls at once when the axes turn out of parallel. Franka's test of short capsules has the largest such fall.
+// The clearance of axes that count as parallel falls at once when they turn out of parallel, faster than the rate
+// bounds. Franka's test of short capsules has the largest such fall.
 void a_self_pair_that_turns_out_of_parallel_still_stops_the_move() {
   shared_kinematics::ArmModel m;
   m.chain = shared_kinematics::Chain({{"base", -1, Eigen::Isometry3d::Identity(), -1, Vector3d::UnitZ()},

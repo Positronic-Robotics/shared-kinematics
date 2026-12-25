@@ -193,6 +193,19 @@ inline ArmModel model_with_gripper_hull(bool only = false,
   return m;
 }
 
+// `m` with a gripper and a camera on the flange, each in self pairs with links 1 and 5.
+inline ArmModel model_with_flange_pairs(ArmModel m = model()) {
+  const int gripper = static_cast<int>(m.self.capsules.size()), camera = gripper + 1;
+  m.self.capsules.push_back({"gripper", kFlange, {0, 0, 0.01}, {0, 0, 0.11}, 0.045});
+  m.self.capsules.push_back({"camera", kFlange, {0.05, -0.065, 0}, {0.05, 0.065, 0}, 0.023});
+  for (int link : {1, 5}) {
+    const std::string name = "link" + std::to_string(link);
+    m.self.pairs.push_back({name + "-gripper", {link}, {gripper}, ParallelTest::kAngle, true});
+    m.self.pairs.push_back({name + "-camera", {link}, {camera}, ParallelTest::kAngle, false, 0.02});
+  }
+  return m;
+}
+
 inline const Body& gripper_of(const shared_kinematics::Guard& guard) {
   for (const Body& body : guard.model().bodies)
     if (body.capsule.name == "gripper") return body;
