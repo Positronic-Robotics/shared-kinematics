@@ -843,7 +843,7 @@ void each_numeric_input_refuses_a_value_with_no_meaning() {
   using shared_kinematics::SelfCollision;
   using shared_kinematics::WorldCapsule;
   // A field added to one of these types breaks its binding here, so that it gets its case below.
-  { [[maybe_unused]] const auto& [a, b, c, d, e, f, g, h, i, j, rule] = GuardParams{}; }
+  { [[maybe_unused]] const auto& [a, b, c, d, e, f, g, h, i, j, rule, slides] = GuardParams{}; }
   { [[maybe_unused]] const auto& [name, kind, n, d, pad, rigid] = Plane{}; }
   { [[maybe_unused]] const auto& [name, parent, origin, joint, axis, lower, upper] = Link{}; }
   { [[maybe_unused]] const auto& [name, link, a, b, radius] = Capsule{}; }

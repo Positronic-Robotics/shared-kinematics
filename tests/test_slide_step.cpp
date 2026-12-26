@@ -7,6 +7,7 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -525,11 +526,120 @@ void a_self_pair_cuts_the_step_on_its_line() {
   check(cut == 30, "the steps seldom meet a self pair");
 }
 
+GuardParams sliding_pairs(SideRule rule = SideRule::kTowardPart) {
+  GuardParams p;
+  p.side_rule = rule;
+  p.self_slides = true;
+  return p;
+}
+
+// `model` with `count` of its self pairs at their limits at `q`, or up to 2 mm over them, and the other pairs free.
+shared_kinematics::ArmModel at_pair_limits(shared_kinematics::ArmModel model, const VectorXd& q, int count,
+                                           std::mt19937& rng) {
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  const Distances at = Guard(model).distances(q);
+  std::vector<int> order(model.self.pairs.size());
+  std::iota(order.begin(), order.end(), 0);
+  std::shuffle(order.begin(), order.end(), rng);
+  for (int i = 0; i < static_cast<int>(order.size()); ++i) {
+    shared_kinematics::SelfPair& pair = model.self.pairs[order[i]];
+    pair.gripper = false;
+    const double over = u(rng) < 0.5 ? 0.0 : 0.002 * u(rng);
+    pair.clearance = i < count ? std::max(0.0, at.pairs[order[i]].clearance - over) : 0.0;
+  }
+  return model;
+}
+
+int below_their_limits(const Guard& guard, const VectorXd& from, const VectorXd& to, const Scene& s) {
+  const std::vector<double> floors = clip_floors(guard, from, s.others, s.opening);
+  const std::vector<double> values = guard.check_values(to, s.others, s.opening);
+  int below = 0;
+  for (std::size_t k = 0; k < guard.model().self.pairs.size(); ++k) below += values[k] < floors[k] - 1e-9;
+  return below;
+}
+
+// One to three self pairs at their limits, with and without sides and another body. The end of each step keeps every
+// floor. A self clearance curves along a line, so between two of its points a step can dip below by less than 1 um.
+void a_slide_along_self_pairs_keeps_each_floor() {
+  std::mt19937 rng(31);
+  const shared_kinematics::ArmModel arm = fr3::model_with_flange_pairs(hull_model());
+  for (SideRule rule : {SideRule::kTowardPart, SideRule::kWholeStep}) {
+    int steps_slid = 0, clips_slid = 0, several = 0, with_a_side = 0;
+    double end_deepest = 0.0, step_deepest = 0.0, clip_deepest = 0.0, fastest = 0.0;
+    for (int trial = 0; trial < 2000; ++trial) {
+      Scene s = random_scene(rng, arm, trial % 5 == 0, trial % 2 ? 1.5 : 15.0);
+      if (trial % 3 == 0) s.sides.clear();
+      const Guard guard(at_pair_limits(arm, s.sent, 1 + trial % 3, rng), s.sides, sliding_pairs(rule));
+      const SideStep step = guard.slide_step(s.sent, s.read, s.next, s.dt, s.others, s.opening);
+      const ClipResult clip = guard.clip(s.sent, s.next, s.others, s.opening);
+      if (trial % 2) {
+        step_deepest = std::max(step_deepest, most_below(guard, s.sent, step.q, s.others, s.opening));
+        const std::vector<double> floors = clip_floors(guard, s.sent, s.others, s.opening);
+        const std::vector<double> values = guard.check_values(step.q, s.others, s.opening);
+        for (std::size_t k = 0; k < values.size(); ++k) end_deepest = std::max(end_deepest, floors[k] - values[k]);
+      }
+      clip_deepest = std::max(clip_deepest, most_below(guard, s.sent, clip.q, s.others, s.opening));
+      for (const VectorXd& q : {s.sent, s.read})
+        fastest = std::max(fastest, most_past_the_speed(guard, q, step.q - s.sent, s.dt, s.opening.start));
+      check((step.q - s.sent).cwiseAbs().maxCoeff() <= (s.next - s.sent).cwiseAbs().maxCoeff() * (1 + 1e-12),
+            "a step turns a joint farther than the fastest joint of the wish");
+      const int below = below_their_limits(guard, s.sent, s.next, s);
+      steps_slid += step.slid && below > 0;
+      clips_slid += clip.slid && clip.self_bound;
+      several += clip.slid && below > 1;
+      with_a_side += clip.slid && clip.self_bound && !clip.bound_sides.empty();
+    }
+    std::cout << "  " << steps_slid << " steps and " << clips_slid << " clips of 2000 slide at a self pair, " << several
+              << " at several, " << with_a_side << " at a side too; deepest " << step_deepest * 1e9 << " nm and "
+              << clip_deepest * 1e6 << " um below a floor\n";
+    check(steps_slid > 500 && clips_slid > 500 && several > 200 && with_a_side > 50, "the moves seldom slide");
+    check(end_deepest < 2e-9, "a step ends " + str(end_deepest) + " m below a floor");
+    check(step_deepest < 1e-6, "a step goes " + str(step_deepest) + " m below a floor");
+    check(clip_deepest < GuardParams().path_tolerance, "a clip goes " + str(clip_deepest) + " m below a floor");
+    check(fastest < 1e-10, "a step goes " + str(fastest) + " m past the speed of the box");
+  }
+}
+
+// The camera is at its limit to link 5. The target asks for motion along the limit, and into it or away from it.
+void a_target_along_or_away_from_the_own_link_moves_the_arm() {
+  std::mt19937 rng(37);
+  std::normal_distribution<double> n(0.0, 1.0);
+  const shared_kinematics::ArmModel arm = fr3::model_with_flange_pairs();
+  const std::size_t pair = arm.self.pairs.size() - 1;
+  for (int trial = 0; trial < 200; ++trial) {
+    const VectorXd q = fr3::low() + 0.2 * VectorXd::NullaryExpr(7, [&] { return n(rng); });
+    const Distances at = Guard(arm).distances(q);
+    shared_kinematics::ArmModel model = arm;
+    model.self.pairs = {arm.self.pairs[pair]};
+    model.self.pairs[0].clearance = at.pairs[pair].clearance;
+    const Guard slides(model, {}, sliding_pairs()), stops(model, {}, toward_part());
+    const VectorXd up = at.pairs[pair].gradient.normalized();
+    VectorXd along = VectorXd::NullaryExpr(7, [&] { return n(rng); });
+    along = 0.004 * (along - along.dot(up) * up).normalized();
+    const VectorXd into = q + along - 0.002 * up, away = q + along + 0.002 * up;
+    shared_kinematics::HoldCount count;
+    const ClipResult clip = slides.clip(q, into);
+    count.hold(clip);
+    check(clip.slid && clip.self_bound && count.self_pairs() == 1, "the count does not see a self pair that slides");
+    check((clip.q - q).dot(along) > 0.5 * along.squaredNorm(), "a clip along the own link does not move");
+    check((stops.clip(q, into).q - q).norm() < 0.1 * along.norm(), "the arm does not stop without self_slides");
+    const SideStep step = slides.slide_step(q, q, into, 0.01);
+    check(step.slid && !step.slowest, "a step at a self pair names a side");
+    check((step.q - q).dot(along) > 0.5 * along.squaredNorm(), "a step along the own link does not move");
+    check(slides.clip(q, away).q == away && slides.slide_step(q, q, away, 0.01).q == away,
+          "a move away from the own link is cut");
+  }
+}
+
 void a_step_after_the_first_takes_no_heap_memory() {
   std::mt19937 rng(7);
   const shared_kinematics::ArmModel model = hull_model();
-  for (bool other_body : {false, true}) {
-    const Guard guard(model, fr3::box());
+  const Guard box_guard(model, fr3::box());
+  const shared_kinematics::ArmModel paired = at_pair_limits(fr3::model_with_flange_pairs(model), fr3::low(), 3, rng);
+  const Guard pair_guard(paired, fr3::box(), sliding_pairs());
+  for (const auto& [guard_at, other_body] :
+       {std::pair{&box_guard, false}, std::pair{&box_guard, true}, std::pair{&pair_guard, true}}) {
+    const Guard& guard = *guard_at;
     std::vector<Scene> scenes;
     for (int i = 0; i < 400; ++i) {
       scenes.push_back(random_scene(rng, model, other_body, 1.5));
@@ -687,6 +797,9 @@ int main() {
       {"a_slide_keeps_the_joint_range", a_slide_keeps_the_joint_range},
       {"a_slide_keeps_the_step_bounds", a_slide_keeps_the_step_bounds},
       {"a_self_pair_cuts_the_step_on_its_line", a_self_pair_cuts_the_step_on_its_line},
+      {"a_slide_along_self_pairs_keeps_each_floor", a_slide_along_self_pairs_keeps_each_floor},
+      {"a_target_along_or_away_from_the_own_link_moves_the_arm",
+       a_target_along_or_away_from_the_own_link_moves_the_arm},
       {"a_step_after_the_first_takes_no_heap_memory", a_step_after_the_first_takes_no_heap_memory},
       {"a_random_clip_keeps_its_floors", a_random_clip_keeps_its_floors},
       {"a_clip_of_a_push_into_the_desk_keeps_the_hand_over_its_target",

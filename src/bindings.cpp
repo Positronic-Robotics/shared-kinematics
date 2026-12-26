@@ -195,16 +195,17 @@ PYBIND11_MODULE(_core, m) {
   py::class_<sk::GuardParams>(m, "GuardParams")
       .def(py::init([](double path_tolerance, int least_samples, int bisections, double approach_gain,
                        double touch_speed, double other_clearance, double swept_spacing, int max_swept_samples,
-                       double gripper_clearance, double joint_limit_margin, sk::SideRule side_rule) {
+                       double gripper_clearance, double joint_limit_margin, sk::SideRule side_rule, bool self_slides) {
              return sk::GuardParams{path_tolerance,  least_samples, bisections,        approach_gain,     touch_speed,
                                     other_clearance, swept_spacing, max_swept_samples, gripper_clearance,
-                                    joint_limit_margin, side_rule};
+                                    joint_limit_margin, side_rule, self_slides};
            }),
            py::kw_only(), py::arg("path_tolerance") = 0.001, py::arg("least_samples") = 16,
            py::arg("bisections") = 8, py::arg("approach_gain") = 2.0, py::arg("touch_speed") = 0.05,
            py::arg("other_clearance") = 0.05, py::arg("swept_spacing") = 0.01, py::arg("max_swept_samples") = 64,
            py::arg("gripper_clearance") = sk::GuardParams{}.gripper_clearance,
-           py::arg("joint_limit_margin") = 0.0, py::arg("side_rule") = sk::GuardParams{}.side_rule)
+           py::arg("joint_limit_margin") = 0.0, py::arg("side_rule") = sk::GuardParams{}.side_rule,
+           py::arg("self_slides") = sk::GuardParams{}.self_slides)
       .def_readonly("path_tolerance", &sk::GuardParams::path_tolerance)
       .def_readonly("least_samples", &sk::GuardParams::least_samples)
       .def_readonly("bisections", &sk::GuardParams::bisections)
@@ -215,7 +216,8 @@ PYBIND11_MODULE(_core, m) {
       .def_readonly("max_swept_samples", &sk::GuardParams::max_swept_samples)
       .def_readonly("gripper_clearance", &sk::GuardParams::gripper_clearance)
       .def_readonly("joint_limit_margin", &sk::GuardParams::joint_limit_margin)
-      .def_readonly("side_rule", &sk::GuardParams::side_rule);
+      .def_readonly("side_rule", &sk::GuardParams::side_rule)
+      .def_readonly("self_slides", &sk::GuardParams::self_slides);
 
   py::class_<sk::WorldCapsule>(m, "WorldCapsule")
       .def(py::init<Eigen::Vector3d, Eigen::Vector3d, double>(), py::arg("a"), py::arg("b"), py::arg("radius"))

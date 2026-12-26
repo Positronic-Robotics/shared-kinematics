@@ -67,6 +67,8 @@ struct GuardParams {
   double joint_limit_margin = 0.0;
   // What a side takes from a move in clip and in GuardedStream. slide_step always takes only the part toward the side.
   SideRule side_rule = SideRule::kWholeStep;
+  // Whether a self pair turns a move along its limit, as a side does. Off, it stops the move there.
+  bool self_slides = false;
 };
 
 // A capsule in the rig frame, for example a part of the other arm.
@@ -126,8 +128,8 @@ struct ScaleBound {
 struct SideStep {
   Eigen::VectorXd q;               // the joints after the step
   std::optional<Slowest> slowest;  // the side or the other body that takes the most of the step; none for neither
-  // A side took the part toward it out of the step. False with a side in `slowest` when no step keeps every bound: then
-  // the step slows as a whole, as with speed_scale.
+  // A side, or a self pair with self_slides, took the part toward it out of the step. False with a side in `slowest`
+  // when no step keeps every bound: then the step slows as a whole, as with speed_scale.
   bool slid = false;
   double part = 1.0;  // the part that the step keeps on its line at a self pair, another body or its fastest joint
 };
@@ -266,8 +268,8 @@ class Guard {
   // The target is q_to with each joint kept joint_limit_margin inside its limits, or at its value at q_from when
   // q_from is past that. The result is the point of the straight joint move from q_from to the target farthest
   // along it whose path keeps each check at its floor. The floor of a check is its limit, or its value at q_from
-  // less kFloorRounding when that is less. When a side or another body stops the move, one slide drops the rest of
-  // the move along the binding checks and walks again.
+  // less kFloorRounding when that is less. When a side, another body or a self pair with self_slides stops the move,
+  // one slide drops the rest of the move along the binding checks and walks again.
   ClipResult clip(const Eigen::VectorXd& q_from, const Eigen::VectorXd& q_to,
                   const std::vector<OtherBody>& others = {}, const Opening& opening = {}) const {
     model_.chain.check_joints(q_from);
@@ -291,7 +293,7 @@ class Guard {
     const std::vector<int> binding = failing(ctx, floors, q_from + first.blocked * (target - q_from));
     note_binding(ctx, binding, result);
     const bool slide =
-        std::any_of(binding.begin(), binding.end(), [&](int k) { return locate(ctx, k).kind != kSelf; });
+        std::any_of(binding.begin(), binding.end(), [&](int k) { return slides(locate(ctx, k)); });
     if (!slide) return result;
     if (params_.side_rule == SideRule::kTowardPart)
       take_slide(ctx, floors, q_from, hand_slide(ctx, floors, q_from, target, lowest, highest), target, result);
@@ -520,6 +522,9 @@ class Guard {
       if (std::find(theirs.begin(), theirs.end(), j) == theirs.end()) joints.push_back(j);
     model_.chain.reach_bounds(moving.link, std::max(moving.a.norm(), moving.b.norm()), joints, self_rate_);
   }
+
+  // Whether a check that stops a clip turns the move along its limit.
+  bool slides(const Location& at) const { return at.kind != kSelf || params_.self_slides; }
 
   static double allowance_of(const Plane& plane, Role role) {
     return role == Role::kPad ? plane.pad_allowance : plane.rigid_allowance;
@@ -1164,10 +1169,12 @@ class Guard {
   std::optional<Eigen::VectorXd> hand_slide(Context& ctx, const std::vector<double>& floors,
                                             const Eigen::VectorXd& from, const Eigen::VectorXd& target,
                                             const Eigen::VectorXd& lowest, const Eigen::VectorXd& highest) const;
-  // What the points of the line of a step find: a side that the line goes below, and whether a self pair or another
-  // body cuts it.
+  // What the points of the line of a step find: a side that the line goes below, whether it goes below a self pair that
+  // slides, and whether another self pair or another body cuts it.
   struct LineFind {
     std::optional<int> below_side;
+    bool below_pair = false;
+    bool below() const { return below_side || below_pair; }
     bool cut = false;
   };
   void side_gradient(const Context& ctx, const SidePoint& at, Eigen::VectorXd& gradient) const;

@@ -134,3 +134,21 @@ def test_a_step_with_no_meaning_is_refused(arm):
     ]:
         with pytest.raises(ValueError):
             guard.slide_step(sent, read, to, dt)
+
+
+def test_a_self_pair_turns_a_move_only_with_self_slides(arm):
+    model, q = arm
+    rows = sk.guard(model).distances(q).pairs
+    k = min(range(len(rows)), key=lambda i: rows[i].clearance)
+    collision = sk.SelfCollision(model.self_collision.capsules, [model.self_collision.pairs[k]], rows[k].clearance)
+    at_limit = sk.ArmModel(model.chain, model.bodies, collision, model.base_pose)
+    up = rows[k].gradient / np.linalg.norm(rows[k].gradient)
+    along = 0.004 * np.linalg.svd(up[None])[2][-1]
+    into = q + along - 0.002 * up
+    box = sk.Box(sides=[], side_rule='toward_part')
+    stops, slides = (sk.guard(at_limit, box, sk.GuardParams(self_slides=on)) for on in (False, True))
+    for guard, moves in ((stops, False), (slides, True)):
+        clip, step = guard.clip(q, into), guard.slide_step(q, q, into, 0.01)
+        assert clip.self_bound and clip.slid == step.slid == moves
+        for end in (clip.q, step.q):
+            assert ((end - q) @ along > 0.5 * along @ along) == moves

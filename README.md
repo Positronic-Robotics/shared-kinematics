@@ -92,9 +92,14 @@ away. So a step straight into a side gives no motion along it, and a push on one
 tilt it. A joint motion that hardly moves the hand has a weight of its own, so a slide does not swing the elbow of an
 arm with seven joints.
 
-A self pair and another body do not turn a step. They cut it on its line, as `speed_scale` and `clip` do. `slid` says
-that the step left its line, `part` is the factor of a step cut on it, and `slowest` names the side or the body. When
-no step meets all the bounds, the step slows as a whole on its line: `slid` is then false, with a side in `slowest`.
+A self pair and another body do not turn a step. They cut it on its line, as `speed_scale` and `clip` do. With
+`GuardParams.self_slides`, a self pair turns it: the step loses only its part toward the limit of the pair, and the arm
+goes on along its own link or away from it. `clip` does the same by its side rule, and `self_bound` still says that a
+self pair stopped the move. Between two points of its check, the line of a slid step can dip below such a limit by less
+than `path_tolerance`; its end does not. A clip that slides takes much more processor time than one that stops. `slid`
+says that the step left its line, `part` is the factor of a step cut on it, and `slowest` names the side or the body.
+When no step meets all the bounds, the step slows as a whole on its line: `slid` is then false, with a side in
+`slowest`.
 
 A slide gives a joint motion of another joint. With `bounds`, the `step_bounds` of a `RateLimiter` or a `JointStream`,
 each joint also turns between its bound and rest, so the slide keeps its speed cap, its acceleration cap and its range
@@ -528,7 +533,7 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `ScaleResult` | `s: float`, `slowest: str \| None` (a side name, or `other:<index>`) |
 | `SideStep` | `q` (the joints to send), `slowest: str \| None` (as in `ScaleResult`), `slid: bool` (the step left its line), `part: float` |
 | `Distances` | `planes: list[PlaneDistance]`, `pairs: list[PairDistance]`, `others: list[OtherDistance]`; each row has its gradient |
-| `GuardParams` | `path_tolerance=0.001`, `least_samples=16`, `bisections=8`, `approach_gain=2.0`, `touch_speed=0.05`, `other_clearance=0.05`, `swept_spacing=0.01`, `max_swept_samples=64`, `gripper_clearance=0.01`, `joint_limit_margin=0.0` (rad), `side_rule=SideRule.WHOLE_STEP` |
+| `GuardParams` | `path_tolerance=0.001`, `least_samples=16`, `bisections=8`, `approach_gain=2.0`, `touch_speed=0.05`, `other_clearance=0.05`, `swept_spacing=0.01`, `max_swept_samples=64`, `gripper_clearance=0.01`, `joint_limit_margin=0.0` (rad), `side_rule=SideRule.WHOLE_STEP`, `self_slides=False` |
 | `Box` | `sides: list[Side]`, `finger_bend_travel: float = 0.0`, `margin: float = 0.005`, `pad_margin: float = 0.0`, `touch_speed: float = 0.05` (m/s), `press_cap: float = 10.0` (N), `side_rule: 'whole_step' \| 'toward_part' = 'whole_step'` |
 | `Side` | `name: str`, `kind: 'surface' \| 'virtual'`, `n: (x, y, z)`, `d: float` |
 | `RateLimiter` | `(limits: RateLimits)`; `step(q, dq, goal, dt: float) -> RateStep`; `step_bounds(q, dq, dt: float) -> StepBounds`; `step_scale(q, dq_step, dt: float) -> float`; `goal_within_range(q, goal) -> ndarray`; static `stop_speed(distance, dt, accel, offset=0.0) -> float` (each argument a number or an array; arrays give an array; `dt` 0 gives `sqrt(2 accel distance) - offset`, the most speed of any `dt`) |
