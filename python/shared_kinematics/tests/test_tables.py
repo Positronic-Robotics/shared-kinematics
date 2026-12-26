@@ -12,7 +12,7 @@ from shared_kinematics.tables import MountedCapsule
 from shared_kinematics.urdf import origin_matrix
 
 trimesh = pytest.importorskip('trimesh')
-pytest.importorskip('scipy')
+cKDTree = pytest.importorskip('scipy.spatial').cKDTree
 
 MESHES = REPO / 'data' / 'meshes'
 FRANKA = REPO / 'data' / 'franka_description'
@@ -262,6 +262,44 @@ def test_the_linear_4310_capsules_cover_its_meshes_over_the_finger_slide(opening
         finger = [c for c in table.capsules if c.name == f'{side}_finger']
         assert [c.role for c in finger] == ['pad']
         assert outside(tool.linear_4310_finger(side, opening), finger).max() <= 0.0
+
+
+@pytest.mark.parametrize('opening', [0.0, 0.01, 0.0237, 0.04, 0.0475])
+def test_the_linear_4310_self_capsules_cover_its_meshes_over_the_finger_slide(opening):
+    tool = fit_tool()
+    capsules = sk.gripper_table('linear_4310').self_capsules
+    meshes = {
+        'gripper.stl': tool.transform(*tool.LINEAR_4310_HOUSING),
+        **{f'tip_{side}.stl': tool.linear_4310_finger_pose(side, opening) for side in ('left', 'right')},
+    }
+    for mesh, pose in meshes.items():
+        points = surface(trimesh.load(MESHES / 'linear_4310' / mesh), seed=3) @ pose[:3, :3].T + pose[:3, 3]
+        assert outside(points, capsules).max() <= 0.0
+
+
+def mesh_gap_to_the_base(q: np.ndarray, opening: float) -> float:
+    """The least distance between the surface points of the linear_4310 and those of the YAM base, m."""
+    tool = fit_tool()
+    chain = yam_with_linear_4310().chain
+    flange = chain.frames(q)[chain.find('link6')]
+
+    def placed(mesh: str, pose: np.ndarray) -> np.ndarray:
+        return surface(trimesh.load(MESHES / mesh), seed=5) @ pose[:3, :3].T + pose[:3, 3]
+
+    gripper = [placed('linear_4310/gripper.stl', flange @ tool.transform(*tool.LINEAR_4310_HOUSING))]
+    for side in ('left', 'right'):
+        gripper.append(placed(f'linear_4310/tip_{side}.stl', flange @ tool.linear_4310_finger_pose(side, opening)))
+    base = cKDTree(placed('yam/base.stl', tool.transform(*tool.YAM_LINKS['base'])))
+    return float(base.query(np.vstack(gripper))[0].min())
+
+
+def test_the_yam_guard_lets_the_gripper_reach_near_the_base_while_the_meshes_stay_far_apart():
+    q = np.radians([80.9, 58.65, 42.0, -66.15, 12.1, 69.05])
+    assert min(mesh_gap_to_the_base(q, opening) for opening in (0.0, 0.0237, 0.0475)) > 0.07
+    model = yam_with_linear_4310()
+    names = [p.name for p in model.self_collision.pairs]
+    pair = sk.guard(model).distances(q).pairs[names.index('base-gripper')]
+    assert pair.clearance > 0.05
 
 
 def linear_4310_mesh_vertices(opening: float) -> dict[str, np.ndarray]:
@@ -591,7 +629,7 @@ def test_a_table_without_hulls_guards_as_its_capsules_alone(name):
         MountedCapsule(name=part, a=a, b=b, radius=radius, role=role)
         for part, a, b, radius, role in CAPSULES_ALONE[name]
     ]
-    alone = sk.GripperTable(gripper=name, mount=table.mount, capsules=capsules)
+    alone = sk.GripperTable(gripper=name, mount=table.mount, capsules=capsules, self_capsules=table.self_capsules)
     sides = [
         sk.Side(name='desk', kind='surface', n=(0.0, 0.0, 1.0), d=0.0),
         sk.Side(name='front', kind='virtual', n=(-1.0, 0.0, 0.0), d=0.4),
