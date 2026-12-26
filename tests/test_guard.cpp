@@ -166,6 +166,88 @@ void the_self_clearances_and_rate_bounds_equal_those_of_32() {
   }
 }
 
+// DueChecks skips a self pair by this bound, at each opening of the gripper.
+void a_self_clearance_changes_by_at_most_the_rate_bounds_times_the_joint_motion() {
+  const Guard guard(fr3::model_with_flange_pairs());
+  const std::size_t pairs = guard.model().self.pairs.size();
+  std::mt19937 rng(23);
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  std::vector<double> most(pairs, 0.0);
+  for (int trial = 0; trial < 20000; ++trial) {
+    const VectorXd from = fr3::random_q(rng), way = fr3::random_q(rng) - from;
+    const VectorXd to = from + std::pow(10.0, -4.0 * u(rng)) * way;
+    const double bound = guard.self_rate_bounds().dot((to - from).cwiseAbs());
+    const std::vector<double> a = guard.check_values(from), b = guard.check_values(to);
+    check(guard.check_values(from, {}, u(rng)) == a, "a self clearance changes with the opening");
+    for (std::size_t k = 0; k < pairs; ++k) {
+      most[k] = std::max(most[k], std::abs(b[k] - a[k]) / bound);
+      check(std::abs(b[k] - a[k]) <= bound + 1e-9, "pair " + guard.model().self.pairs[k].name + " changes faster");
+    }
+  }
+  check(*std::min_element(most.begin(), most.end()) > 0.05, "a pair seldom moves");
+}
+
+// A clip looks only at the checks that are due. It ends where the walk that looks at each check of each sample ends.
+void a_clip_at_the_self_pairs_ends_where_the_walk_with_every_look_ends() {
+  const Guard guard(fr3::model_with_flange_pairs(), {}, joint_margin(0.0));
+  const GuardParams& p = guard.params();
+  const int pairs = static_cast<int>(guard.model().self.pairs.size());
+  std::mt19937 rng(29);
+  std::normal_distribution<double> n(0.0, 1.0);
+  int stopped = 0;
+  for (int trial = 0; trial < 3000; ++trial) {
+    VectorXd from = fr3::random_q(rng), to = fr3::random_q(rng);
+    if (trial % 2) {
+      // A short move from a point near the stop of a long one.
+      double stop = guard.clip(from, to).fraction;
+      while (stop == 1.0) {
+        from = fr3::random_q(rng), to = fr3::random_q(rng);
+        stop = guard.clip(from, to).fraction;
+      }
+      from += std::max(0.0, stop - 0.002 * std::abs(n(rng))) * (to - from);
+      const VectorXd way = 0.03 * VectorXd::NullaryExpr(7, [&] { return n(rng); });
+      to = (from + way).cwiseMax(guard.joint_lower()).cwiseMin(guard.joint_upper());
+    }
+    std::vector<double> floors = guard.check_values(from);
+    for (int k = 0; k < pairs; ++k) floors[k] = std::min(guard.self_pair_limit(k), floors[k] - 1e-9);
+    const auto clear = [&](double part) {
+      const std::vector<double> values = guard.check_values(from + part * (to - from));
+      return std::equal(floors.begin(), floors.end(), values.begin(), std::less_equal<>());
+    };
+    const double change = guard.self_rate_bounds().dot((to - from).cwiseAbs());
+    const int samples = std::max(p.least_samples, static_cast<int>(std::ceil(change / (2 * p.path_tolerance))));
+    double safe = 1.0;
+    for (int i = 1; i <= samples && safe == 1.0; ++i) {
+      if (clear(static_cast<double>(i) / samples)) continue;
+      double open = static_cast<double>(i - 1) / samples, blocked = static_cast<double>(i) / samples;
+      for (int b = 0; b < p.bisections; ++b) (clear(0.5 * (open + blocked)) ? open : blocked) = 0.5 * (open + blocked);
+      safe = open;
+    }
+    const ClipResult out = guard.clip(from, to);
+    stopped += safe < 1.0;
+    check(std::abs(out.fraction - safe) < 1e-12,
+          "trial " + std::to_string(trial) + " stops at " + str(out.fraction) + ", and the full walk at " + str(safe));
+  }
+  std::cout << "  " << stopped << " of 3000 moves stop\n";
+  check(stopped > 600, "the moves seldom meet a self pair");
+}
+
+// The clearance of axes that count as parallel falls at once when they turn out of parallel, faster than the rate
+// bounds. Franka's test of short capsules has the largest such fall.
+void a_self_pair_that_turns_out_of_parallel_still_stops_the_move() {
+  shared_kinematics::ArmModel m;
+  m.chain = shared_kinematics::Chain({{"base", -1, Eigen::Isometry3d::Identity(), -1, Vector3d::UnitZ()},
+                                      {"bar", 0, Eigen::Isometry3d::Identity(), 0, Vector3d::UnitZ()}});
+  m.self.capsules = {{"bar", 1, {0, 0, 0}, {0.01, 0, 0}, 0.0}, {"rail", 0, {-0.005, 0.05, 0}, {0.015, 0.05, 0}, 0.0}};
+  m.self.pairs = {{"bar-rail", {0}, {1}, shared_kinematics::ParallelTest::kFranka32}};
+  m.self.clearance = 0.05 - 4.9e-5;
+  const Guard guard(m);
+  const VectorXd from = VectorXd::Constant(1, 0.0040), to = VectorXd::Constant(1, 0.0080);
+  check(guard.check_values(from)[0] == 0.05, "the axes do not count as parallel at the start");
+  const ClipResult out = guard.clip(from, to);
+  check(out.self_bound && out.q(0) < 0.0052, "the move goes on to " + str(out.q(0)) + " rad");
+}
+
 // ---- Parity with positronic-franka#32 ---------------------------------------------------------------------
 
 struct Parity {
@@ -1288,6 +1370,12 @@ int main() {
       {"the_point_velocity_and_jacobian_are_the_derivative_of_the_point_position",
        the_point_velocity_and_jacobian_are_the_derivative_of_the_point_position},
       {"the_self_clearances_and_rate_bounds_equal_those_of_32", the_self_clearances_and_rate_bounds_equal_those_of_32},
+      {"a_self_clearance_changes_by_at_most_the_rate_bounds_times_the_joint_motion",
+       a_self_clearance_changes_by_at_most_the_rate_bounds_times_the_joint_motion},
+      {"a_clip_at_the_self_pairs_ends_where_the_walk_with_every_look_ends",
+       a_clip_at_the_self_pairs_ends_where_the_walk_with_every_look_ends},
+      {"a_self_pair_that_turns_out_of_parallel_still_stops_the_move",
+       a_self_pair_that_turns_out_of_parallel_still_stops_the_move},
       {"with_no_box_clip_equals_the_walk_of_32_on_synthetic_moves",
        with_no_box_clip_equals_the_walk_of_32_on_synthetic_moves},
       {"with_no_box_clip_equals_the_walk_of_32_on_the_recorded_replay",

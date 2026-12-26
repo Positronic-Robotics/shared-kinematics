@@ -26,6 +26,7 @@ enum class ParallelTest {
   kAngle,     // the squared sine of the angle between the axes is below 1e-12
   kFranka32,  // a * e - b * b <= 1e-12, as positronic-franka#32 tests it; the FR3 self pairs keep it
 };
+inline constexpr double kParallelBelow = 1e-12;  // the limit of both tests
 
 // The closest points of segments [p1, q1] and [p2, q2] (Ericson, Real-Time Collision Detection, 5.1.9).
 // A segment of zero length is a point.
@@ -41,7 +42,7 @@ inline std::pair<Eigen::Vector3d, Eigen::Vector3d> closest_points_of_segments(
   if (e <= kPoint) return {p1 + std::clamp(-c / a, 0.0, 1.0) * d1, p2};
   const double b = d1.dot(d2);
   const double denom = a * e - b * b;
-  const double parallel_below = parallel == ParallelTest::kAngle ? 1e-12 * a * e : 1e-12;
+  const double parallel_below = parallel == ParallelTest::kAngle ? kParallelBelow * a * e : kParallelBelow;
   double s = denom > parallel_below ? std::clamp((b * f - c * e) / denom, 0.0, 1.0) : 0.0;
   double t = (b * s + f) / e;
   if (t < 0.0) {
@@ -52,6 +53,14 @@ inline std::pair<Eigen::Vector3d, Eigen::Vector3d> closest_points_of_segments(
     s = std::clamp((b - c) / a, 0.0, 1.0);
   }
   return {p1 + s * d1, p2 + t * d2};
+}
+
+// The most that the distance between closest_points_of_segments exceeds the least distance, for segments of these
+// lengths. Axes that count as parallel give one point of the segments, which the angle between them can put too far.
+inline double closest_points_excess(double length1, double length2, ParallelTest parallel = ParallelTest::kAngle) {
+  const double least_sine = std::sqrt(kParallelBelow);
+  const double sine = parallel == ParallelTest::kAngle ? least_sine : least_sine / (length1 * length2);
+  return 2.0 * std::max(length1, length2) * std::min(sine, 1.0);
 }
 
 // Squared distance from point p to segment [a, b], with no fixed length tolerance.

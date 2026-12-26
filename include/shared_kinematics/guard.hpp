@@ -228,12 +228,17 @@ class Guard {
       if (body.in_planes) plane_rate_ = plane_rate_.cwiseMax(plane_reach_[i]);
     }
     self_rate_ = Eigen::VectorXd::Zero(nj);
-    for (const SelfPair& pair : model_.self.pairs)
+    for (const SelfPair& pair : model_.self.pairs) {
+      double excess = 0.0;
       for (int i : pair.a)
         for (int j : pair.b) {
-          add_self_rate(model_.self.capsules[j], model_.self.capsules[i]);
-          add_self_rate(model_.self.capsules[i], model_.self.capsules[j]);
+          const Capsule &a = model_.self.capsules[i], &b = model_.self.capsules[j];
+          add_self_rate(b, a);
+          add_self_rate(a, b);
+          excess = std::max(excess, closest_points_excess((a.b - a.a).norm(), (b.b - b.a).norm(), pair.parallel));
         }
+      self_excess_.push_back(excess);
+    }
   }
 
   const ArmModel& model() const { return model_; }
@@ -1017,43 +1022,44 @@ class Guard {
     return std::max(1, static_cast<int>(needed));
   }
 
-  // The checks that can be at their floors at a point of a straight move. A plane distance changes by at most
-  // plane_reach_ times the joint motion, so a check that was over its floor at one point needs no look for the part of
-  // the move that this bound gives. A self pair and another body need a look at each point. The looks go forward along
-  // the move.
+  // The checks that can be at their floors at a point of a straight move. A self clearance changes by at most
+  // self_rate_ times the joint motion, and a plane distance by plane_reach_ times it, so a check over its floor needs
+  // no look for the part of the move that this bound gives. The looks go forward along the move.
   class DueChecks {
    public:
     DueChecks(const Guard& guard, const Context& ctx, const std::vector<double>& floors, const Eigen::VectorXd& moved)
-        : floors_(&floors), first_(static_cast<int>(guard.model_.self.pairs.size())) {
-      const int planes = static_cast<int>(guard.planes_.size() * guard.plane_bodies_.size());
-      always_ = first_ > 0 || guard.check_count(ctx) > first_ + planes;
-      from_.assign(planes, 0.0);
-      change_.resize(planes);
-      for (int k = 0; k < planes; ++k)
-        change_[k] = guard.plane_reach_[guard.locate(ctx, first_ + k).body].dot(moved);
+        : floors_(&floors), self_excess_(&guard.self_excess_) {
+      const int pairs = static_cast<int>(guard.model_.self.pairs.size());
+      const int bounded = pairs + static_cast<int>(guard.planes_.size() * guard.plane_bodies_.size());
+      always_ = guard.check_count(ctx) > bounded;
+      from_.assign(bounded, 0.0);
+      change_.assign(bounded, guard.self_rate_.dot(moved));
+      for (int k = pairs; k < bounded; ++k) change_[k] = guard.plane_reach_[guard.locate(ctx, k).body].dot(moved);
     }
 
     // Whether check `k` can be below its floor at `part` of the move.
-    bool due(int k, double part) const { return !is_plane(k) || part >= from_[k - first_]; }
+    bool due(int k, double part) const { return !is_bounded(k) || part >= from_[k]; }
     // Whether a check can be below its floor at `part` of the move.
     bool any(double part) const {
       return always_ || std::any_of(from_.begin(), from_.end(), [&](double from) { return part >= from; });
     }
     // Take the value of check `k` at `part` of the move, or a lower bound of it.
     void saw(int k, double part, double value) {
-      if (!is_plane(k)) return;
-      const double over = value - (*floors_)[k] - kFloorRounding;
-      if (over > 0.0) from_[k - first_] = part + over / std::max(change_[k - first_], kFloorRounding);
+      if (!is_bounded(k)) return;
+      const double excess = k < static_cast<int>(self_excess_->size()) ? (*self_excess_)[k] : 0.0;
+      const double over = value - (*floors_)[k] - kFloorRounding - excess;
+      if (over > 0.0) from_[k] = part + over / std::max(change_[k], kFloorRounding);
     }
 
    private:
-    bool is_plane(int k) const { return k >= first_ && k < first_ + static_cast<int>(from_.size()); }
+    // Whether check `k` is a self pair or a plane check.
+    bool is_bounded(int k) const { return k < static_cast<int>(from_.size()); }
 
     const std::vector<double>* floors_;
-    int first_;                   // the first plane check
+    const std::vector<double>* self_excess_;
     bool always_;                 // whether a check needs a look at each point
-    std::vector<double> from_;    // per plane check, the part of the move from which it is due
-    std::vector<double> change_;  // per plane check, the most that its distance changes over the move, m
+    std::vector<double> from_;    // per bounded check, the part of the move from which it is due
+    std::vector<double> change_;  // per bounded check, the most that its value changes over the move, m
   };
 
   // `clear` at `part` of the straight move from `from` to `to`, with a look only at the checks that are due.
@@ -1246,6 +1252,7 @@ class Guard {
   // For each body, the most that its distance to a side changes per radian of each joint.
   std::vector<Eigen::VectorXd> plane_reach_;
   Eigen::VectorXd self_rate_, plane_rate_, body_rate_;
+  std::vector<double> self_excess_;  // per self pair, the most that its clearance exceeds the least one, m
   // The point that a slide keeps on its way: the middle of the pads, or the origin of the last link that moves.
   int hand_link_ = 0;
   Eigen::Vector3d hand_point_ = Eigen::Vector3d::Zero();
