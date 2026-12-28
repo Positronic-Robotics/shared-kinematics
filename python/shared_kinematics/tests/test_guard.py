@@ -172,6 +172,51 @@ def test_two_arms_keep_their_clearance_across_the_other_arms_committed_move(fr3,
             assert least >= a.params.other_clearance - 0.001
 
 
+def fields(result) -> dict[str, object]:
+    return {name: getattr(result, name) for name in dir(result) if not name.startswith('_')}
+
+
+def test_another_body_as_rows_gives_the_bits_of_its_capsules(fr3, low):
+    guard = sk.guard(fr3)
+    base = np.eye(4)
+    base[0, 3] = 0.5
+    other = sk.guard(sk.load_arm(FR3_URDF, sk.arm_table('fr3'), base_pose=base))
+    rng = np.random.default_rng(5)
+    bound = 0
+    for _ in range(200):
+        q, q_other = rng.uniform(low - 0.8, low + 0.8), rng.uniform(low - 0.8, low + 0.8)
+        q_to = q + rng.uniform(-0.2, 0.2, 7)
+        capsules, rows = other.capsules_at(q_other), other.capsule_rows_at(q_other)
+        assert rows.tobytes() == np.array([[*c.a, *c.b, c.radius] for c in capsules]).tobytes()
+        as_capsules, as_rows = (
+            (
+                fields(guard.clip(q, q_to, others)),
+                fields(guard.speed_scale(q, q_to - q, 0.01, others)),
+                fields(guard.slide_step(q, q, q_to, 0.01, others)),
+                {'others': [fields(row) for row in guard.distances(q, others).others]},
+            )
+            for others in ([capsules, capsules[:3]], [rows, rows[:3]])
+        )
+        np.testing.assert_equal(as_rows, as_capsules)
+        bound += bool(as_rows[0]['others_bound'])
+    assert 50 < bound < 150  # the cases hold moves that the other body stops, and others
+
+
+def test_the_rows_of_another_body_are_checked_as_its_capsules_are(fr3, low):
+    guard = sk.guard(fr3)
+    far = np.array([[5.0, 0.0, 0.0, 5.0, 0.0, 1.0, 0.05]])
+    assert not guard.clip(low, low, [far, np.zeros((0, 7))]).others_bound
+    with pytest.raises(ValueError, match=r'must have shape \(N, 7\)'):
+        guard.clip(low, low, [far[:, :6]])
+    for column, value in ((0, np.nan), (5, np.inf), (6, -0.01)):
+        bad = far.copy()
+        bad[0, column] = value
+        with pytest.raises(ValueError, match='of another body'):
+            guard.clip(low, low, [bad])
+    with pytest.raises(TypeError):
+        guard.clip(low, low, [far[0]])
+
+
 TRIPLES = os.environ.get('SK_PARITY_TRIPLES')
 
 

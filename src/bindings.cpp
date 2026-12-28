@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -17,6 +18,42 @@
 
 namespace py = pybind11;
 namespace sk = shared_kinematics;
+
+namespace {
+
+using Array = py::array_t<double, py::array::c_style | py::array::forcecast>;
+
+template <int Cols>
+Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Cols, Eigen::RowMajor>> map_rows(const Array& arr,
+                                                                                       std::string_view name) {
+  if (arr.ndim() != 2 || arr.shape(1) != Cols) {
+    throw std::invalid_argument(std::string(name) + " must have shape (N, " + std::to_string(Cols) + ")");
+  }
+  return {arr.data(), arr.shape(0), Cols};
+}
+
+}  // namespace
+
+namespace pybind11::detail {
+
+// Another body from Python: a list of WorldCapsule, or an array with one row [ax, ay, az, bx, by, bz, r] per capsule.
+template <>
+struct type_caster<sk::OtherBody> : list_caster<sk::OtherBody, sk::WorldCapsule> {
+  bool load(handle src, bool convert) {
+    if (!isinstance<array>(src) || reinterpret_borrow<array>(src).ndim() != 2)
+      return list_caster<sk::OtherBody, sk::WorldCapsule>::load(src, convert);
+    const Array arr = Array::ensure(src);
+    if (!arr) return false;
+    const auto rows = map_rows<7>(arr, "the capsules of another body");
+    value.clear();
+    value.reserve(static_cast<std::size_t>(rows.rows()));
+    for (Eigen::Index i = 0; i < rows.rows(); ++i)
+      value.push_back({rows.row(i).segment<3>(0), rows.row(i).segment<3>(3), rows(i, 6)});
+    return true;
+  }
+};
+
+}  // namespace pybind11::detail
 
 namespace {
 
@@ -59,13 +96,16 @@ struct NamedSideStep {
   double part;
 };
 
-template <int Cols>
-Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Cols, Eigen::RowMajor>> map_rows(
-    const py::array_t<double, py::array::c_style | py::array::forcecast>& arr, std::string_view name) {
-  if (arr.ndim() != 2 || arr.shape(1) != Cols) {
-    throw std::invalid_argument(std::string(name) + " must have shape (N, " + std::to_string(Cols) + ")");
+// One row [ax, ay, az, bx, by, bz, r] per capsule.
+py::array_t<double> capsule_rows(const sk::OtherBody& capsules) {
+  py::array_t<double> out({static_cast<py::ssize_t>(capsules.size()), py::ssize_t{7}});
+  double* row = out.mutable_data();
+  for (const sk::WorldCapsule& c : capsules) {
+    row = std::copy_n(c.a.data(), 3, row);
+    row = std::copy_n(c.b.data(), 3, row);
+    *row++ = c.radius;
   }
-  return {arr.data(), arr.shape(0), Cols};
+  return out;
 }
 
 }  // namespace
@@ -325,6 +365,9 @@ PYBIND11_MODULE(_core, m) {
                                                                                         py::const_),
            py::arg("q"), py::arg("others") = Others{}, py::arg("opening") = sk::Opening{})
       .def("capsules_at", &sk::Guard::capsules_at, py::arg("q"))
+      .def("capsule_rows_at",
+           [](const sk::Guard& guard, const Eigen::VectorXd& q) { return capsule_rows(guard.capsules_at(q)); },
+           py::arg("q"), "capsules_at as an array: one row [ax, ay, az, bx, by, bz, r] per body")
       .def("swept_capsules", &sk::Guard::swept_capsules, py::arg("q_from"), py::arg("q_to"));
 
   py::class_<sk::RangeBrake>(m, "RangeBrake")
@@ -762,7 +805,6 @@ PYBIND11_MODULE(_core, m) {
 
   // These geometry functions release the GIL while reading zero-copy Eigen::Map views of caller-owned NumPy arrays;
   // callers must not mutate those arrays concurrently from another thread.
-  using Array = py::array_t<double, py::array::c_style | py::array::forcecast>;
   m.def(
       "capsules_touching",
       [](const Array& first, const Array& second) {

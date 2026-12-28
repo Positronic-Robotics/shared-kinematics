@@ -493,6 +493,7 @@ deepest = sk.deepest_per_side(rows)  # -> dict[side, PlaneDistance]
 # Two arms: each driver publishes its committed move; the other driver clips against it.
 committed = guard.swept_capsules(q_now, result.q)  # list[WorldCapsule], rig frame
 now = guard.capsules_at(q)  # list[WorldCapsule], rig frame, for speed_scale
+rows = guard.capsule_rows_at(q)  # the same capsules as an ndarray[N, 7], for a check in each tick
 
 limiter = sk.RateLimiter(sk.RateLimits(max_speed=v, max_accel=a, lower=lower, upper=upper, max_dt=0.01))
 step = limiter.step(q, dq, goal, dt)  # -> RateStep
@@ -522,12 +523,14 @@ gap = check.least_gap(q)  # -> float, inf with no obstacle
 | `load_arm` | `(urdf: str, arm: ArmTable, gripper: GripperTable \| None = None, attachments: Sequence[Attachment] = (), base_pose: ndarray[4, 4] \| None = None, gripper_self_pairs: bool = False) -> ArmModel` |
 | `arm_table`, `gripper_table` | `(name: str) -> ArmTable`, `(name: str, *, hulls: bool \| None = None) -> GripperTable`: the bundled tables, for example `fr3`, `yam`, `wxai`, `robotiq_2f85`, `linear_4310` and `wxai_v0_follower`; `ArmTable.joint_speed` is a `JointSpeedTable` (`limits() -> JointSpeedLimits`) or `None`; `GripperTable.without_hulls() -> GripperTable` is the table with no hull |
 | `guard` | `(model: ArmModel, box: Box \| None = None, params: GuardParams \| None = None) -> Guard`: with a box, the guard takes the `touch_speed` and the `side_rule` of the box |
+| `others` | the other bodies of a call: each one is a `list[WorldCapsule]`, or an `ndarray[N, 7]` with one row `[ax, ay, az, bx, by, bz, r]` per capsule. The two forms give the same bits, and the array takes much less processor time |
 | `Guard.clip` | `(q_from, q_to, others: list[list[WorldCapsule]] = []) -> ClipResult` |
 | `Guard.speed_scale` | `(q, dq_step, dt: float, others: list[list[WorldCapsule]] = []) -> ScaleResult` |
 | `Guard.slide_step` | `(sent, read, next, dt: float, others: list[list[WorldCapsule]] = [], opening: Opening \| float = Opening(), bounds: StepBounds \| None = None) -> SideStep`: at most 8 joints |
 | `Guard.distances` | `(q, others = []) -> Distances` |
 | `Guard.swept_capsules` | `(q_from, q_to) -> list[WorldCapsule]` |
 | `Guard.capsules_at` | `(q) -> list[WorldCapsule]` |
+| `Guard.capsule_rows_at` | `(q) -> ndarray[N, 7]`: `capsules_at` as an array, in the form that `others` takes |
 | `Guard.self_pair_limit` | `(pair: int) -> float`: the clearance limit of that self pair (`clip` keeps the pair at it, or at the start clearance when that is lower) |
 | `ClipResult` | `q`, `fraction`, `bound_sides: list[str]`, `self_bound: bool`, `others_bound: list[int]`, `slid: bool`, `joint_limit: list[int]` (the joints that clip kept inside the joint range), `bound: bool` |
 | `ScaleResult` | `s: float`, `slowest: str \| None` (a side name, or `other:<index>`) |
