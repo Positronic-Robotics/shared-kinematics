@@ -939,6 +939,22 @@ class Guard {
     return value;
   }
 
+  // The value of the other-body check k at the pose in ctx where it is less than `most`, else `most` or more.
+  double other_clearance(const Context& ctx, int k, double most) const {
+    const Location at = locate(ctx, k);
+    const auto& [a, b] = ctx.body_seg[at.body];
+    const double radius = model_.bodies[at.body].capsule.radius;
+    const Eigen::Vector3d center = 0.5 * (a + b);
+    const double bound = 0.5 * (b - a).norm() + radius;
+    double value = std::numeric_limits<double>::infinity();
+    for (const BaseCapsule& c : ctx.others[at.index]) {
+      if ((center - c.center).norm() - bound - c.bound >= std::min(value, most)) continue;
+      const auto [p, o] = closest_points_of_segments(a, b, c.a, c.b);
+      value = std::min(value, (p - o).norm() - radius - c.radius);
+    }
+    return value;
+  }
+
   double limit_of(const Context& ctx, int k) const {
     const Location at = locate(ctx, k);
     if (at.kind == kSelf) return self_pair_limit(at.index);
@@ -955,7 +971,10 @@ class Guard {
     std::vector<double> floors(check_count(ctx));
     for (int k = 0; k < check_count(ctx); ++k) {
       const double limit = limit_of(ctx, k);
-      floors[k] = std::min(limit, evaluate(ctx, k, nullptr) - kFloorRounding);
+      // A capsule at this clearance or more leaves the floor at the limit.
+      const double highest = limit + kFloorRounding;
+      const double value = locate(ctx, k).kind == kOther ? other_clearance(ctx, k, highest) : evaluate(ctx, k, nullptr);
+      floors[k] = std::min(limit, value - kFloorRounding);
     }
     return floors;
   }
@@ -1005,12 +1024,17 @@ class Guard {
       for (std::size_t i = 0; i < model_.bodies.size(); ++i) {
         const Segment& seg = ctx.body_seg[i];
         const Eigen::Vector3d center = 0.5 * (seg.first + seg.second);
-        const double reach = 0.5 * (seg.second - seg.first).norm() + model_.bodies[i].capsule.radius +
-                             body_reach_[i].dot(moved);
+        const double radius = model_.bodies[i].capsule.radius, length = (seg.second - seg.first).norm();
+        const double change = body_reach_[i].dot(moved), bound = 0.5 * length + radius;
         const double floor = floors[first + static_cast<int>(k) * per_other + static_cast<int>(i)];
-        for (std::size_t c = 0; c < ctx.others[k].size(); ++c)
-          if ((center - ctx.others[k][c].center).norm() - reach - ctx.others[k][c].bound < floor)
-            near[k][i].push_back(static_cast<int>(c));
+        for (std::size_t c = 0; c < ctx.others[k].size(); ++c) {
+          const BaseCapsule& other = ctx.others[k][c];
+          if ((center - other.center).norm() - bound - change - other.bound >= floor) continue;
+          const auto [p, o] = closest_points_of_segments(seg.first, seg.second, other.a, other.b);
+          const double excess = closest_points_excess(length, (other.b - other.a).norm());
+          const double least = (p - o).norm() - radius - other.radius - excess - kFloorRounding;
+          if (least - change < floor) near[k][i].push_back(static_cast<int>(c));
+        }
       }
     }
     return near;
@@ -1029,24 +1053,28 @@ class Guard {
 
   // The checks that can be at their floors at a point of a straight move. A self clearance changes by at most
   // self_rate_ times the joint motion, and a plane distance by plane_reach_ times it, so a check over its floor needs
-  // no look for the part of the move that this bound gives. The looks go forward along the move.
+  // no look for the part of the move that this bound gives. The looks go forward along the move. A clearance to another
+  // body needs a look at each point where a capsule of that body is in `near`, and no look where none is.
   class DueChecks {
    public:
-    DueChecks(const Guard& guard, const Context& ctx, const std::vector<double>& floors, const Eigen::VectorXd& moved)
+    DueChecks(const Guard& guard, const Context& ctx, const std::vector<double>& floors, const Eigen::VectorXd& moved,
+              const Near& near)
         : floors_(&floors), self_excess_(&guard.self_excess_) {
       const int pairs = static_cast<int>(guard.model_.self.pairs.size());
       const int bounded = pairs + static_cast<int>(guard.planes_.size() * guard.plane_bodies_.size());
-      always_ = guard.check_count(ctx) > bounded;
       from_.assign(bounded, 0.0);
+      for (const auto& bodies : near)
+        for (const std::vector<int>& capsules : bodies)
+          from_.push_back(capsules.empty() ? std::numeric_limits<double>::infinity() : 0.0);
       change_.assign(bounded, guard.self_rate_.dot(moved));
       for (int k = pairs; k < bounded; ++k) change_[k] = guard.plane_reach_[guard.locate(ctx, k).body].dot(moved);
     }
 
     // Whether check `k` can be below its floor at `part` of the move.
-    bool due(int k, double part) const { return !is_bounded(k) || part >= from_[k]; }
+    bool due(int k, double part) const { return part >= from_[k]; }
     // Whether a check can be below its floor at `part` of the move.
     bool any(double part) const {
-      return always_ || std::any_of(from_.begin(), from_.end(), [&](double from) { return part >= from; });
+      return std::any_of(from_.begin(), from_.end(), [&](double from) { return part >= from; });
     }
     // Take the value of check `k` at `part` of the move, or a lower bound of it.
     void saw(int k, double part, double value) {
@@ -1058,12 +1086,11 @@ class Guard {
 
    private:
     // Whether check `k` is a self pair or a plane check.
-    bool is_bounded(int k) const { return k < static_cast<int>(from_.size()); }
+    bool is_bounded(int k) const { return k < static_cast<int>(change_.size()); }
 
     const std::vector<double>* floors_;
     const std::vector<double>* self_excess_;
-    bool always_;                 // whether a check needs a look at each point
-    std::vector<double> from_;    // per bounded check, the part of the move from which it is due
+    std::vector<double> from_;    // per check, the part of the move from which it is due
     std::vector<double> change_;  // per bounded check, the most that its value changes over the move, m
   };
 
@@ -1091,7 +1118,7 @@ class Guard {
     if (ctx.other_count > 0) change_over_move = std::max(change_over_move, body_rate_.dot(moved));
     const int samples = std::max(params_.least_samples, samples_for(change_over_move));
     const Near near = near_on_move(ctx, floors, from, moved);
-    DueChecks checks(*this, ctx, floors, moved);
+    DueChecks checks(*this, ctx, floors, moved, near);
     double safe = 0.0;
     for (int i = 1; i <= samples; ++i) {
       const double s = static_cast<double>(i) / samples;
